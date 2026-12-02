@@ -28,6 +28,11 @@
 #
 # Exit codes: 0 ok, 1 acceptance failed, 2 worker failed or not "done",
 # 3 setup/brief problem, 4 the worker touched a forbidden path.
+#
+# Two subcommands cover the setup: `handoff doctor` checks everything a run
+# assumes (git, jq, the config, the worker CLI, the hooks, the ignore rule) in
+# one pass, and `handoff init` writes a starter .handoff.json and .gitignore
+# line for a new repo.
 
 set -euo pipefail
 
@@ -44,9 +49,19 @@ SHARE_DIR="$(cd "$SHARE_DIR" && pwd)"
 usage() {
   cat <<'EOF'
 Usage: handoff <task-file> [options]
+       handoff doctor [--json]
+       handoff init [--force] [--json]
 
 The repo must have a .handoff.json at its root. It defines the forbidden
-paths, the workers, their models and the timeouts.
+paths, the workers, their models and the timeouts. `handoff init` writes a
+starter one; `handoff doctor` checks that a run can start at all.
+
+Subcommands:
+  doctor                check git, jq, the config, the worker CLI, the hooks
+                        and the .gitignore rule in one pass, before spending
+                        quota. Exits 1 if a required check fails.
+  init                  write a starter .handoff.json and the .handoff/
+                        .gitignore line. Never overwrites without --force.
 
 Options:
   --worker <agy|vibe|copilot> which CLI does the work (default: .handoff.json)
@@ -105,12 +120,14 @@ DIRTY_OK=0
 JSON_MODE=0
 VERDICT_DONE=0
 VERDICT_REASON="setup"
+SUBCOMMAND=""
 
 # Early failures should still be scriptable. The trap prints a verdict unless
-# the main report already did; the detailed error stays on stderr.
+# the main report already did; the detailed error stays on stderr. doctor and
+# init print their own result, so they opt out of the run verdict.
 on_exit() {
   local rc=$?
-  if [[ "$VERDICT_DONE" -eq 0 && "$rc" -ne 0 ]]; then
+  if [[ -z "$SUBCOMMAND" && "$VERDICT_DONE" -eq 0 && "$rc" -ne 0 ]]; then
     if [[ "$JSON_MODE" -eq 1 ]] && command -v jq >/dev/null 2>&1; then
       jq -n --argjson exit_code "$rc" --arg reason "${VERDICT_REASON:-setup}" \
         '{verdict: "FAILED", exit_code: $exit_code, reason: $reason}'
@@ -129,6 +146,366 @@ json_lines() {
     printf '[]'
   fi
 }
+
+# doctor: every precondition a run assumes, checked in one pass. A missing jq or
+# an un-ignored .handoff/ should cost a second here, not a worker run.
+# Required checks fail the command; warnings (a present refuse_if_exists path,
+# an over-wide reading list) only print.
+cmd_doctor() {
+  local json=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --json)
+      json=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: doctor takes --json and --help only (got: $1)" >&2
+      exit 3
+      ;;
+    esac
+  done
+
+  local -a NAMES=() STATUS=() DETAIL=()
+  local passes=0 fails=0 warns=0
+  record() { # record <ok|fail|warn> <name> <detail>
+    STATUS+=("$1")
+    NAMES+=("$2")
+    DETAIL+=("$3")
+    case "$1" in
+    ok) passes=$((passes + 1)) ;;
+    fail) fails=$((fails + 1)) ;;
+    warn) warns=$((warns + 1)) ;;
+    esac
+  }
+
+  if command -v git >/dev/null 2>&1; then
+    record ok "git" "$(git --version | sed 's/^git version //')"
+  else
+    record fail "git" "not on PATH"
+  fi
+  if command -v jq >/dev/null 2>&1; then
+    record ok "jq" "$(jq --version 2>/dev/null)"
+  else
+    record fail "jq" "not on PATH; every handoff run needs it"
+  fi
+
+  local repo=""
+  if repo="$(git rev-parse --show-toplevel 2>/dev/null)" && [[ -n "$repo" ]]; then
+    record ok "repository" "$repo"
+    if git -C "$repo" rev-parse --verify -q HEAD >/dev/null 2>&1; then
+      record ok "first commit" "$(git -C "$repo" rev-parse --short HEAD)"
+    else
+      record fail "first commit" "no commits yet; the branch snapshot needs one"
+    fi
+  else
+    repo=""
+    record fail "repository" "not inside a git repository"
+  fi
+
+  local cfgfile="$repo/.handoff.json"
+  local cfg_ok=0
+  if [[ -n "$repo" ]]; then
+    if [[ -f "$cfgfile" ]]; then
+      record ok "config" "$cfgfile"
+      if jq -e . "$cfgfile" >/dev/null 2>&1; then
+        cfg_ok=1
+        record ok "config json" "valid"
+      else
+        record fail "config json" "$cfgfile is not valid JSON"
+      fi
+    else
+      record fail "config" "missing; run: handoff init"
+    fi
+  fi
+
+  if [[ "$cfg_ok" -eq 1 ]]; then
+    local dw wcmd rounds card aenv n bad
+    dw="$(jq -r '.default_worker // empty' "$cfgfile")"
+    if [[ "$dw" =~ ^(agy|vibe|copilot)$ ]]; then
+      record ok "default_worker" "$dw"
+    else
+      record fail "default_worker" "must be agy, vibe or copilot (found: ${dw:-<empty>})"
+    fi
+
+    wcmd=""
+    if [[ -n "$dw" ]]; then
+      wcmd="$(jq -r --arg w "$dw" '.workers[$w].command // empty' "$cfgfile")"
+      wcmd="${wcmd:-$dw}"
+      if command -v "$wcmd" >/dev/null 2>&1; then
+        record ok "worker: $dw" "$(command -v "$wcmd")"
+      else
+        record fail "worker: $dw" "$wcmd is not on PATH"
+        wcmd=""
+      fi
+    fi
+
+    # --continue-rounds only works if the worker can resume a session, so check
+    # for the flag rather than trusting the promise. Copilot has no resume path.
+    rounds="$(jq -r '.continue.rounds // 0' "$cfgfile")"
+    if [[ "$rounds" =~ ^[0-9]+$ ]] && [[ "$rounds" -gt 0 ]]; then
+      if [[ "$rounds" -gt 9 ]]; then
+        record fail "continue rounds" "must be 0 to 9 (found $rounds)"
+      elif [[ "$dw" == "copilot" ]]; then
+        record fail "continue rounds" "copilot has no resume path; set continue.rounds to 0"
+      elif [[ -n "$wcmd" ]]; then
+        local flag="--resume"
+        [[ "$dw" == "agy" ]] && flag="--conversation"
+        if timeout 10 "$wcmd" --help 2>/dev/null | grep -q -- "$flag"; then
+          record ok "continue rounds" "$rounds round(s); $wcmd supports $flag"
+        else
+          record fail "continue rounds" "$wcmd --help does not list $flag"
+        fi
+      fi
+    fi
+
+    # Numbers the script validates by hand on every run. Catch them here once.
+    bad=""
+    local path val
+    for path in .timeouts.worker .timeouts.accept .continue.rounds .continue.budget \
+      .warnings.files .warnings.cache_read_tokens .preflight.max_lines \
+      .preflight.max_read_only .workers.vibe.max_turns; do
+      val="$(jq -r "$path // empty" "$cfgfile")"
+      [[ -z "$val" || "$val" =~ ^[0-9]+$ ]] || bad+=" $path=$val"
+    done
+    val="$(jq -r '.workers.vibe.max_price // empty' "$cfgfile")"
+    [[ -z "$val" || "$val" =~ ^[0-9]+([.][0-9]+)?$ ]] || bad+=" .workers.vibe.max_price=$val"
+    if [[ -z "$bad" ]]; then
+      record ok "numeric settings" "timeouts, continue, warnings, preflight"
+    else
+      record fail "numeric settings" "not a whole number:$bad"
+    fi
+
+    aenv="$(jq -r '.allow_refuse_env // "HANDOFF_ALLOW_NOTES"' "$cfgfile")"
+    if [[ "$aenv" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      record ok "allow_refuse_env" "$aenv"
+    else
+      record fail "allow_refuse_env" "$aenv is not a variable name"
+    fi
+
+    local -a forbidden=() refuse=()
+    mapfile -t forbidden < <(jq -r '.forbidden[]? // empty' "$cfgfile")
+    if [[ ${#forbidden[@]} -eq 0 ]]; then
+      record warn "forbidden" "empty; no path is protected from the worker"
+    else
+      record ok "forbidden" "${#forbidden[@]} path(s)"
+      local -a gone=()
+      local p
+      for p in "${forbidden[@]}"; do [[ -e "$repo/$p" ]] || gone+=("$p"); done
+      if [[ ${#gone[@]} -gt 0 ]]; then
+        record warn "forbidden paths" "not in the tree: ${gone[*]:0:3}"
+      fi
+    fi
+
+    mapfile -t refuse < <(jq -r '.refuse_if_exists[]? // empty' "$cfgfile")
+    local -a present=()
+    local p
+    for p in "${refuse[@]}"; do [[ -e "$repo/$p" ]] && present+=("$p"); done
+    if [[ ${#present[@]} -gt 0 ]]; then
+      if [[ "${!aenv:-0}" == "1" ]]; then
+        record ok "refuse_if_exists" "${present[*]} present, allowed by $aenv"
+      else
+        record warn "refuse_if_exists" "${present[*]} present; a run refuses until moved"
+      fi
+    fi
+
+    card="$(jq -r '.worker_card // empty' "$cfgfile")"
+    if [[ -n "$card" && "$card" != /* ]]; then card="$repo/$card"; fi
+    [[ -n "$card" ]] || card="$SHARE_DIR/worker-card.md"
+    if [[ -f "$card" ]]; then
+      record ok "worker card" "$card"
+    else
+      record fail "worker card" "$card is missing"
+    fi
+  fi
+
+  if [[ -f "$SHARE_DIR/report.schema.json" ]]; then
+    record ok "report schema" "$SHARE_DIR"
+  else
+    record fail "report schema" "$SHARE_DIR/report.schema.json is missing"
+  fi
+
+  if [[ -d "$SHARE_DIR/hooks" ]]; then
+    local -a unexec=()
+    while IFS= read -r h; do unexec+=("$(basename "$h")"); done \
+      < <(find "$SHARE_DIR/hooks" -maxdepth 1 -type f ! -perm -u+x 2>/dev/null)
+    if [[ ${#unexec[@]} -eq 0 ]]; then
+      record ok "hooks" "commit and push refused for the worker"
+    else
+      record fail "hooks" "not executable: ${unexec[*]}"
+    fi
+  else
+    record fail "hooks" "$SHARE_DIR/hooks is missing"
+  fi
+
+  if [[ -n "$repo" ]]; then
+    if git -C "$repo" check-ignore -q .handoff/; then
+      record ok ".handoff ignored" "git ignores .handoff/"
+    else
+      record fail ".handoff ignored" "add .handoff/ to .gitignore"
+    fi
+
+    # The report migrates this header on the next run; say so up front.
+    local csv="$repo/.handoff/usage.csv"
+    if [[ -f "$csv" ]]; then
+      local old=""
+      for n in cache_read_tokens steps rounds; do
+        head -1 "$csv" | grep -q "$n" || old+=" $n"
+      done
+      if [[ -z "$old" ]]; then
+        record ok "usage.csv" "15 columns"
+      else
+        record warn "usage.csv" "old header; the next run adds$old"
+      fi
+    fi
+  fi
+
+  if [[ "$json" -eq 1 ]]; then
+    local checks ok_json
+    checks="$(
+      local i
+      for i in "${!NAMES[@]}"; do
+        printf '%s\t%s\t%s\n' "${STATUS[$i]}" "${NAMES[$i]}" "${DETAIL[$i]}"
+      done | jq -Rn '[inputs | split("\t") as $p | {status: $p[0], name: $p[1], detail: ($p[2] // "")}]'
+    )"
+    ok_json="$([[ "$fails" -eq 0 ]] && echo true || echo false)"
+    jq -n --argjson ok "$ok_json" --argjson passed "$passes" \
+      --argjson failed "$fails" --argjson warnings "$warns" \
+      --argjson checks "$checks" \
+      '{ok: $ok, passed: $passed, failed: $failed, warnings: $warnings, checks: $checks}'
+  else
+    printf 'handoff doctor\n'
+    local i mark
+    for i in "${!NAMES[@]}"; do
+      case "${STATUS[$i]}" in
+      ok) mark="✓" ;;
+      warn) mark="!" ;;
+      *) mark="✗" ;;
+      esac
+      printf '  %s %-20s %s\n' "$mark" "${NAMES[$i]}" "${DETAIL[$i]}"
+    done
+    printf '\n%d passed, %d failed, %d warning(s)\n' "$passes" "$fails" "$warns"
+    if [[ "$fails" -gt 0 ]]; then
+      printf 'DOCTOR: FAILED\n'
+    else
+      printf 'DOCTOR: OK\n'
+    fi
+  fi
+  [[ "$fails" -eq 0 ]]
+}
+
+# init: the two files a new repo needs, written once. It cannot know which
+# paths are protected, so it protects only the config itself and says so.
+cmd_init() {
+  local force=0 json=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --force)
+      force=1
+      shift
+      ;;
+    --json)
+      json=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: init takes --force, --json and --help only (got: $1)" >&2
+      exit 3
+      ;;
+    esac
+  done
+
+  local repo
+  repo="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+    echo "error: run handoff init inside a git repository" >&2
+    exit 3
+  }
+
+  local cfg="$repo/.handoff.json" gi="$repo/.gitignore"
+  local -a created=() kept=()
+
+  if [[ -f "$cfg" && "$force" -eq 0 ]]; then
+    kept+=(".handoff.json exists; left it alone (--force replaces it)")
+  else
+    local tmp="$cfg.tmp.$$"
+    cat >"$tmp" <<'JSON'
+{
+  "forbidden": [".handoff.json"],
+  "refuse_if_exists": [".env"],
+  "allow_refuse_env": "HANDOFF_ALLOW_DATA",
+  "branch_prefix": "handoff/",
+  "default_worker": "agy",
+  "workers": {
+    "agy": {},
+    "vibe": { "max_turns": 20, "max_price": 0.5 },
+    "copilot": {}
+  },
+  "timeouts": { "worker": 420, "accept": 600 },
+  "continue": { "rounds": 0 },
+  "warnings": { "files": 25, "cache_read_tokens": 1000000 },
+  "preflight": { "max_lines": 30, "max_read_only": 12 }
+}
+JSON
+    mv "$tmp" "$cfg"
+    created+=(".handoff.json")
+  fi
+
+  if [[ -f "$gi" ]] && grep -qE '^[[:space:]]*\.handoff/?[[:space:]]*$' "$gi"; then
+    kept+=(".gitignore already ignores .handoff/")
+  else
+    if [[ -f "$gi" && -s "$gi" && "$(tail -c1 "$gi" | wc -l)" -eq 0 ]]; then
+      printf '\n' >>"$gi"
+    fi
+    printf '.handoff/\n' >>"$gi"
+    created+=(".gitignore ignores .handoff/")
+  fi
+
+  mkdir -p "$repo/.handoff"
+
+  if [[ "$json" -eq 1 ]]; then
+    jq -n --arg repo "$repo" --arg config "$cfg" \
+      --argjson created "$(json_lines "${created[@]}")" \
+      --argjson kept "$(json_lines "${kept[@]}")" \
+      '{repo: $repo, config: $config, created: $created, kept: $kept}'
+  else
+    printf 'handoff init\n'
+    local line
+    for line in "${created[@]}"; do printf '  wrote   %s\n' "$line"; done
+    for line in "${kept[@]}"; do printf '  kept    %s\n' "$line"; done
+    printf '\nnext:\n'
+    printf '  1. add the code the worker must never touch to forbidden[] in .handoff.json\n'
+    printf '  2. write a brief with Scope:, Read only:, Acceptance: (see examples/task.md)\n'
+    printf '  3. handoff doctor        then   handoff .handoff/task.md\n'
+  fi
+}
+
+if [[ $# -gt 0 ]]; then
+  case "$1" in
+  doctor)
+    SUBCOMMAND=doctor
+    shift
+    if cmd_doctor "$@"; then exit 0; else exit 1; fi
+    ;;
+  init)
+    SUBCOMMAND=init
+    shift
+    cmd_init "$@"
+    exit 0
+    ;;
+  help | --help | -h)
+    usage
+    exit 0
+    ;;
+  esac
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
