@@ -5,13 +5,9 @@ the brief and reviews the diff; the worker reads the repo, edits files and runs
 the acceptance command. The harness creates a branch, snapshots the tree, runs
 the worker headless and checks what changed.
 
-Extracted from the Styli project's `tools/handoff.sh` so the same workflow can
-be used in other repositories. The repository is both a Claude Code plugin and
-its own single-plugin marketplace.
-
 ## Install
 
-### As a Claude Code plugin (recommended for sharing)
+### As a Claude Code plugin
 
 In a Claude Code session:
 
@@ -90,6 +86,11 @@ Every repo needs a tracked `.handoff.json` at its root:
   the check for sample data only.
 - `workers` — the adapter name is `agy`, `vibe` or `copilot`. `command`
   overrides the executable name; `model` is passed to the worker; `effort`,
+  
+  For students you can get copilot, and agy integration for free using your student email
+  You can also pay 6 bucks a month for the student vibe subscription and get $150 of deepseek api credits
+  to use for flash, plus other models like glm for more reasoning work if you need.
+  
   `max_turns` and `max_price` are optional.
 - `warnings` — thresholds for the "heavy run" and "large change" warnings.
 
@@ -171,36 +172,6 @@ the worker card, hooks or schema is caught. The git hooks are a speed bump, not
 a security boundary: a determined worker could unset them. Use a container or
 VM if the code is untrusted, and never put real user data in a repo that is
 handed to an outside model.
-
-## Publish from GitHub
-
-The repository is already a marketplace: `.claude-plugin/marketplace.json` lists
-the plugin with `"source": "./"`. Push it:
-
-```bash
-git push -u origin main
-```
-
-Anyone can then run the two install commands above. They need `git` and, for a
-private repository, credentials already stored on their machine.
-
-The repo ships with MIT; change `LICENSE` and the `license` field if you prefer
-another, and update `repository`, `homepage` and `author` in
-`.claude-plugin/plugin.json` if you fork it. Run:
-
-```bash
-claude plugin validate . --strict
-```
-
-To ship an update, bump `version` in `.claude-plugin/plugin.json` and push.
-Users get it with `/plugin marketplace update handoff-harness` and
-`/plugin update handoff@handoff-harness`, or automatically if they turn on
-auto-update for the marketplace. Do not rename the plugin or the marketplace
-after people have installed it.
-
-The marketplace name is `handoff-harness`. If you change it before publishing,
-update the install commands in this README; after publishing, existing installs
-depend on it.
 
 ## Layout
 
