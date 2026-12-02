@@ -87,9 +87,11 @@ Every repo needs a tracked `.handoff.json` at its root:
 - `workers` — the adapter name is `agy`, `vibe` or `copilot`. `command`
   overrides the executable name; `model` is passed to the worker; `effort`,
   
-  For students you can get copilot, and agy integration for free using your student email
+  For students you can get copilot, and agy integration for free using your student email.
   You can also pay 6 bucks a month for the student vibe subscription and get $150 of deepseek api credits
   to use for flash, plus other models like glm for more reasoning work if you need.
+  This is the stack I use, but you can modify this to use any workers that work better
+  in your stack / scenario, also let me know if you find a better deal for students :)
   
   `max_turns` and `max_price` are optional.
 - `warnings` — thresholds for the "heavy run" and "large change" warnings.
