@@ -75,6 +75,7 @@ Every repo needs a tracked `.handoff.json` at its root:
     "copilot": {}
   },
   "timeouts": { "worker": 420, "accept": 600 },
+  "continue": { "rounds": 0 },
   "warnings": { "files": 25, "cache_read_tokens": 1000000 },
   "preflight": { "max_lines": 30, "max_read_only": 12 }
 }
@@ -87,21 +88,25 @@ Every repo needs a tracked `.handoff.json` at its root:
   the check for sample data only.
 - `workers` — the adapter name is `agy`, `vibe` or `copilot`. `command`
   overrides the executable name; `model` is passed to the worker; `effort`,
-  
-  For students you can get copilot, and agy integration for free using your student email.
-  You can also pay 6 bucks a month for the student vibe subscription and get $150 of deepseek api credits
-  to use for flash, plus other models like glm for more reasoning work if you need.
-  This is the stack I use, but you can modify this to use any workers that work better
-  in your stack / scenario, also let me know if you find a better deal for students :)
-  
   `max_turns` and `max_price` are optional.
 - `warnings` — thresholds for the "heavy run" and "large change" warnings.
+- `continue` — `rounds` is how many times a capped worker may be resumed;
+  `budget` is the total worker seconds across all rounds. Both can be overridden
+  per run. Default: no resume rounds and a budget of
+  `timeouts.worker × (rounds + 1)`.
 - `preflight` — warn when a brief is longer than `max_lines` or its `Read only:`
   names more than `max_read_only` entries. `Scope:` is required, and any
   `Requires:` command is checked before branching.
 
 Add `.handoff/` to `.gitignore`; it holds briefs, reports and `usage.csv`.
 `examples/.handoff.json` is a starting point.
+
+For students you can get copilot, and agy integration for free using your student
+email. You can also pay 6 bucks a month for the student vibe subscription and get
+$150 of deepseek api credits to use for flash, plus other models like glm for more
+reasoning work if you need. This is the stack I use, but you can modify this to use
+any workers that work better in your stack / scenario, also let me know if you find
+a better deal for students :)
 
 ## Usage
 
@@ -130,11 +135,21 @@ Options:
 - `--max-turns <n>`, `--max-price <usd>` (Vibe)
 - `--branch <name>`, `--conversation <id>` (revision)
 - `--timeout <seconds>`, `--accept-timeout <seconds>`
+- `--continue-rounds <n>`, `--continue-budget <seconds>` — resume a capped
+  worker (agy and vibe only)
 - `--sandbox` (agy), `--dirty-ok`, `--dry-run`
 - `--json` — one JSON object instead of the prose report
 
 `--dry-run` resolves the config and prints the plan without spending quota.
 `--json` works with `--dry-run` too.
+
+`--continue-rounds 2` resumes a worker that stopped at a turn or time cap, in
+the same session, up to two extra rounds. `--continue-budget` caps the total
+worker seconds across those rounds and defaults to
+`timeouts.worker × (rounds + 1)`. The harness never resumes a quota, auth,
+configuration or other hard worker failure, and it runs the acceptance command
+only once, after the last round. The report gains a `rounds:` line and a
+`resume:` note for each resumed session; `--json` gains `rounds`.
 
 ## What a run does
 
@@ -145,10 +160,12 @@ Options:
 3. Creates `handoff/<slug>` (or reuses the current handoff branch) and records
    a tree snapshot in `.handoff/base-<branch>`.
 4. Runs the worker with `share/worker-card.md` in front of the brief and git
-   hooks that refuse commit and push.
-5. Runs the `Acceptance:` command itself, then diffs the tree against the
-   snapshot, checks for forbidden paths, checks that `share/` was not changed
-   during the run, and compares the worker's `files_changed` with the diff.
+   hooks that refuse commit and push. With `--continue-rounds`, a worker that
+   stops at a turn or time cap is resumed in the same session, up to the round
+   and total-time budget; quota, auth and hard worker errors are never resumed.
+5. Diffs the tree against the snapshot, checks for forbidden paths, checks that
+   `share/` was not changed during the run, compares the worker's
+   `files_changed` with the diff, then runs the `Acceptance:` command once.
 6. Appends a row to `.handoff/usage.csv` and prints a compact report ending in
    `HANDOFF: OK` or `HANDOFF: FAILED <code> <reason>`.
 
@@ -159,11 +176,16 @@ It never commits, merges or pushes. The user does that after reviewing.
 ```bash
 handoff-report
 handoff-report --since 2026-12-01
+handoff-report --top 10
 handoff-report --fails
 ```
 
-`handoff-report` reads `.handoff/usage.csv` and summarizes pass rate, files
-changed and cache-read tokens by worker and model.
+`handoff-report` reads `.handoff/usage.csv` and groups runs by worker and
+model: runs, pass rate, median total tokens, cache reads and median duration.
+It also lists the heaviest runs (default 5, `--top N`) and the five most recent
+failures. `--fails` prints every failed run instead of the summary. Columns are
+looked up by header name, so rows written before `cache_read_tokens`, `steps`
+or `rounds` existed still count.
 
 Every run ends with one machine-readable verdict line:
 
@@ -174,9 +196,9 @@ HANDOFF: FAILED 1 acceptance
 
 `--json` replaces the prose with one object: `verdict`, `exit_code`, `reason`,
 `branch`, `worker`, `model`, `acceptance`, `changed` (paths), `files_changed`
-(count), `tokens`, `duration_s`, `steps`, `cost_usd`, `warnings`, `summary` and
-`conversation`. Setup failures print a smaller object with `verdict`,
-`exit_code` and `reason`; the diagnostic stays on stderr.
+(count), `tokens`, `duration_s`, `steps`, `cost_usd`, `rounds`, `warnings`,
+`summary` and `conversation`. Setup failures print a smaller object with
+`verdict`, `exit_code` and `reason`; the diagnostic stays on stderr.
 
 ## Exit codes
 

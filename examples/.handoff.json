@@ -23,6 +23,9 @@
     "worker": 420,
     "accept": 600
   },
+  "continue": {
+    "rounds": 1
+  },
   "warnings": {
     "files": 25,
     "cache_read_tokens": 1000000

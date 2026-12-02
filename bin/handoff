@@ -59,6 +59,8 @@ Options:
   --conversation <id>   resume a worker session (revision; dirty tree allowed)
   --timeout <seconds>   worker turn limit (default: .handoff.json)
   --accept-timeout <s>  acceptance command limit (default: .handoff.json)
+  --continue-rounds <n> resume a capped worker up to n extra rounds (agy/vibe)
+  --continue-budget <s> total worker seconds across rounds (default: --timeout)
   --sandbox             run agy with terminal restrictions
   --dry-run             print the resolved plan and exit
   --json                print one JSON object instead of the prose report
@@ -93,6 +95,10 @@ MAX_TURNS=""
 MAX_TURNS_SET=0
 MAX_PRICE=""
 MAX_PRICE_SET=0
+CONTINUE_ROUNDS=""
+CONTINUE_ROUNDS_SET=0
+CONTINUE_BUDGET=""
+CONTINUE_BUDGET_SET=0
 SANDBOX=0
 DRY_RUN=0
 DIRTY_OK=0
@@ -171,6 +177,16 @@ while [[ $# -gt 0 ]]; do
   --timeout)
     TIMEOUT="${2:?--timeout needs a value}"
     TIMEOUT_SET=1
+    shift 2
+    ;;
+  --continue-rounds)
+    CONTINUE_ROUNDS="${2:?--continue-rounds needs a value}"
+    CONTINUE_ROUNDS_SET=1
+    shift 2
+    ;;
+  --continue-budget)
+    CONTINUE_BUDGET="${2:?--continue-budget needs a value}"
+    CONTINUE_BUDGET_SET=1
     shift 2
     ;;
   --sandbox)
@@ -267,6 +283,13 @@ if [[ "$TIMEOUT_SET" -eq 0 ]]; then
   TIMEOUT="$(cfg '.timeouts.worker')"
   TIMEOUT="${TIMEOUT:-420}"
 fi
+if [[ "$CONTINUE_ROUNDS_SET" -eq 0 ]]; then
+  CONTINUE_ROUNDS="$(cfg '.continue.rounds')"
+fi
+CONTINUE_ROUNDS="${CONTINUE_ROUNDS:-0}"
+if [[ "$CONTINUE_BUDGET_SET" -eq 0 ]]; then
+  CONTINUE_BUDGET="$(cfg '.continue.budget')"
+fi
 if [[ "$ACCEPT_TIMEOUT_SET" -eq 0 ]]; then
   ACCEPT_TIMEOUT="$(cfg '.timeouts.accept')"
   ACCEPT_TIMEOUT="${ACCEPT_TIMEOUT:-600}"
@@ -300,6 +323,21 @@ mapfile -t REFUSE < <(jq -r '.refuse_if_exists[]? // empty' "$CONFIG_FILE")
   echo "error: timeouts must be whole numbers of seconds" >&2
   exit 3
 }
+[[ "$CONTINUE_ROUNDS" =~ ^[0-9]+$ && "$CONTINUE_ROUNDS" -le 9 ]] || {
+  echo "error: --continue-rounds must be a whole number from 0 to 9" >&2
+  exit 3
+}
+# Each round may use the full worker timeout, so the default total grows with
+# the number of resume rounds instead of starving the first one.
+CONTINUE_BUDGET="${CONTINUE_BUDGET:-$((TIMEOUT * (CONTINUE_ROUNDS + 1)))}"
+[[ "$CONTINUE_BUDGET" =~ ^[0-9]+$ && "$CONTINUE_BUDGET" -ge 1 ]] || {
+  echo "error: --continue-budget must be a whole number of seconds" >&2
+  exit 3
+}
+if [[ "$WORKER" == "copilot" && "$CONTINUE_ROUNDS" -gt 0 ]]; then
+  echo "error: --continue-rounds is for agy and vibe; copilot has no tested resume path" >&2
+  exit 3
+fi
 [[ "$MAX_FILES_WARN" =~ ^[0-9]+$ && "$CACHE_WARN" =~ ^[0-9]+$ ]] || {
   echo "error: warning thresholds must be whole numbers" >&2
   exit 3
@@ -492,6 +530,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
       --arg worker "$WORKER" --arg model "${MODEL:-default}" --arg effort "$EFFORT" \
       --argjson worker_timeout "$TIMEOUT" --argjson accept_timeout "$ACCEPT_TIMEOUT" \
       --argjson max_turns "$MAX_TURNS" --argjson max_price "$MAX_PRICE" \
+      --argjson continue_rounds "$CONTINUE_ROUNDS" --argjson continue_budget "$CONTINUE_BUDGET" \
       --argjson forbidden "${#FORBIDDEN[@]}" --argjson sandbox "$SANDBOX" \
       --arg conversation "$CONVERSATION" --arg acceptance "$ACCEPT" \
       --argjson preflight_warnings "$PREFLIGHT_JSON" \
@@ -500,6 +539,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
         base: $base, worker: $worker, model: $model, effort: $effort,
         limits: {worker_s: $worker_timeout, accept_s: $accept_timeout,
                  max_turns: $max_turns, max_price: $max_price},
+        continue: {rounds: $continue_rounds, budget_s: $continue_budget},
         forbidden_paths: $forbidden, sandbox: ($sandbox == 1),
         conversation: $conversation, acceptance: $acceptance,
         preflight_warnings: $preflight_warnings}'
@@ -516,6 +556,7 @@ handoff plan
   limits:       ${TIMEOUT}s worker, ${ACCEPT_TIMEOUT}s acceptance$([[ "$WORKER" == "vibe" ]] && printf ', %s turns, $%.2f' "$MAX_TURNS" "$MAX_PRICE")
   forbidden:    ${#FORBIDDEN[@]} path(s)
   preflight:    ${#PREFLIGHT_WARNINGS[@]} warning(s)
+  continue:     ${CONTINUE_ROUNDS} resume round(s), ${CONTINUE_BUDGET}s total
   sandbox:      $SANDBOX
   conversation: ${CONVERSATION:-<new>}
   acceptance:   $ACCEPT
@@ -569,127 +610,244 @@ HOOKS_DIR="$SHARE_DIR/hooks"
 WORKER_ENV=(env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$HOOKS_DIR")
 SHARE_HASH_BEFORE="$(share_hash)"
 
-if [[ "$WORKER" == "agy" ]]; then
-  ARGS=(
-    "$WORKER_CMD"
-    -p "$PROMPT"
-    --mode accept-edits
-    --dangerously-skip-permissions
-    --output-format json
-    --json-schema "$SCHEMA"
-    --print-timeout "${TIMEOUT}s"
-  )
-  [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
-  [[ -n "$EFFORT" ]] && ARGS+=(--effort "$EFFORT")
-  [[ -n "$CONVERSATION" ]] && ARGS+=(--conversation "$CONVERSATION")
-  [[ "$SANDBOX" -eq 1 ]] && ARGS+=(--sandbox)
-elif [[ "$WORKER" == "vibe" ]]; then
-  # Vibe reports usage, steps and cost in export.json (--output-dir). Its
-  # --max-price is a no-op while the model's catalogue price is 0, which is the
-  # case for every Mistral-hosted model here, so --max-turns and --time-limit
-  # are the brakes that actually hold. --auto-approve is required: without it a
-  # headless tool call is silently denied.
-  ARGS=(
-    "$WORKER_CMD"
-    -p "$PROMPT"
-    --auto-approve
-    --output json
-    --output-dir .handoff/vibe-out
-    --max-turns "$MAX_TURNS"
-    --time-limit "$TIMEOUT"
-  )
-  # A resumed session keeps its model and thinking level; passing either is a
-  # usage error ("--model only applies to a new session").
-  if [[ -n "$CONVERSATION" ]]; then
-    ARGS+=(--resume "$CONVERSATION")
-  else
+# Build the worker command for one round. A resume passes a short continuation
+# prompt and the session id; Vibe fixes the model and thinking level when the
+# session starts, so passing either on a resume is a usage error.
+build_args() {
+  local prompt="$1" conv="$2"
+  ARGS=()
+  if [[ "$WORKER" == "agy" ]]; then
+    ARGS=(
+      "$WORKER_CMD"
+      -p "$prompt"
+      --mode accept-edits
+      --dangerously-skip-permissions
+      --output-format json
+      --json-schema "$SCHEMA"
+      --print-timeout "${ROUND_TIMEOUT}s"
+    )
     [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
-    [[ -n "$EFFORT" ]] && ARGS+=(--thinking "$EFFORT")
+    [[ -n "$EFFORT" ]] && ARGS+=(--effort "$EFFORT")
+    [[ -n "$conv" ]] && ARGS+=(--conversation "$conv")
+    [[ "$SANDBOX" -eq 1 ]] && ARGS+=(--sandbox)
+  elif [[ "$WORKER" == "vibe" ]]; then
+    # Vibe may count turns over the whole session, so raise the cap by one
+    # MAX_TURNS for every resumed round; a per-run count still stops at the cap.
+    # Its --max-price is a no-op while the model's catalogue price is 0, which
+    # is the case for every Mistral-hosted model here, so --max-turns and
+    # --time-limit are the brakes that actually hold. --auto-approve is
+    # required: without it a headless tool call is silently denied.
+    ARGS=(
+      "$WORKER_CMD"
+      -p "$prompt"
+      --auto-approve
+      --output json
+      --output-dir .handoff/vibe-out
+      --max-turns "$ROUND_MAX_TURNS"
+      --time-limit "$ROUND_TIMEOUT"
+    )
+    if [[ -n "$conv" ]]; then
+      ARGS+=(--resume "$conv")
+    else
+      [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
+      [[ -n "$EFFORT" ]] && ARGS+=(--thinking "$EFFORT")
+    fi
+    [[ -n "$MAX_PRICE" ]] && ARGS+=(--max-price "$MAX_PRICE")
+  else
+    # shortcut: copilot's flags come from its docs and were not run here (not installed yet); try --dry-run, then one tiny task, when access arrives.
+    # It prints plain text, so there is no token usage and no structured report: the diff and the acceptance command are the truth.
+    ARGS=(
+      "$WORKER_CMD"
+      -p "$prompt"
+      --allow-all-tools --no-ask-user --silent
+      --deny-tool='shell(git commit)' --deny-tool='shell(git push)'
+    )
+    [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
+    [[ -n "$conv" ]] && ARGS+=(--resume="$conv")
   fi
-  [[ -n "$MAX_PRICE" ]] && ARGS+=(--max-price "$MAX_PRICE")
-else
-  # shortcut: copilot's flags come from its docs and were not run here (not installed yet); try --dry-run, then one tiny task, when access arrives.
-  # It prints plain text, so there is no token usage and no structured report: the diff and the acceptance command are the truth.
-  ARGS=(
-    "$WORKER_CMD"
-    -p "$PROMPT"
-    --allow-all-tools --no-ask-user --silent
-    --deny-tool='shell(git commit)' --deny-tool='shell(git push)'
-  )
-  [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
-  [[ -n "$CONVERSATION" ]] && ARGS+=(--resume="$CONVERSATION")
-fi
-
-# A stale export.json from an earlier run would be read as this run's result.
-if [[ "$WORKER" == "vibe" ]]; then rm -rf .handoff/vibe-out; fi
-
-RUN_T0=$SECONDS
-set +e
-if [[ "$WORKER" == "vibe" ]]; then
-  timeout "$((TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" >.handoff/last-run.raw.json 2>.handoff/last-run.stderr
-elif [[ "$WORKER" == "agy" ]]; then
-  timeout "$((TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" >.handoff/last-run.json 2>.handoff/last-run.stderr
-else
-  timeout "$((TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" >.handoff/last-run.txt 2>.handoff/last-run.stderr
-fi
-WORKER_EXIT=$?
-RUN_ELAPSED=$((SECONDS - RUN_T0))
-set -e
+  return 0
+}
 
 json_get() {
   jq -r "$1 // empty" .handoff/last-run.json 2>/dev/null || true
 }
 
-if [[ "$WORKER" == "copilot" ]]; then
-  # No JSON from copilot: wrap its text so the rest of the script is the same.
-  jq -n --rawfile t .handoff/last-run.txt --arg ok "$([[ $WORKER_EXIT -eq 0 ]] && echo SUCCESS || echo ERROR)" \
-    '{status: $ok, response: ($t | {status: "done", summary: .[0:1200]} | tojson)}' >.handoff/last-run.json 2>/dev/null || : >.handoff/last-run.json
-elif [[ "$WORKER" == "vibe" ]]; then
-  # Vibe's --output json is the message log; export.json (from --output-dir)
-  # holds usage, steps, cost and the outcome. Fold both into the shape the rest
-  # of this script reads, so the guards and the report stay worker-agnostic.
-  if [[ -f .handoff/vibe-out/export.json ]]; then
-    jq -n --argjson dur "$RUN_ELAPSED" --slurpfile ex .handoff/vibe-out/export.json --slurpfile run .handoff/last-run.raw.json '
-      ($ex[0] // {}) as $e
-      | ($run[0] // []) as $m
-      | (($m | map(select(.type == "message" and .role == "assistant")) | last) // {content: []}) as $last
-      | {
-          status: (if ($e.outcome // "") == "finished" then "SUCCESS" else "ERROR" end),
-          response: ($last.content | map(select(.type == "text") | .text) | join("\n")),
-          usage: {
-            input_tokens: ($e.usage.input_tokens // 0),
-            cache_read_tokens: ($e.usage.cached_input_tokens // 0),
-            output_tokens: ($e.usage.output_tokens // 0),
-            total_tokens: ($e.usage.total_tokens // 0)
-          },
-          conversation_id: ($e.session_id // ""),
-          duration_seconds: $dur,
-          steps: ($e.steps // 0),
-          cost_usd: ($e.cost_usd // 0),
-          outcome: ($e.outcome // ""),
-          stop_reason: ($e.stop_reason // "")
-        }' >.handoff/last-run.json 2>/dev/null || : >.handoff/last-run.json
-  else
-    # No export.json means the run never started (auth or config error): its
-    # stderr is the whole story, so put it where the report looks for a summary.
-    jq -n --rawfile err .handoff/last-run.stderr '{status: "ERROR", response: ($err | .[0:1200])}' \
-      >.handoff/last-run.json 2>/dev/null || : >.handoff/last-run.json
+# cap_reason prints the limit that stopped this round, or nothing if the round
+# finished or failed hard. Only turn and time limits are resumable; a quota or
+# a usage error would just fail again.
+cap_reason() {
+  if [[ "$WORKER_EXIT" -eq 124 ]]; then
+    printf 'timeout'
+    return 0
   fi
-fi
-RUN_STATUS="$(json_get '.status')"
-DURATION="$(json_get '.duration_seconds')"
-IN_TOKENS="$(json_get '.usage.input_tokens')"
-CACHE_TOKENS="$(json_get '.usage.cache_read_tokens')"
-OUT_TOKENS="$(json_get '.usage.output_tokens')"
-THINK_TOKENS="$(json_get '.usage.thinking_tokens')"
-TOTAL_TOKENS="$(json_get '.usage.total_tokens')"
-CONV_ID="$(json_get '.conversation_id')"
-STEPS="$(json_get '.steps')"
-COST_USD="$(json_get '.cost_usd')"
-OUTCOME="$(json_get '.outcome')"
-RESPONSE="$(json_get '.response')"
-[[ -n "$RESPONSE" ]] || RESPONSE="$(json_get '.structured')"
-[[ -n "$RESPONSE" ]] || RESPONSE="$(json_get '.result')"
+  case "$OUTCOME" in
+  turn_limit)
+    printf 'turn limit'
+    return 0
+    ;;
+  deadline)
+    printf 'time limit'
+    return 0
+    ;;
+  esac
+  if [[ "$WORKER_EXIT" -ne 0 ]] && grep -qiE 'print.?timeout|timed out|deadline exceeded' .handoff/last-run.stderr .handoff/last-run.json 2>/dev/null; then
+    printf 'time limit'
+    return 0
+  fi
+  return 1
+}
+
+add_int() {
+  if [[ "$2" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$(($1 + $2))"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+add_num() {
+  awk -v a="${1:-0}" -v b="${2:-0}" 'BEGIN { printf "%.6f", (a + 0) + (b + 0) }'
+}
+
+CONTINUE_PROMPT="Continue the same task from where you stopped. Do not repeat completed work or re-read files you already read. Finish the remaining work in the brief, run only the Acceptance command if the brief says to, and return the required final report."
+
+ROUND_TOTAL_IN=0
+ROUND_TOTAL_CACHE=0
+ROUND_TOTAL_OUT=0
+ROUND_TOTAL_THINK=0
+ROUND_TOTAL_TOKENS=0
+ROUND_TOTAL_DURATION=0
+ROUND_TOTAL_STEPS=0
+ROUND_TOTAL_COST=0
+ROUNDS_DONE=0
+ROUND_INDEX=0
+ROUND_CONV="$CONVERSATION"
+ROUND_PROMPT="$PROMPT"
+BUDGET_START=$SECONDS
+RESUME_NOTES=()
+CONTINUE_STOPPED=""
+
+while :; do
+  REMAINING=$((CONTINUE_BUDGET - (SECONDS - BUDGET_START)))
+  if [[ "$ROUND_INDEX" -gt 0 && "$REMAINING" -lt 10 ]]; then
+    CONTINUE_STOPPED="budget"
+    break
+  fi
+  ROUND_INDEX=$((ROUND_INDEX + 1))
+  ROUND_TIMEOUT="$TIMEOUT"
+  if [[ "$REMAINING" -lt "$ROUND_TIMEOUT" ]]; then ROUND_TIMEOUT="$REMAINING"; fi
+  [[ "$ROUND_TIMEOUT" -ge 1 ]] || ROUND_TIMEOUT=1
+  ROUND_MAX_TURNS=$((MAX_TURNS * ROUND_INDEX))
+  build_args "$ROUND_PROMPT" "$ROUND_CONV"
+
+  # A stale export.json from an earlier round would be read as this one's result.
+  if [[ "$WORKER" == "vibe" ]]; then rm -rf .handoff/vibe-out; fi
+
+  RUN_T0=$SECONDS
+  set +e
+  if [[ "$WORKER" == "vibe" ]]; then
+    timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" >.handoff/last-run.raw.json 2>.handoff/last-run.stderr
+  elif [[ "$WORKER" == "agy" ]]; then
+    timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" >.handoff/last-run.json 2>.handoff/last-run.stderr
+  else
+    timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" >.handoff/last-run.txt 2>.handoff/last-run.stderr
+  fi
+  WORKER_EXIT=$?
+  RUN_ELAPSED=$((SECONDS - RUN_T0))
+  set -e
+  ROUNDS_DONE=$ROUND_INDEX
+
+  if [[ "$WORKER" == "copilot" ]]; then
+    # No JSON from copilot: wrap its text so the rest of the script is the same.
+    jq -n --rawfile t .handoff/last-run.txt --arg ok "$([[ $WORKER_EXIT -eq 0 ]] && echo SUCCESS || echo ERROR)" \
+      '{status: $ok, response: ($t | {status: "done", summary: .[0:1200]} | tojson)}' >.handoff/last-run.json 2>/dev/null || : >.handoff/last-run.json
+  elif [[ "$WORKER" == "vibe" ]]; then
+    # Vibe's --output json is the message log; export.json (from --output-dir)
+    # holds usage, steps, cost and the outcome. Fold both into the shape the rest
+    # of this script reads, so the guards and the report stay worker-agnostic.
+    if [[ -f .handoff/vibe-out/export.json ]]; then
+      jq -n --argjson dur "$RUN_ELAPSED" --slurpfile ex .handoff/vibe-out/export.json --slurpfile run .handoff/last-run.raw.json '
+        ($ex[0] // {}) as $e
+        | ($run[0] // []) as $m
+        | (($m | map(select(.type == "message" and .role == "assistant")) | last) // {content: []}) as $last
+        | {
+            status: (if ($e.outcome // "") == "finished" then "SUCCESS" else "ERROR" end),
+            response: ($last.content | map(select(.type == "text") | .text) | join("\n")),
+            usage: {
+              input_tokens: ($e.usage.input_tokens // 0),
+              cache_read_tokens: ($e.usage.cached_input_tokens // 0),
+              output_tokens: ($e.usage.output_tokens // 0),
+              total_tokens: ($e.usage.total_tokens // 0)
+            },
+            conversation_id: ($e.session_id // ""),
+            duration_seconds: $dur,
+            steps: ($e.steps // 0),
+            cost_usd: ($e.cost_usd // 0),
+            outcome: ($e.outcome // ""),
+            stop_reason: ($e.stop_reason // "")
+          }' >.handoff/last-run.json 2>/dev/null || : >.handoff/last-run.json
+    else
+      # No export.json means the run never started (auth or config error): its
+      # stderr is the whole story, so put it where the report looks for a summary.
+      jq -n --rawfile err .handoff/last-run.stderr '{status: "ERROR", response: ($err | .[0:1200])}' \
+        >.handoff/last-run.json 2>/dev/null || : >.handoff/last-run.json
+    fi
+  fi
+
+  RUN_STATUS="$(json_get '.status')"
+  DURATION="$(json_get '.duration_seconds')"
+  IN_TOKENS="$(json_get '.usage.input_tokens')"
+  CACHE_TOKENS="$(json_get '.usage.cache_read_tokens')"
+  OUT_TOKENS="$(json_get '.usage.output_tokens')"
+  THINK_TOKENS="$(json_get '.usage.thinking_tokens')"
+  TOTAL_TOKENS="$(json_get '.usage.total_tokens')"
+  CONV_ID="$(json_get '.conversation_id')"
+  STEPS="$(json_get '.steps')"
+  COST_USD="$(json_get '.cost_usd')"
+  OUTCOME="$(json_get '.outcome')"
+  RESPONSE="$(json_get '.response')"
+  [[ -n "$RESPONSE" ]] || RESPONSE="$(json_get '.structured')"
+  [[ -n "$RESPONSE" ]] || RESPONSE="$(json_get '.result')"
+
+  ROUND_TOTAL_IN="$(add_int "$ROUND_TOTAL_IN" "${IN_TOKENS:-0}")"
+  ROUND_TOTAL_CACHE="$(add_int "$ROUND_TOTAL_CACHE" "${CACHE_TOKENS:-0}")"
+  ROUND_TOTAL_OUT="$(add_int "$ROUND_TOTAL_OUT" "${OUT_TOKENS:-0}")"
+  ROUND_TOTAL_THINK="$(add_int "$ROUND_TOTAL_THINK" "${THINK_TOKENS:-0}")"
+  ROUND_TOTAL_TOKENS="$(add_int "$ROUND_TOTAL_TOKENS" "${TOTAL_TOKENS:-0}")"
+  ROUND_TOTAL_STEPS="$(add_int "$ROUND_TOTAL_STEPS" "${STEPS:-0}")"
+  ROUND_TOTAL_DURATION="$(add_num "$ROUND_TOTAL_DURATION" "${DURATION:-0}")"
+  ROUND_TOTAL_COST="$(add_num "$ROUND_TOTAL_COST" "${COST_USD:-0}")"
+
+  CAP="$(cap_reason || true)"
+  [[ -n "$CAP" ]] || break
+
+  if [[ "$ROUND_INDEX" -gt "$CONTINUE_ROUNDS" ]]; then
+    CONTINUE_STOPPED="rounds"
+    break
+  fi
+  if [[ -z "$CONV_ID" ]]; then
+    CONTINUE_STOPPED="no-conversation"
+    break
+  fi
+  REMAINING=$((CONTINUE_BUDGET - (SECONDS - BUDGET_START)))
+  if [[ "$REMAINING" -lt 10 ]]; then
+    CONTINUE_STOPPED="budget"
+    break
+  fi
+
+  RESUME_NOTES+=("round $ROUND_INDEX stopped at the $CAP; resuming session $CONV_ID")
+  ROUND_CONV="$CONV_ID"
+  ROUND_PROMPT="$CONTINUE_PROMPT"
+done
+
+DURATION="$ROUND_TOTAL_DURATION"
+IN_TOKENS="$ROUND_TOTAL_IN"
+CACHE_TOKENS="$ROUND_TOTAL_CACHE"
+OUT_TOKENS="$ROUND_TOTAL_OUT"
+THINK_TOKENS="$ROUND_TOTAL_THINK"
+TOTAL_TOKENS="$ROUND_TOTAL_TOKENS"
+STEPS="$ROUND_TOTAL_STEPS"
+COST_USD="$ROUND_TOTAL_COST"
 
 # Models sometimes wrap structured output in a Markdown fence.
 RESPONSE_JSON="$(printf '%s' "$RESPONSE" | sed -E 's/^[[:space:]]*```[a-zA-Z]*[[:space:]]*//; s/[[:space:]]*```[[:space:]]*$//')"
@@ -716,6 +874,12 @@ fi
 HEAD_AFTER="$(git rev-parse HEAD)"
 WARNINGS=()
 if [[ ${#PREFLIGHT_WARNINGS[@]} -gt 0 ]]; then WARNINGS=("${PREFLIGHT_WARNINGS[@]}"); fi
+if [[ "$CONTINUE_ROUNDS" -gt 0 ]]; then
+  case "$CONTINUE_STOPPED" in
+  budget) WARNINGS+=("continue budget exhausted after $ROUNDS_DONE round(s); the task is incomplete") ;;
+  no-conversation) WARNINGS+=("worker stopped at a cap but returned no conversation id; cannot resume") ;;
+  esac
+fi
 if [[ "$HEAD_AFTER" != "$HEAD_BEFORE" ]]; then
   WARNINGS+=("worker moved HEAD (it committed despite the brief)")
 fi
@@ -824,15 +988,16 @@ esac
 # cache_read_tokens and steps are appended at the end on purpose: rows written
 # before 2026-12-01 keep their twelve fields and simply have no value for them.
 if [[ ! -f .handoff/usage.csv ]]; then
-  printf 'timestamp,branch,model,agy_status,worker_status,duration_s,input_tokens,output_tokens,thinking_tokens,total_tokens,files_changed,acceptance,cache_read_tokens,steps\n' >.handoff/usage.csv
+  printf 'timestamp,branch,model,agy_status,worker_status,duration_s,input_tokens,output_tokens,thinking_tokens,total_tokens,files_changed,acceptance,cache_read_tokens,steps,rounds\n' >.handoff/usage.csv
 else
   head -1 .handoff/usage.csv | grep -q 'cache_read_tokens' || sed -i '1s/$/,cache_read_tokens/' .handoff/usage.csv
   head -1 .handoff/usage.csv | grep -q 'steps' || sed -i '1s/$/,steps/' .handoff/usage.csv
+  head -1 .handoff/usage.csv | grep -q 'rounds' || sed -i '1s/$/,rounds/' .handoff/usage.csv
 fi
-printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$BRANCH" "${WORKER}:${MODEL:-default}" "${RUN_STATUS:-UNKNOWN}" "${WORKER_STATUS:-}" \
   "${DURATION:-0}" "${IN_TOKENS:-0}" "${OUT_TOKENS:-0}" "${THINK_TOKENS:-0}" "${TOTAL_TOKENS:-0}" \
-  "$((CHANGED_COUNT + UNTRACKED_COUNT))" "$ACCEPT_RESULT" "${CACHE_TOKENS:-0}" "${STEPS:-}" >>.handoff/usage.csv
+  "$((CHANGED_COUNT + UNTRACKED_COUNT))" "$ACCEPT_RESULT" "${CACHE_TOKENS:-0}" "${STEPS:-}" "${ROUNDS_DONE:-1}" >>.handoff/usage.csv
 
 {
   printf 'handoff: %s %s' "$WORKER" "${RUN_STATUS:-NO_JSON}"
@@ -856,6 +1021,12 @@ printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
   fi
   printf '\n'
   printf 'accept: %s — %s\n' "$ACCEPT_RESULT" "$ACCEPT"
+  if [[ "$ROUNDS_DONE" -gt 1 ]]; then
+    printf 'rounds: %s\n' "$ROUNDS_DONE"
+  fi
+  for note in "${RESUME_NOTES[@]}"; do
+    printf 'resume: %s\n' "$note"
+  done
 
   if [[ "$CHANGED_COUNT" -gt 0 ]]; then
     printf 'changed:\n'
@@ -934,6 +1105,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
     --argjson steps "$J_STEPS" --argjson cost_usd "$J_COST" \
     --argjson warnings "$WARNINGS_JSON" --arg summary "$SUMMARY" \
     --arg conversation "$CONV_ID" --arg report ".handoff/last-report.md" \
+    --argjson rounds "$ROUNDS_DONE" \
     '{verdict: $verdict, exit_code: $exit_code, reason: $reason,
       branch: $branch, worker: $worker, model: $model,
       worker_status: $worker_status, run_status: $run_status,
@@ -941,7 +1113,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       files_changed: $files_changed, changed: $changed,
       tokens: {input: $input_tokens, cache_read: $cache_read_tokens,
                output: $output_tokens, thinking: $thinking_tokens, total: $total_tokens},
-      duration_s: $duration_s, steps: $steps, cost_usd: $cost_usd,
+      duration_s: $duration_s, steps: $steps, cost_usd: $cost_usd, rounds: $rounds,
       warnings: $warnings, summary: $summary, conversation: $conversation,
       report: $report}'
 else

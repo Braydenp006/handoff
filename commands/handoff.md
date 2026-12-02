@@ -74,8 +74,10 @@ plugin is enabled, `handoff` and `handoff-report` are already on the Bash tool's
 `.handoff.json`; override them with `--worker` and `--model`. Use `--effort
 low|medium` to keep the model at a lower reasoning budget, and `--dry-run` to
 check the brief without spending quota. Add `--json` when you want one object
-instead of the prose report. If the task is too big for one turn, split it into
-two briefs.
+instead of the prose report. If the task is too big for one turn, prefer
+splitting it into two briefs. For a worker that stops at a turn or time cap
+(not a failure), `--continue-rounds 1` resumes the same session; the harness
+never resumes quota, auth or hard errors and runs acceptance once at the end.
 
 The report ends with `HANDOFF: OK` or `HANDOFF: FAILED <code> <reason>`; trust
 that line and the exit code, not the worker's summary.
@@ -89,6 +91,8 @@ Quota is spent by round trips, not by brief length: each step re-sends the
 whole conversation. Batch several related screens into one brief rather than
 one brief per screen, and check `cache_read_tokens` in `.handoff/usage.csv`
 after a run: over a million means the worker explored far more than it needed.
+`handoff-report` ranks runs by token use and lists recent failures, which is
+the quickest way to see whether a worker is getting cheaper over time.
 
 The wrapper runs workers with their non-interactive permission flags. Only use
 it in a trusted repo, on a handoff branch, with a clean tree. It refuses to run

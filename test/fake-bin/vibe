@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Minimal fake of `vibe` for the handoff tests. It writes the export.json the
+# harness folds into last-run.json, and fails loudly if a resumed session is
+# given a model (real vibe rejects the combination).
+set -euo pipefail
+
+CONV=""
+OUTDIR=""
+MODEL=""
+if [[ -n "${FAKE_ARGS_FILE:-}" ]]; then
+  printf '%s\n' "${*//$'\n'/ }" >>"$FAKE_ARGS_FILE"
+fi
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+  --output-dir)
+    OUTDIR="${2:-}"
+    shift 2
+    ;;
+  --resume)
+    CONV="${2:-}"
+    shift 2
+    ;;
+  --model)
+    MODEL="${2:-}"
+    shift 2
+    ;;
+  --max-turns | --time-limit | --max-price | --thinking | --output | -p)
+    shift 2
+    ;;
+  *) shift ;;
+  esac
+done
+
+if [[ -n "$CONV" && -n "$MODEL" ]]; then
+  echo "fake vibe: --model only applies to a new session" >&2
+  exit 1
+fi
+
+mode="${FAKE_MODE:-ok}"
+
+n=1
+if [[ -n "${FAKE_COUNT_FILE:-}" ]]; then
+  mkdir -p "$(dirname "$FAKE_COUNT_FILE")"
+  if [[ -f "$FAKE_COUNT_FILE" ]]; then n=$(($(cat "$FAKE_COUNT_FILE") + 1)); fi
+  printf '%s\n' "$n" >"$FAKE_COUNT_FILE"
+fi
+
+write_export() {
+  local outcome="$1" steps="$2" in_tokens="$3" out_tokens="$4" cache="$5"
+  mkdir -p "$OUTDIR"
+  jq -n --arg outcome "$outcome" --argjson steps "$steps" \
+    --argjson in "$in_tokens" --argjson out "$out_tokens" --argjson cache "$cache" '{
+      outcome: $outcome,
+      stop_reason: null,
+      session_id: "vibe-1",
+      steps: $steps,
+      usage: {
+        input_tokens: $in,
+        output_tokens: $out,
+        cached_input_tokens: $cache,
+        total_tokens: ($in + $out)
+      },
+      cost_usd: 0
+    }' >"$OUTDIR/export.json"
+}
+
+print_log() {
+  jq -n --arg text "$1" '[{type: "message", role: "assistant",
+    content: [{type: "text", text: $text}]}]'
+}
+
+case "$mode" in
+ok)
+  printf 'done\n' >hello.txt
+  write_export finished 3 10 5 0
+  print_log '{"status":"done","summary":"created hello.txt","files_changed":["hello.txt"],"tests_run":"test -f hello.txt","uncertainties":[]}'
+  ;;
+fail)
+  echo "fake vibe failed" >&2
+  exit 1
+  ;;
+cap)
+  write_export turn_limit 2 10 5 4
+  print_log '{"status":"blocked","summary":"hit the turn cap","files_changed":[],"tests_run":"none","uncertainties":[]}'
+  exit 3
+  ;;
+cap-once)
+  if [[ -z "$CONV" ]]; then
+    printf 'partial\n' >>hello.txt
+    write_export turn_limit 2 10 5 4
+    print_log '{"status":"blocked","summary":"hit the turn cap","files_changed":["hello.txt"],"tests_run":"none","uncertainties":[]}'
+    exit 3
+  fi
+  if [[ "$CONV" != "vibe-1" ]]; then
+    echo "unexpected conversation: $CONV" >&2
+    exit 9
+  fi
+  printf 'done\n' >hello.txt
+  write_export finished 5 20 10 8
+  print_log '{"status":"done","summary":"finished after resume","files_changed":["hello.txt"],"tests_run":"test -f hello.txt","uncertainties":[]}'
+  ;;
+*)
+  echo "unknown FAKE_MODE: $mode" >&2
+  exit 1
+  ;;
+esac

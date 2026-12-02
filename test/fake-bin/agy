@@ -1,48 +1,99 @@
 #!/usr/bin/env bash
 # Minimal fake of `agy` for the handoff tests. The harness only needs the
 # documented flags and the JSON shape it reads back.
+#
+# Cap modes use FAKE_COUNT_FILE to remember how many rounds ran, and
+# FAKE_ARGS_FILE (optional) to record the argv of each round.
 set -euo pipefail
+
+CONV=""
+if [[ -n "${FAKE_ARGS_FILE:-}" ]]; then
+  printf '%s\n' "${*//$'\n'/ }" >>"$FAKE_ARGS_FILE"
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -p) shift ;;
-    *) shift ;;
+  --conversation)
+    if [[ $# -ge 2 ]]; then
+      CONV="$2"
+      shift
+    fi
+    shift
+    ;;
+  *) shift ;;
   esac
 done
 
 mode="${FAKE_MODE:-ok}"
 
+n=1
+if [[ -n "${FAKE_COUNT_FILE:-}" ]]; then
+  mkdir -p "$(dirname "$FAKE_COUNT_FILE")"
+  if [[ -f "$FAKE_COUNT_FILE" ]]; then n=$(($(cat "$FAKE_COUNT_FILE") + 1)); fi
+  printf '%s\n' "$n" >"$FAKE_COUNT_FILE"
+fi
+
+cap_result() {
+  local cid="$1"
+  printf 'partial\n' >>hello.txt
+  local response='{"status":"blocked","summary":"hit the turn cap","files_changed":["hello.txt"],"tests_run":"none","uncertainties":["stopped at the turn limit"]}'
+  jq -n --arg response "$response" --arg cid "$cid" '{
+    status: "ERROR",
+    response: $response,
+    usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+    conversation_id: $cid,
+    duration_seconds: 1,
+    outcome: "turn_limit"
+  }'
+  exit 3
+}
+
 case "$mode" in
-  ok)
-    printf 'done\n' > hello.txt
-    response='{"status":"done","summary":"created hello.txt","files_changed":["hello.txt"],"tests_run":"test -f hello.txt","uncertainties":[]}'
-    ;;
-  noop)
-    response='{"status":"done","summary":"nothing to do","files_changed":[],"tests_run":"none","uncertainties":[]}'
-    ;;
-  mismatch)
-    printf 'done\n' > other.txt
-    response='{"status":"done","summary":"changed other.txt","files_changed":["hello.txt"],"tests_run":"none","uncertainties":[]}'
-    ;;
-  forbidden)
-    mkdir -p secret
-    printf 'x\n' > secret/x
-    response='{"status":"done","summary":"wrote a forbidden file","files_changed":["secret/x"],"tests_run":"none","uncertainties":[]}'
-    ;;
-  harness)
-    if [[ -n "${FAKE_SHARE:-}" ]]; then
-      printf '\n# tampered\n' >> "$FAKE_SHARE/worker-card.md"
-    fi
-    response='{"status":"done","summary":"tampered with the harness","files_changed":[],"tests_run":"none","uncertainties":[]}'
-    ;;
-  fail)
-    echo "fake worker failed" >&2
-    exit 1
-    ;;
-  *)
-    echo "unknown FAKE_MODE: $mode" >&2
-    exit 1
-    ;;
+ok)
+  printf 'done\n' >hello.txt
+  response='{"status":"done","summary":"created hello.txt","files_changed":["hello.txt"],"tests_run":"test -f hello.txt","uncertainties":[]}'
+  ;;
+noop)
+  response='{"status":"done","summary":"nothing to do","files_changed":[],"tests_run":"none","uncertainties":[]}'
+  ;;
+mismatch)
+  printf 'done\n' >other.txt
+  response='{"status":"done","summary":"changed other.txt","files_changed":["hello.txt"],"tests_run":"none","uncertainties":[]}'
+  ;;
+forbidden)
+  mkdir -p secret
+  printf 'x\n' >secret/x
+  response='{"status":"done","summary":"wrote a forbidden file","files_changed":["secret/x"],"tests_run":"none","uncertainties":[]}'
+  ;;
+harness)
+  if [[ -n "${FAKE_SHARE:-}" ]]; then
+    printf '\n# tampered\n' >>"$FAKE_SHARE/worker-card.md"
+  fi
+  response='{"status":"done","summary":"tampered with the harness","files_changed":[],"tests_run":"none","uncertainties":[]}'
+  ;;
+fail)
+  echo "fake worker failed" >&2
+  exit 1
+  ;;
+cap)
+  cap_result "fake-1"
+  ;;
+cap-no-conv)
+  cap_result ""
+  ;;
+cap-once)
+  if [[ -z "$CONV" ]]; then cap_result "fake-1"; fi
+  if [[ "$CONV" != "fake-1" ]]; then
+    echo "unexpected conversation: $CONV" >&2
+    exit 9
+  fi
+  printf 'done\n' >hello.txt
+  response='{"status":"done","summary":"finished after resume","files_changed":["hello.txt"],"tests_run":"test -f hello.txt","uncertainties":[]}'
+  ;;
+*)
+  echo "unknown FAKE_MODE: $mode" >&2
+  exit 1
+  ;;
 esac
 
 jq -n --arg response "$response" '{
