@@ -1,0 +1,118 @@
+---
+description: Hand a scoped, mechanical coding task to a cheaper worker model
+argument-hint: [goal or task file]
+disable-model-invocation: true
+---
+
+Hand execution to a cheaper worker (Gemini Hydrogen through `agy`, Mistral Vibe
+through `--worker vibe`, or GitHub Copilot through `--worker copilot`). Claude
+keeps the plan, the brief and the review; the worker reads the repo, edits files
+and runs tests.
+
+The repo's `.handoff.json` defines the forbidden paths, the workers and their
+models. The wrapper enforces it: a brief whose Scope names a forbidden path is
+refused, and a run that touches one exits 4. Never edit `.handoff.json` to get a
+task through.
+
+**Never hand off** work the repo marks as protected (sync, merging, deletes,
+pairing, keys, TLS, login, or whatever `.handoff.json` forbids). **Do not
+delegate an unsettled plan.** If the design or the approach is still open, stop
+and plan first. A handoff is for work you can describe as a short brief with a
+runnable acceptance check.
+
+Task: $ARGUMENTS
+
+If the task above is a file path, read it before writing the brief.
+
+First check that the repo has a `.handoff.json` at its root. If it does not,
+stop and ask the user to add one, starting from `examples/.handoff.json` in the
+handoff repository. Do not invent policy or copy another repo's forbidden list.
+
+## 1. Write the brief
+
+Write `.handoff/task.md` with exactly this shape:
+
+```markdown
+# Task: <one line>
+Scope: <files or packages>
+Read only: <the files the worker may open>
+Do not touch: <files, behaviours, or "nothing else">
+Acceptance: `<one shell command>`
+Report: files changed, tests run, uncertainties. Do not commit.
+```
+
+Rules for the brief:
+
+- `Acceptance:` must be one runnable shell command. Chain with `&&`, not prose.
+  Example: `go test ./core/... && gofmt -l core/`
+- Name the files or packages in scope. If you cannot, the task is too broad.
+- Add a `Read only:` line naming every file the worker may open, and nothing
+  else. Every file it opens and every step it takes is re-sent at the next
+  step: a restyle that opens 12 files costs about ten times one that opens 2.
+  Point at the screen to imitate instead of letting it search for a pattern.
+- Ask for whole-file writes when a file needs many changes; a series of small
+  edits carries the old and the new text every time.
+- Say "Do not commit" and "Do not touch files outside Scope".
+- Keep it under ~30 lines. If the brief is longer than the change, do it yourself.
+- Never include real user data, vault paths or secrets.
+
+## 2. Run the handoff
+
+```bash
+handoff .handoff/task.md
+```
+
+Run it with the Bash tool's `timeout` set to `600000` (10 minutes). When the
+plugin is enabled, `handoff` and `handoff-report` are already on the Bash tool's
+`PATH`; otherwise run `install.sh` once. The default worker and model come from
+`.handoff.json`; override them with `--worker` and `--model`. Use `--effort
+low|medium` to keep the model at a lower reasoning budget, and `--dry-run` to
+check the brief without spending quota. If the task is too big for one turn,
+split it into two briefs.
+
+Use `--worker vibe` when the repo lists it as the fallback. Vibe's `--max-price`
+may never fire when the provider prices the model at zero; in that case
+`--max-turns` (default from `.handoff.json`) and `--timeout` are the brakes that
+hold.
+
+Quota is spent by round trips, not by brief length: each step re-sends the
+whole conversation. Batch several related screens into one brief rather than
+one brief per screen, and check `cache_read_tokens` in `.handoff/usage.csv`
+after a run: over a million means the worker explored far more than it needed.
+
+The wrapper runs workers with their non-interactive permission flags. Only use
+it in a trusted repo, on a handoff branch, with a clean tree. It refuses to run
+while a path listed in `refuse_if_exists` exists, unless the matching
+`allow_refuse_env` variable is set for sample data only.
+
+## 3. Review before accepting
+
+Do not trust the summary; the diff and the tests are the truth.
+
+- `git diff` the branch and check every changed file against the brief.
+- Run the acceptance command yourself, even if the report says PASS.
+- Look for out-of-scope edits, debug leftovers, missing error handling and weak
+  tests. A test that only asserts what the code already does is not a test.
+- Check `git status` for untracked files and `git log` for commits; the worker
+  must not commit.
+- Stop if anything under a protected path was touched.
+
+## 4. Accept or revise
+
+If it passes, stop and tell the user the branch name, what changed and the
+commands to commit and merge. **Do not commit, merge, push or delete the branch:
+the user does that when they choose.** The worker cannot commit either (git
+hooks refuse it).
+
+If it fails: one revision round, using the conversation id from the report:
+
+```bash
+handoff .handoff/task-rev.md --branch <branch> --conversation <id>
+```
+
+The revision brief must name the failing command and its output, and the exact
+fix. Do not loop more than once; if it still fails, take over yourself or
+re-scope the task.
+
+Exit codes: 0 ok, 1 acceptance failed, 2 worker failed or said blocked, 3 brief
+or setup problem, 4 a forbidden path was touched (undo it, never accept it).

@@ -1,0 +1,17 @@
+{
+  "name": "handoff-harness",
+  "description": "A single-plugin marketplace for the handoff harness.",
+  "owner": {
+    "name": "Brayden Paterson",
+    "url": "https://github.com/Braydenp006"
+  },
+  "plugins": [
+    {
+      "name": "handoff",
+      "source": "./",
+      "description": "Hand a scoped, mechanical coding task to a cheaper worker model, then review the diff.",
+      "category": "development",
+      "tags": ["handoff", "delegation", "worker", "code-review"]
+    }
+  ]
+}

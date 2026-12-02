@@ -1,0 +1,14 @@
+{
+  "name": "handoff",
+  "displayName": "Handoff",
+  "version": "1.0.0",
+  "description": "Hand a scoped, mechanical coding task to a cheaper worker model, then review the diff.",
+  "author": {
+    "name": "Brayden Paterson",
+    "url": "https://github.com/Braydenp006"
+  },
+  "homepage": "https://github.com/Braydenp006/handoff",
+  "repository": "https://github.com/Braydenp006/handoff",
+  "license": "MIT",
+  "keywords": ["handoff", "delegation", "worker", "code-review"]
+}

@@ -1,0 +1,30 @@
+{
+  "forbidden": [
+    "src/protected/",
+    "infra/",
+    ".handoff.json"
+  ],
+  "refuse_if_exists": [".env", "secrets"],
+  "allow_refuse_env": "HANDOFF_ALLOW_SECRETS",
+  "branch_prefix": "handoff/",
+  "default_worker": "agy",
+  "workers": {
+    "agy": {
+      "model": "gemini-4-hydrogen-high"
+    },
+    "vibe": {
+      "model": "deepseek-v4-1-flash-1017",
+      "max_turns": 20,
+      "max_price": 0.5
+    },
+    "copilot": {}
+  },
+  "timeouts": {
+    "worker": 420,
+    "accept": 600
+  },
+  "warnings": {
+    "files": 25,
+    "cache_read_tokens": 1000000
+  }
+}

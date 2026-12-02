@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Minimal fake of `agy` for the handoff tests. The harness only needs the
+# documented flags and the JSON shape it reads back.
+set -euo pipefail
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -p) shift ;;
+    *) shift ;;
+  esac
+done
+
+mode="${FAKE_MODE:-ok}"
+
+case "$mode" in
+  ok)
+    printf 'done\n' > hello.txt
+    response='{"status":"done","summary":"created hello.txt","files_changed":["hello.txt"],"tests_run":"test -f hello.txt","uncertainties":[]}'
+    ;;
+  noop)
+    response='{"status":"done","summary":"nothing to do","files_changed":[],"tests_run":"none","uncertainties":[]}'
+    ;;
+  forbidden)
+    mkdir -p secret
+    printf 'x\n' > secret/x
+    response='{"status":"done","summary":"wrote a forbidden file","files_changed":["secret/x"],"tests_run":"none","uncertainties":[]}'
+    ;;
+  harness)
+    if [[ -n "${FAKE_SHARE:-}" ]]; then
+      printf '\n# tampered\n' >> "$FAKE_SHARE/worker-card.md"
+    fi
+    response='{"status":"done","summary":"tampered with the harness","files_changed":[],"tests_run":"none","uncertainties":[]}'
+    ;;
+  fail)
+    echo "fake worker failed" >&2
+    exit 1
+    ;;
+  *)
+    echo "unknown FAKE_MODE: $mode" >&2
+    exit 1
+    ;;
+esac
+
+jq -n --arg response "$response" '{
+  status: "SUCCESS",
+  response: $response,
+  usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+  conversation_id: "fake-1",
+  duration_seconds: 1
+}'

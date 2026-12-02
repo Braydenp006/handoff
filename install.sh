@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Install the handoff binary and the global /handoff command.
+#
+# Override the destinations if needed:
+#   HANDOFF_BIN_DIR=/some/bin CLAUDE_COMMANDS_DIR=/some/commands ./install.sh
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN_DIR="${HANDOFF_BIN_DIR:-$HOME/.local/bin}"
+CMD_DIR="${CLAUDE_COMMANDS_DIR:-$HOME/.claude/commands}"
+
+mkdir -p "$BIN_DIR" "$CMD_DIR"
+chmod +x "$ROOT/bin/handoff" "$ROOT/bin/handoff-report"
+
+ln -sfn "$ROOT/bin/handoff" "$BIN_DIR/handoff"
+ln -sfn "$ROOT/bin/handoff-report" "$BIN_DIR/handoff-report"
+ln -sfn "$ROOT/commands/handoff.md" "$CMD_DIR/handoff.md"
+
+printf 'installed:\n'
+printf '  %s -> %s\n' "$BIN_DIR/handoff" "$ROOT/bin/handoff"
+printf '  %s -> %s\n' "$BIN_DIR/handoff-report" "$ROOT/bin/handoff-report"
+printf '  %s -> %s\n' "$CMD_DIR/handoff.md" "$ROOT/commands/handoff.md"
+printf '\nAdd %s to PATH if it is not already there.\n' "$BIN_DIR"
