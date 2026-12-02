@@ -75,7 +75,8 @@ Every repo needs a tracked `.handoff.json` at its root:
     "copilot": {}
   },
   "timeouts": { "worker": 420, "accept": 600 },
-  "warnings": { "files": 25, "cache_read_tokens": 1000000 }
+  "warnings": { "files": 25, "cache_read_tokens": 1000000 },
+  "preflight": { "max_lines": 30, "max_read_only": 12 }
 }
 ```
 
@@ -95,6 +96,9 @@ Every repo needs a tracked `.handoff.json` at its root:
   
   `max_turns` and `max_price` are optional.
 - `warnings` — thresholds for the "heavy run" and "large change" warnings.
+- `preflight` — warn when a brief is longer than `max_lines` or its `Read only:`
+  names more than `max_read_only` entries. `Scope:` is required, and any
+  `Requires:` command is checked before branching.
 
 Add `.handoff/` to `.gitignore`; it holds briefs, reports and `usage.csv`.
 `examples/.handoff.json` is a starting point.
@@ -107,6 +111,7 @@ Write a brief:
 # Task: restyle the conflict screen
 Scope: src/screens/ConflictScreen.kt
 Read only: ConflictScreen.kt, design/tokens.json
+Requires: ./gradlew
 Do not touch: anything outside Scope. Do not commit.
 Acceptance: `./gradlew assembleDebug`
 Report: files changed, tests run, uncertainties. Do not commit.
@@ -126,21 +131,26 @@ Options:
 - `--branch <name>`, `--conversation <id>` (revision)
 - `--timeout <seconds>`, `--accept-timeout <seconds>`
 - `--sandbox` (agy), `--dirty-ok`, `--dry-run`
+- `--json` — one JSON object instead of the prose report
 
 `--dry-run` resolves the config and prints the plan without spending quota.
+`--json` works with `--dry-run` too.
 
 ## What a run does
 
-1. Resolves `.handoff.json` and checks the brief's `Scope:` against `forbidden`.
+1. Checks the brief before branching: `.handoff.json` resolves, `Scope:` is
+   present, every `Requires:` command exists, the brief is within the lint
+   limits, and `Scope:` names no forbidden path.
 2. Refuses to run while any `refuse_if_exists` path is present.
 3. Creates `handoff/<slug>` (or reuses the current handoff branch) and records
    a tree snapshot in `.handoff/base-<branch>`.
 4. Runs the worker with `share/worker-card.md` in front of the brief and git
    hooks that refuse commit and push.
 5. Runs the `Acceptance:` command itself, then diffs the tree against the
-   snapshot, checks for forbidden paths and checks that `share/` was not
-   changed during the run.
-6. Appends a row to `.handoff/usage.csv` and prints a compact report.
+   snapshot, checks for forbidden paths, checks that `share/` was not changed
+   during the run, and compares the worker's `files_changed` with the diff.
+6. Appends a row to `.handoff/usage.csv` and prints a compact report ending in
+   `HANDOFF: OK` or `HANDOFF: FAILED <code> <reason>`.
 
 It never commits, merges or pushes. The user does that after reviewing.
 
@@ -154,6 +164,19 @@ handoff-report --fails
 
 `handoff-report` reads `.handoff/usage.csv` and summarizes pass rate, files
 changed and cache-read tokens by worker and model.
+
+Every run ends with one machine-readable verdict line:
+
+```text
+HANDOFF: OK
+HANDOFF: FAILED 1 acceptance
+```
+
+`--json` replaces the prose with one object: `verdict`, `exit_code`, `reason`,
+`branch`, `worker`, `model`, `acceptance`, `changed` (paths), `files_changed`
+(count), `tokens`, `duration_s`, `steps`, `cost_usd`, `warnings`, `summary` and
+`conversation`. Setup failures print a smaller object with `verdict`,
+`exit_code` and `reason`; the diagnostic stays on stderr.
 
 ## Exit codes
 
@@ -200,4 +223,6 @@ test/run.sh
 
 The tests use a fake `agy` on `PATH`; they do not call a real model. They cover
 success, acceptance failure, forbidden scope, forbidden writes, no-op runs,
-worker failure, `refuse_if_exists`, `--dry-run` and shared-harness tampering.
+worker failure, report-vs-diff warnings, `refuse_if_exists`, missing `Requires:`
+commands, preflight lint, `--json` (including early failures), `--dry-run` and
+shared-harness tampering.

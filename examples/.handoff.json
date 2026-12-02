@@ -26,5 +26,9 @@
   "warnings": {
     "files": 25,
     "cache_read_tokens": 1000000
+  },
+  "preflight": {
+    "max_lines": 30,
+    "max_read_only": 12
   }
 }

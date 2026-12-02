@@ -12,6 +12,7 @@
 #   # Task: <one line>
 #   Scope: <files/packages>
 #   Read only: <the files the worker may open>
+#   Requires: <commands the worker needs>   (optional)
 #   Do not touch: <...>
 #   Acceptance: `<one runnable shell command>`
 #   Report: files changed, tests run, uncertainties. Do not commit.
@@ -60,6 +61,7 @@ Options:
   --accept-timeout <s>  acceptance command limit (default: .handoff.json)
   --sandbox             run agy with terminal restrictions
   --dry-run             print the resolved plan and exit
+  --json                print one JSON object instead of the prose report
   --dirty-ok            allow an existing dirty tree
   -h, --help            show this help
 
@@ -94,39 +96,144 @@ MAX_PRICE_SET=0
 SANDBOX=0
 DRY_RUN=0
 DIRTY_OK=0
+JSON_MODE=0
+VERDICT_DONE=0
+VERDICT_REASON="setup"
+
+# Early failures should still be scriptable. The trap prints a verdict unless
+# the main report already did; the detailed error stays on stderr.
+on_exit() {
+  local rc=$?
+  if [[ "$VERDICT_DONE" -eq 0 && "$rc" -ne 0 ]]; then
+    if [[ "$JSON_MODE" -eq 1 ]] && command -v jq >/dev/null 2>&1; then
+      jq -n --argjson exit_code "$rc" --arg reason "${VERDICT_REASON:-setup}" \
+        '{verdict: "FAILED", exit_code: $exit_code, reason: $reason}'
+    else
+      printf 'HANDOFF: FAILED %s %s\n' "$rc" "${VERDICT_REASON:-setup}"
+    fi
+  fi
+}
+trap on_exit EXIT
+
+# Build a JSON array from shell arguments, one element per line.
+json_lines() {
+  if [[ $# -gt 0 ]]; then
+    printf '%s\n' "$@" | jq -R . | jq -s .
+  else
+    printf '[]'
+  fi
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --worker)       WORKER="${2:?--worker needs a value}"; WORKER_SET=1; shift 2 ;;
-    --accept-timeout) ACCEPT_TIMEOUT="${2:?--accept-timeout needs a value}"; ACCEPT_TIMEOUT_SET=1; shift 2 ;;
-    --model)        MODEL="${2:?--model needs a value}"; MODEL_SET=1; shift 2 ;;
-    --effort)       EFFORT="${2:?--effort needs a value}"; EFFORT_SET=1; shift 2 ;;
-    --max-turns)    MAX_TURNS="${2:?--max-turns needs a value}"; MAX_TURNS_SET=1; shift 2 ;;
-    --max-price)    MAX_PRICE="${2:?--max-price needs a value}"; MAX_PRICE_SET=1; shift 2 ;;
-    --branch)       BRANCH="${2:?--branch needs a value}"; shift 2 ;;
-    --accept)       ACCEPT="${2:?--accept needs a value}"; shift 2 ;;
-    --conversation) CONVERSATION="${2:?--conversation needs a value}"; shift 2 ;;
-    --timeout)      TIMEOUT="${2:?--timeout needs a value}"; TIMEOUT_SET=1; shift 2 ;;
-    --sandbox)      SANDBOX=1; shift ;;
-    --dry-run)      DRY_RUN=1; shift ;;
-    --dirty-ok)     DIRTY_OK=1; shift ;;
-    -h|--help)      usage; exit 0 ;;
-    -*)             echo "error: unknown option: $1" >&2; usage >&2; exit 3 ;;
-    *)              TASK_FILE="$1"; shift ;;
+  --worker)
+    WORKER="${2:?--worker needs a value}"
+    WORKER_SET=1
+    shift 2
+    ;;
+  --accept-timeout)
+    ACCEPT_TIMEOUT="${2:?--accept-timeout needs a value}"
+    ACCEPT_TIMEOUT_SET=1
+    shift 2
+    ;;
+  --model)
+    MODEL="${2:?--model needs a value}"
+    MODEL_SET=1
+    shift 2
+    ;;
+  --effort)
+    EFFORT="${2:?--effort needs a value}"
+    EFFORT_SET=1
+    shift 2
+    ;;
+  --max-turns)
+    MAX_TURNS="${2:?--max-turns needs a value}"
+    MAX_TURNS_SET=1
+    shift 2
+    ;;
+  --max-price)
+    MAX_PRICE="${2:?--max-price needs a value}"
+    MAX_PRICE_SET=1
+    shift 2
+    ;;
+  --branch)
+    BRANCH="${2:?--branch needs a value}"
+    shift 2
+    ;;
+  --accept)
+    ACCEPT="${2:?--accept needs a value}"
+    shift 2
+    ;;
+  --conversation)
+    CONVERSATION="${2:?--conversation needs a value}"
+    shift 2
+    ;;
+  --timeout)
+    TIMEOUT="${2:?--timeout needs a value}"
+    TIMEOUT_SET=1
+    shift 2
+    ;;
+  --sandbox)
+    SANDBOX=1
+    shift
+    ;;
+  --dry-run)
+    DRY_RUN=1
+    shift
+    ;;
+  --json)
+    JSON_MODE=1
+    shift
+    ;;
+  --dirty-ok)
+    DIRTY_OK=1
+    shift
+    ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  -*)
+    echo "error: unknown option: $1" >&2
+    usage >&2
+    exit 3
+    ;;
+  *)
+    TASK_FILE="$1"
+    shift
+    ;;
   esac
 done
 
-[[ -n "$TASK_FILE" ]] || { usage >&2; exit 3; }
-[[ -f "$TASK_FILE" ]] || { echo "error: task file not found: $TASK_FILE" >&2; exit 3; }
-command -v jq >/dev/null || { echo "error: jq is required" >&2; exit 3; }
+[[ -n "$TASK_FILE" ]] || {
+  usage >&2
+  exit 3
+}
+[[ -f "$TASK_FILE" ]] || {
+  echo "error: task file not found: $TASK_FILE" >&2
+  exit 3
+}
+command -v jq >/dev/null || {
+  echo "error: jq is required" >&2
+  exit 3
+}
 
 TASK_FILE="$(cd "$(dirname "$TASK_FILE")" && pwd)/$(basename "$TASK_FILE")"
-REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "error: not inside a git repository" >&2; exit 3; }
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+  echo "error: not inside a git repository" >&2
+  exit 3
+}
 cd "$REPO_ROOT"
 
 CONFIG_FILE="$REPO_ROOT/.handoff.json"
-[[ -f "$CONFIG_FILE" ]] || { echo "error: $CONFIG_FILE is missing; create a .handoff.json (see the handoff README)" >&2; exit 3; }
-jq -e . "$CONFIG_FILE" >/dev/null 2>&1 || { echo "error: $CONFIG_FILE is not valid JSON" >&2; exit 3; }
+[[ -f "$CONFIG_FILE" ]] || {
+  echo "error: $CONFIG_FILE is missing; create a .handoff.json (see the handoff README)" >&2
+  exit 3
+}
+jq -e . "$CONFIG_FILE" >/dev/null 2>&1 || {
+  echo "error: $CONFIG_FILE is not valid JSON" >&2
+  exit 3
+}
 
 cfg() { jq -r "$1 // empty" "$CONFIG_FILE"; }
 
@@ -136,13 +243,19 @@ if [[ "$WORKER_SET" -eq 0 ]]; then
   WORKER="$DEFAULT_WORKER"
 fi
 case "$WORKER" in
-  agy|vibe|copilot) ;;
-  *) echo "error: --worker must be agy, vibe or copilot (or set default_worker in .handoff.json)" >&2; exit 3 ;;
+agy | vibe | copilot) ;;
+*)
+  echo "error: --worker must be agy, vibe or copilot (or set default_worker in .handoff.json)" >&2
+  exit 3
+  ;;
 esac
 
 WORKER_CMD="$(jq -r --arg w "$WORKER" '.workers[$w].command // empty' "$CONFIG_FILE")"
 WORKER_CMD="${WORKER_CMD:-$WORKER}"
-command -v "$WORKER_CMD" >/dev/null || { echo "error: $WORKER_CMD is not on PATH" >&2; exit 3; }
+command -v "$WORKER_CMD" >/dev/null || {
+  echo "error: $WORKER_CMD is not on PATH" >&2
+  exit 3
+}
 
 if [[ "$MODEL_SET" -eq 0 ]]; then
   MODEL="$(jq -r --arg w "$WORKER" '.workers[$w].model // empty' "$CONFIG_FILE")"
@@ -173,28 +286,54 @@ MAX_FILES_WARN="$(cfg '.warnings.files')"
 MAX_FILES_WARN="${MAX_FILES_WARN:-25}"
 CACHE_WARN="$(cfg '.warnings.cache_read_tokens')"
 CACHE_WARN="${CACHE_WARN:-1000000}"
+PREFLIGHT_MAX_LINES="$(cfg '.preflight.max_lines')"
+PREFLIGHT_MAX_LINES="${PREFLIGHT_MAX_LINES:-30}"
+PREFLIGHT_MAX_READ="$(cfg '.preflight.max_read_only')"
+PREFLIGHT_MAX_READ="${PREFLIGHT_MAX_READ:-12}"
 ALLOW_ENV="$(cfg '.allow_refuse_env')"
 ALLOW_ENV="${ALLOW_ENV:-HANDOFF_ALLOW_NOTES}"
 
 mapfile -t FORBIDDEN < <(jq -r '.forbidden[]? // empty' "$CONFIG_FILE")
 mapfile -t REFUSE < <(jq -r '.refuse_if_exists[]? // empty' "$CONFIG_FILE")
 
-[[ "$TIMEOUT" =~ ^[0-9]+$ && "$ACCEPT_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "error: timeouts must be whole numbers of seconds" >&2; exit 3; }
-[[ "$MAX_FILES_WARN" =~ ^[0-9]+$ && "$CACHE_WARN" =~ ^[0-9]+$ ]] || { echo "error: warning thresholds must be whole numbers" >&2; exit 3; }
-[[ "$ALLOW_ENV" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "error: allow_refuse_env must be a variable name" >&2; exit 3; }
+[[ "$TIMEOUT" =~ ^[0-9]+$ && "$ACCEPT_TIMEOUT" =~ ^[0-9]+$ ]] || {
+  echo "error: timeouts must be whole numbers of seconds" >&2
+  exit 3
+}
+[[ "$MAX_FILES_WARN" =~ ^[0-9]+$ && "$CACHE_WARN" =~ ^[0-9]+$ ]] || {
+  echo "error: warning thresholds must be whole numbers" >&2
+  exit 3
+}
+[[ "$PREFLIGHT_MAX_LINES" =~ ^[0-9]+$ && "$PREFLIGHT_MAX_READ" =~ ^[0-9]+$ ]] || {
+  echo "error: preflight limits must be whole numbers" >&2
+  exit 3
+}
+[[ "$ALLOW_ENV" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || {
+  echo "error: allow_refuse_env must be a variable name" >&2
+  exit 3
+}
 if [[ "$WORKER" == "vibe" ]]; then
-  [[ "$MAX_TURNS" =~ ^[0-9]+$ ]] || { echo "error: --max-turns must be a whole number" >&2; exit 3; }
-  [[ "$MAX_PRICE" =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "error: --max-price must be a dollar amount, such as 0.50" >&2; exit 3; }
+  [[ "$MAX_TURNS" =~ ^[0-9]+$ ]] || {
+    echo "error: --max-turns must be a whole number" >&2
+    exit 3
+  }
+  [[ "$MAX_PRICE" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
+    echo "error: --max-price must be a dollar amount, such as 0.50" >&2
+    exit 3
+  }
 fi
 case "$EFFORT" in
-  ""|low|medium|high|xhigh|max) ;;
-  *) echo "error: --effort must be low, medium, high, xhigh or max" >&2; exit 3 ;;
+"" | low | medium | high | xhigh | max) ;;
+*)
+  echo "error: --effort must be low, medium, high, xhigh or max" >&2
+  exit 3
+  ;;
 esac
 if [[ "$WORKER" == "copilot" && -n "$EFFORT" ]]; then
   echo "error: --effort is for agy and vibe; copilot has no such flag" >&2
   exit 3
 fi
-if [[ "$WORKER" != "vibe" && ( "$MAX_TURNS_SET" -eq 1 || "$MAX_PRICE_SET" -eq 1 ) ]]; then
+if [[ "$WORKER" != "vibe" && ("$MAX_TURNS_SET" -eq 1 || "$MAX_PRICE_SET" -eq 1) ]]; then
   echo "error: --max-turns and --max-price are for vibe only" >&2
   exit 3
 fi
@@ -223,12 +362,23 @@ if [[ "${!ALLOW_ENV:-0}" != "1" ]]; then
 fi
 
 # Paths the worker must never touch (the repo's protected code).
-is_forbidden() { local f="$1" p; for p in "${FORBIDDEN[@]}"; do [[ "$f" == "$p"* ]] && return 0; done; return 1; }
+is_forbidden() {
+  local f="$1" p
+  for p in "${FORBIDDEN[@]}"; do [[ "$f" == "$p"* ]] && return 0; done
+  return 1
+}
 
 # snap prints a tree hash of every file in the working tree (tracked, new, not ignored),
 # without touching the real index. Comparing two snaps shows exactly what changed,
 # even when the tree already held uncommitted work.
-snap() { local idx; idx="$(mktemp)"; rm -f "$idx"; GIT_INDEX_FILE="$idx" git add -A -- . >/dev/null 2>&1; GIT_INDEX_FILE="$idx" git write-tree; rm -f "$idx"; }
+snap() {
+  local idx
+  idx="$(mktemp)"
+  rm -f "$idx"
+  GIT_INDEX_FILE="$idx" git add -A -- . >/dev/null 2>&1
+  GIT_INDEX_FILE="$idx" git write-tree
+  rm -f "$idx"
+}
 
 # The harness lives outside the repo, so the tree diff cannot see a worker that
 # edits it. Hash share/ before and after the run and treat a change like a
@@ -238,14 +388,55 @@ share_hash() {
   find "$SHARE_DIR" -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum 2>/dev/null | sha256sum | awk '{print $1}' || true
 }
 
-# Refuse a brief whose Scope line already names a forbidden path.
+# Preflight: fail in seconds instead of after a worker run. `Requires:` names
+# the commands the worker needs. A brief with no Scope cannot be guarded, so it
+# is refused; a long brief or a wide reading list is a warning, not an error.
 SCOPE_LINE="$(grep -m1 '^Scope:' "$TASK_FILE" | sed -E 's/^Scope:[[:space:]]*//; s/`//g' || true)"
+READ_LINE="$(grep -m1 '^Read only:' "$TASK_FILE" | sed -E 's/^Read only:[[:space:]]*//; s/`//g' || true)"
+REQUIRES_LINE="$(grep -m1 '^Requires:' "$TASK_FILE" | sed -E 's/^Requires:[[:space:]]*//; s/`//g' || true)"
+PREFLIGHT_WARNINGS=()
+
+if [[ -z "${SCOPE_LINE//[[:space:]]/}" ]]; then
+  echo "error: brief has no Scope: line; the forbidden-path guard cannot run" >&2
+  VERDICT_REASON="brief"
+  exit 3
+fi
+
+MISSING_REQUIRES=()
+for req in $(printf '%s' "$REQUIRES_LINE" | tr ',;' '  '); do
+  command -v "$req" >/dev/null 2>&1 || MISSING_REQUIRES+=("$req")
+done
+if [[ ${#MISSING_REQUIRES[@]} -gt 0 ]]; then
+  echo "error: brief requires missing command(s): ${MISSING_REQUIRES[*]}" >&2
+  VERDICT_REASON="requires"
+  exit 3
+fi
+
+BRIEF_LINES="$(wc -l <"$TASK_FILE" | tr -d ' ')"
+if [[ "$BRIEF_LINES" -gt "$PREFLIGHT_MAX_LINES" ]]; then
+  PREFLIGHT_WARNINGS+=("brief is $BRIEF_LINES lines (limit $PREFLIGHT_MAX_LINES); a long brief costs round trips")
+fi
+if [[ -z "${READ_LINE//[[:space:]]/}" ]]; then
+  PREFLIGHT_WARNINGS+=("brief has no Read only: line; name the files the worker may open")
+else
+  READ_COUNT="$(printf '%s' "$READ_LINE" | tr ',;' '  ' | wc -w | tr -d ' ')"
+  if [[ "$READ_COUNT" -gt "$PREFLIGHT_MAX_READ" ]]; then
+    PREFLIGHT_WARNINGS+=("Read only: names $READ_COUNT entries (limit $PREFLIGHT_MAX_READ); each one is a file the worker may open")
+  fi
+fi
+
+# Refuse a brief whose Scope line already names a forbidden path.
 for tok in $(printf '%s' "$SCOPE_LINE" | tr ',;' '  '); do
   if is_forbidden "${tok#./}"; then
     echo "error: scope names $tok, which is forbidden by .handoff.json. Do that work yourself." >&2
+    VERDICT_REASON="forbidden-scope"
     exit 3
   fi
 done
+
+if [[ ${#PREFLIGHT_WARNINGS[@]} -gt 0 ]]; then
+  for w in "${PREFLIGHT_WARNINGS[@]}"; do echo "preflight: $w" >&2; done
+fi
 
 CURRENT_BRANCH="$(git branch --show-current)"
 
@@ -256,7 +447,10 @@ if [[ -z "$BRANCH" ]]; then
   BRANCH="${BRANCH_PREFIX}${SLUG}"
 fi
 
-git check-ref-format --branch "$BRANCH" >/dev/null 2>&1 || { echo "error: invalid branch name: $BRANCH" >&2; exit 3; }
+git check-ref-format --branch "$BRANCH" >/dev/null 2>&1 || {
+  echo "error: invalid branch name: $BRANCH" >&2
+  exit 3
+}
 
 BRANCH_EXISTS=0
 if git show-ref --verify --quiet "refs/heads/$BRANCH"; then
@@ -268,7 +462,7 @@ if [[ "$BRANCH_EXISTS" -eq 1 ]]; then
     echo "error: branch $BRANCH already exists; switch to it for a revision or pick another --branch" >&2
     exit 3
   fi
-  DIRTY_OK=1   # a revision runs on top of the previous uncommitted changes
+  DIRTY_OK=1 # a revision runs on top of the previous uncommitted changes
 fi
 
 if [[ -n "$CONVERSATION" && "$BRANCH_EXISTS" -eq 0 ]]; then
@@ -280,12 +474,37 @@ if [[ -z "$ACCEPT" ]]; then
   ACCEPT="$(grep -m1 '^Acceptance:' "$TASK_FILE" | sed -E 's/^Acceptance:[[:space:]]*//' || true)"
   ACCEPT="$(printf '%s' "$ACCEPT" | sed 's/`//g')"
 fi
-[[ -n "$ACCEPT" ]] || { echo "error: no acceptance command; add 'Acceptance: \`<command>\`' or pass --accept" >&2; exit 3; }
+[[ -n "$ACCEPT" ]] || {
+  echo "error: no acceptance command; add 'Acceptance: \`<command>\`' or pass --accept" >&2
+  exit 3
+}
 
 BASE_SHA="$(git rev-parse HEAD)"
-BKEY="${BRANCH//\//_}"   # one base file per branch
+BKEY="${BRANCH//\//_}" # one base file per branch
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
+  if [[ "$JSON_MODE" -eq 1 ]]; then
+    PREFLIGHT_JSON="$(json_lines "${PREFLIGHT_WARNINGS[@]}")"
+    jq -n \
+      --arg repo "$REPO_ROOT" --arg config "$CONFIG_FILE" --arg task "$TASK_FILE" \
+      --arg branch "$BRANCH" --argjson branch_exists "$BRANCH_EXISTS" \
+      --arg current_branch "${CURRENT_BRANCH:-}" --arg base "$BASE_SHA" \
+      --arg worker "$WORKER" --arg model "${MODEL:-default}" --arg effort "$EFFORT" \
+      --argjson worker_timeout "$TIMEOUT" --argjson accept_timeout "$ACCEPT_TIMEOUT" \
+      --argjson max_turns "$MAX_TURNS" --argjson max_price "$MAX_PRICE" \
+      --argjson forbidden "${#FORBIDDEN[@]}" --argjson sandbox "$SANDBOX" \
+      --arg conversation "$CONVERSATION" --arg acceptance "$ACCEPT" \
+      --argjson preflight_warnings "$PREFLIGHT_JSON" \
+      '{dry_run: true, repo: $repo, config: $config, task: $task,
+        branch: $branch, branch_exists: ($branch_exists == 1), current_branch: $current_branch,
+        base: $base, worker: $worker, model: $model, effort: $effort,
+        limits: {worker_s: $worker_timeout, accept_s: $accept_timeout,
+                 max_turns: $max_turns, max_price: $max_price},
+        forbidden_paths: $forbidden, sandbox: ($sandbox == 1),
+        conversation: $conversation, acceptance: $acceptance,
+        preflight_warnings: $preflight_warnings}'
+    exit 0
+  fi
   cat <<EOF
 handoff plan
   repo:         $REPO_ROOT
@@ -296,6 +515,7 @@ handoff plan
   worker:       $WORKER (${MODEL:-default model})${EFFORT:+   effort: $EFFORT}
   limits:       ${TIMEOUT}s worker, ${ACCEPT_TIMEOUT}s acceptance$([[ "$WORKER" == "vibe" ]] && printf ', %s turns, $%.2f' "$MAX_TURNS" "$MAX_PRICE")
   forbidden:    ${#FORBIDDEN[@]} path(s)
+  preflight:    ${#PREFLIGHT_WARNINGS[@]} warning(s)
   sandbox:      $SANDBOX
   conversation: ${CONVERSATION:-<new>}
   acceptance:   $ACCEPT
@@ -309,15 +529,18 @@ fi
 
 if [[ "$BRANCH_EXISTS" -eq 0 ]]; then
   git switch -c "$BRANCH" >/dev/null
-  printf '%s\n' "$(snap)" > ".handoff/base-$BKEY"
+  printf '%s\n' "$(snap)" >".handoff/base-$BKEY"
 else
-  [[ -f ".handoff/base-$BKEY" ]] || printf '%s\n' "$(snap)" > ".handoff/base-$BKEY"
+  [[ -f ".handoff/base-$BKEY" ]] || printf '%s\n' "$(snap)" >".handoff/base-$BKEY"
 fi
 
-BASE_TREE="$(cat ".handoff/base-$BKEY")"   # the working tree as it was before the first run on this branch
+BASE_TREE="$(cat ".handoff/base-$BKEY")" # the working tree as it was before the first run on this branch
 HEAD_BEFORE="$(git rev-parse HEAD)"
 SCHEMA="$SHARE_DIR/report.schema.json"
-[[ -f "$SCHEMA" ]] || { echo "error: schema not found: $SCHEMA" >&2; exit 3; }
+[[ -f "$SCHEMA" ]] || {
+  echo "error: schema not found: $SCHEMA" >&2
+  exit 3
+}
 
 # The worker card goes in front of every brief: fewer reads, fewer round trips,
 # a shorter report. See the cost note at the top of this file. A repo may point
@@ -328,7 +551,10 @@ if [[ -z "$WORKER_CARD" ]]; then
 elif [[ "$WORKER_CARD" != /* ]]; then
   WORKER_CARD="$REPO_ROOT/$WORKER_CARD"
 fi
-[[ -f "$WORKER_CARD" ]] || { echo "error: $WORKER_CARD is missing" >&2; exit 3; }
+[[ -f "$WORKER_CARD" ]] || {
+  echo "error: $WORKER_CARD is missing" >&2
+  exit 3
+}
 PROMPT="$(cat "$WORKER_CARD")
 
 $(cat "$TASK_FILE")"
@@ -336,7 +562,10 @@ $(cat "$TASK_FILE")"
 # The worker may edit files but must not commit or push: the hooks below make
 # git refuse both, whatever the worker tries. (The user makes every commit.)
 HOOKS_DIR="$SHARE_DIR/hooks"
-[[ -d "$HOOKS_DIR" ]] || { echo "error: hooks not found: $HOOKS_DIR" >&2; exit 3; }
+[[ -d "$HOOKS_DIR" ]] || {
+  echo "error: hooks not found: $HOOKS_DIR" >&2
+  exit 3
+}
 WORKER_ENV=(env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$HOOKS_DIR")
 SHARE_HASH_BEFORE="$(share_hash)"
 
@@ -397,11 +626,11 @@ if [[ "$WORKER" == "vibe" ]]; then rm -rf .handoff/vibe-out; fi
 RUN_T0=$SECONDS
 set +e
 if [[ "$WORKER" == "vibe" ]]; then
-  timeout "$((TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" > .handoff/last-run.raw.json 2> .handoff/last-run.stderr
+  timeout "$((TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" >.handoff/last-run.raw.json 2>.handoff/last-run.stderr
 elif [[ "$WORKER" == "agy" ]]; then
-  timeout "$((TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" > .handoff/last-run.json 2> .handoff/last-run.stderr
+  timeout "$((TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" >.handoff/last-run.json 2>.handoff/last-run.stderr
 else
-  timeout "$((TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" > .handoff/last-run.txt 2> .handoff/last-run.stderr
+  timeout "$((TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" >.handoff/last-run.txt 2>.handoff/last-run.stderr
 fi
 WORKER_EXIT=$?
 RUN_ELAPSED=$((SECONDS - RUN_T0))
@@ -414,7 +643,7 @@ json_get() {
 if [[ "$WORKER" == "copilot" ]]; then
   # No JSON from copilot: wrap its text so the rest of the script is the same.
   jq -n --rawfile t .handoff/last-run.txt --arg ok "$([[ $WORKER_EXIT -eq 0 ]] && echo SUCCESS || echo ERROR)" \
-    '{status: $ok, response: ($t | {status: "done", summary: .[0:1200]} | tojson)}' > .handoff/last-run.json 2>/dev/null || : > .handoff/last-run.json
+    '{status: $ok, response: ($t | {status: "done", summary: .[0:1200]} | tojson)}' >.handoff/last-run.json 2>/dev/null || : >.handoff/last-run.json
 elif [[ "$WORKER" == "vibe" ]]; then
   # Vibe's --output json is the message log; export.json (from --output-dir)
   # holds usage, steps, cost and the outcome. Fold both into the shape the rest
@@ -439,12 +668,12 @@ elif [[ "$WORKER" == "vibe" ]]; then
           cost_usd: ($e.cost_usd // 0),
           outcome: ($e.outcome // ""),
           stop_reason: ($e.stop_reason // "")
-        }' > .handoff/last-run.json 2>/dev/null || : > .handoff/last-run.json
+        }' >.handoff/last-run.json 2>/dev/null || : >.handoff/last-run.json
   else
     # No export.json means the run never started (auth or config error): its
     # stderr is the whole story, so put it where the report looks for a summary.
     jq -n --rawfile err .handoff/last-run.stderr '{status: "ERROR", response: ($err | .[0:1200])}' \
-      > .handoff/last-run.json 2>/dev/null || : > .handoff/last-run.json
+      >.handoff/last-run.json 2>/dev/null || : >.handoff/last-run.json
   fi
 fi
 RUN_STATUS="$(json_get '.status')"
@@ -469,17 +698,24 @@ WORKER_STATUS=""
 SUMMARY=""
 TESTS_RUN=""
 UNCERTAINTIES=""
+FILES_REPORTED=()
+FILES_REPORTED_KNOWN=0
 if [[ -n "$RESPONSE_JSON" ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$RESPONSE_JSON"; then
   WORKER_STATUS="$(jq -r '.status // empty' <<<"$RESPONSE_JSON")"
   SUMMARY="$(jq -r '.summary // empty' <<<"$RESPONSE_JSON")"
   TESTS_RUN="$(jq -r '.tests_run // empty' <<<"$RESPONSE_JSON")"
   UNCERTAINTIES="$(jq -r '.uncertainties[]? // empty' <<<"$RESPONSE_JSON")"
+  if jq -e 'has("files_changed")' >/dev/null 2>&1 <<<"$RESPONSE_JSON"; then
+    FILES_REPORTED_KNOWN=1
+    mapfile -t FILES_REPORTED < <(jq -r '.files_changed[]? // empty' <<<"$RESPONSE_JSON")
+  fi
 else
   SUMMARY="$RESPONSE"
 fi
 
 HEAD_AFTER="$(git rev-parse HEAD)"
 WARNINGS=()
+if [[ ${#PREFLIGHT_WARNINGS[@]} -gt 0 ]]; then WARNINGS=("${PREFLIGHT_WARNINGS[@]}"); fi
 if [[ "$HEAD_AFTER" != "$HEAD_BEFORE" ]]; then
   WARNINGS+=("worker moved HEAD (it committed despite the brief)")
 fi
@@ -505,15 +741,45 @@ fi
 
 AFTER_TREE="$(snap)"
 CHANGED="$(git diff-tree -r --name-status "$BASE_TREE" "$AFTER_TREE" 2>/dev/null || true)"
+CHANGED_PATHS="$(git diff-tree -r --name-only "$BASE_TREE" "$AFTER_TREE" 2>/dev/null || true)"
 OUT_OF_BOUNDS=()
 while IFS= read -r f; do
   if [[ -n "$f" ]] && is_forbidden "$f"; then OUT_OF_BOUNDS+=("$f"); fi
-done < <(git diff-tree -r --name-only "$BASE_TREE" "$AFTER_TREE" 2>/dev/null)
+done < <(printf '%s\n' "$CHANGED_PATHS")
 if [[ ${#OUT_OF_BOUNDS[@]} -gt 0 ]]; then
   WARNINGS+=("FORBIDDEN paths touched (.handoff.json): ${OUT_OF_BOUNDS[*]}. Do not accept; undo them by hand before anything else")
 fi
+
+# Cross-check the worker's own list against the tree diff. This catches a
+# report that drifted from the files, not the whole journal audit.
+if [[ "$FILES_REPORTED_KNOWN" -eq 1 && "$WORKER_STATUS" == "done" ]]; then
+  REPORTED_BUT_UNCHANGED=()
+  for f in "${FILES_REPORTED[@]}"; do
+    f="${f#./}"
+    [[ -z "$f" ]] && continue
+    grep -Fxq -- "$f" <<<"$CHANGED_PATHS" || REPORTED_BUT_UNCHANGED+=("$f")
+  done
+  CHANGED_BUT_UNREPORTED=()
+  if [[ -n "$CHANGED_PATHS" ]]; then
+    while IFS= read -r f; do
+      [[ -z "$f" ]] && continue
+      reported=0
+      for r in "${FILES_REPORTED[@]}"; do
+        [[ "${r#./}" == "$f" ]] && { reported=1; break; }
+      done
+      [[ "$reported" -eq 0 ]] && CHANGED_BUT_UNREPORTED+=("$f")
+    done <<<"$CHANGED_PATHS"
+  fi
+  if [[ ${#REPORTED_BUT_UNCHANGED[@]} -gt 0 ]]; then
+    WARNINGS+=("worker reported files it did not change: ${REPORTED_BUT_UNCHANGED[*]:0:5}")
+  fi
+  if [[ ${#CHANGED_BUT_UNREPORTED[@]} -gt 0 ]]; then
+    WARNINGS+=("worker changed files it did not report: ${CHANGED_BUT_UNREPORTED[*]:0:5}")
+  fi
+fi
 CHANGED_COUNT="$(printf '%s\n' "$CHANGED" | sed '/^$/d' | wc -l | tr -d ' ')"
-UNTRACKED=""; UNTRACKED_COUNT=0
+UNTRACKED=""
+UNTRACKED_COUNT=0
 STAT_LINE="$(git diff-tree -r --shortstat "$BASE_TREE" "$AFTER_TREE" 2>/dev/null || true)"
 
 if [[ "$CHANGED_COUNT" -eq 0 && "$UNTRACKED_COUNT" -eq 0 ]]; then
@@ -523,12 +789,12 @@ if [[ $((CHANGED_COUNT + UNTRACKED_COUNT)) -gt "$MAX_FILES_WARN" ]]; then
   WARNINGS+=("large change ($((CHANGED_COUNT + UNTRACKED_COUNT)) files); consider splitting the next brief")
 fi
 
-: > .handoff/last-accept.log
+: >.handoff/last-accept.log
 ACCEPT_RESULT="SKIPPED (worker failed or not done)"
 ACCEPT_EXIT=0
-if [[ "$WORKER_EXIT" -eq 0 && "$RUN_STATUS" == "SUCCESS" && ( -z "$WORKER_STATUS" || "$WORKER_STATUS" == "done" ) ]]; then
+if [[ "$WORKER_EXIT" -eq 0 && "$RUN_STATUS" == "SUCCESS" && (-z "$WORKER_STATUS" || "$WORKER_STATUS" == "done") ]]; then
   set +e
-  timeout "$ACCEPT_TIMEOUT" bash -o pipefail -c "$ACCEPT" > .handoff/last-accept.log 2>&1
+  timeout "$ACCEPT_TIMEOUT" bash -o pipefail -c "$ACCEPT" >.handoff/last-accept.log 2>&1
   ACCEPT_EXIT=$?
   set -e
   if [[ "$ACCEPT_EXIT" -eq 0 ]]; then
@@ -541,24 +807,32 @@ fi
 EXIT_CODE=0
 if [[ ${#OUT_OF_BOUNDS[@]} -gt 0 || "$SHARE_CHANGED" -eq 1 ]]; then
   EXIT_CODE=4
-elif [[ "$WORKER_EXIT" -ne 0 || "$RUN_STATUS" != "SUCCESS" || ( -n "$WORKER_STATUS" && "$WORKER_STATUS" != "done" ) ]]; then
+elif [[ "$WORKER_EXIT" -ne 0 || "$RUN_STATUS" != "SUCCESS" || (-n "$WORKER_STATUS" && "$WORKER_STATUS" != "done") ]]; then
   EXIT_CODE=2
 elif [[ "$ACCEPT_EXIT" -ne 0 ]]; then
   EXIT_CODE=1
 fi
 
+case "$EXIT_CODE" in
+0) VERDICT="OK"; VERDICT_REASON="ok" ;;
+1) VERDICT="FAILED"; VERDICT_REASON="acceptance" ;;
+2) VERDICT="FAILED"; VERDICT_REASON="worker" ;;
+4) VERDICT="FAILED"; VERDICT_REASON="forbidden" ;;
+*) VERDICT="FAILED"; VERDICT_REASON="unknown" ;;
+esac
+
 # cache_read_tokens and steps are appended at the end on purpose: rows written
 # before 2026-12-01 keep their twelve fields and simply have no value for them.
 if [[ ! -f .handoff/usage.csv ]]; then
-  printf 'timestamp,branch,model,agy_status,worker_status,duration_s,input_tokens,output_tokens,thinking_tokens,total_tokens,files_changed,acceptance,cache_read_tokens,steps\n' > .handoff/usage.csv
+  printf 'timestamp,branch,model,agy_status,worker_status,duration_s,input_tokens,output_tokens,thinking_tokens,total_tokens,files_changed,acceptance,cache_read_tokens,steps\n' >.handoff/usage.csv
 else
   head -1 .handoff/usage.csv | grep -q 'cache_read_tokens' || sed -i '1s/$/,cache_read_tokens/' .handoff/usage.csv
-  head -1 .handoff/usage.csv | grep -q 'steps'            || sed -i '1s/$/,steps/' .handoff/usage.csv
+  head -1 .handoff/usage.csv | grep -q 'steps' || sed -i '1s/$/,steps/' .handoff/usage.csv
 fi
 printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$BRANCH" "${WORKER}:${MODEL:-default}" "${RUN_STATUS:-UNKNOWN}" "${WORKER_STATUS:-}" \
   "${DURATION:-0}" "${IN_TOKENS:-0}" "${OUT_TOKENS:-0}" "${THINK_TOKENS:-0}" "${TOTAL_TOKENS:-0}" \
-  "$((CHANGED_COUNT + UNTRACKED_COUNT))" "$ACCEPT_RESULT" "${CACHE_TOKENS:-0}" "${STEPS:-}" >> .handoff/usage.csv
+  "$((CHANGED_COUNT + UNTRACKED_COUNT))" "$ACCEPT_RESULT" "${CACHE_TOKENS:-0}" "${STEPS:-}" >>.handoff/usage.csv
 
 {
   printf 'handoff: %s %s' "$WORKER" "${RUN_STATUS:-NO_JSON}"
@@ -624,7 +898,55 @@ printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
   [[ "$WORKER" == "vibe" ]] && printf '   export: .handoff/vibe-out/export.json'
   printf '\n'
   if [[ -n "$CONV_ID" ]]; then printf 'conversation: %s\n' "$CONV_ID"; fi
+  if [[ "$VERDICT" == "OK" ]]; then
+    printf 'HANDOFF: OK\n'
+  else
+    printf 'HANDOFF: FAILED %s %s\n' "$EXIT_CODE" "$VERDICT_REASON"
+  fi
   true
-} | tee .handoff/last-report.md
+} >.handoff/last-report.md
 
+if [[ "$JSON_MODE" -eq 1 ]]; then
+  # Numeric fields may be empty on a failed run; normalise before handing them
+  # to jq, which is stricter than the prose report.
+  num() { [[ "$1" =~ ^[0-9]+$ ]] && printf '%s' "$1" || printf '0'; }
+  J_IN="$(num "${IN_TOKENS:-0}")"
+  J_CACHE="$(num "${CACHE_TOKENS:-0}")"
+  J_OUT="$(num "${OUT_TOKENS:-0}")"
+  J_THINK="$(num "${THINK_TOKENS:-0}")"
+  J_TOTAL="$(num "${TOTAL_TOKENS:-0}")"
+  J_DURATION="$(num "${DURATION:-0}")"
+  J_STEPS="$(num "${STEPS:-0}")"
+  J_COST="${COST_USD:-0}"
+  [[ "$J_COST" =~ ^[0-9]+([.][0-9]+)?$ ]] || J_COST=0
+  CHANGED_JSON="$(json_lines ${CHANGED_PATHS:+"$CHANGED_PATHS"})"
+  WARNINGS_JSON="$(json_lines "${WARNINGS[@]}")"
+  jq -n \
+    --arg verdict "$VERDICT" --argjson exit_code "$EXIT_CODE" --arg reason "$VERDICT_REASON" \
+    --arg branch "$BRANCH" --arg worker "$WORKER" --arg model "${MODEL:-default}" \
+    --arg worker_status "$WORKER_STATUS" --arg run_status "${RUN_STATUS:-}" \
+    --arg acceptance "$ACCEPT_RESULT" --argjson acceptance_exit "$ACCEPT_EXIT" \
+    --arg acceptance_cmd "$ACCEPT" \
+    --argjson files_changed "$CHANGED_COUNT" --argjson changed "$CHANGED_JSON" \
+    --argjson input_tokens "$J_IN" --argjson cache_read_tokens "$J_CACHE" \
+    --argjson output_tokens "$J_OUT" --argjson thinking_tokens "$J_THINK" \
+    --argjson total_tokens "$J_TOTAL" --argjson duration_s "$J_DURATION" \
+    --argjson steps "$J_STEPS" --argjson cost_usd "$J_COST" \
+    --argjson warnings "$WARNINGS_JSON" --arg summary "$SUMMARY" \
+    --arg conversation "$CONV_ID" --arg report ".handoff/last-report.md" \
+    '{verdict: $verdict, exit_code: $exit_code, reason: $reason,
+      branch: $branch, worker: $worker, model: $model,
+      worker_status: $worker_status, run_status: $run_status,
+      acceptance: {result: $acceptance, exit_code: $acceptance_exit, command: $acceptance_cmd},
+      files_changed: $files_changed, changed: $changed,
+      tokens: {input: $input_tokens, cache_read: $cache_read_tokens,
+               output: $output_tokens, thinking: $thinking_tokens, total: $total_tokens},
+      duration_s: $duration_s, steps: $steps, cost_usd: $cost_usd,
+      warnings: $warnings, summary: $summary, conversation: $conversation,
+      report: $report}'
+else
+  cat .handoff/last-report.md
+fi
+
+VERDICT_DONE=1
 exit "$EXIT_CODE"

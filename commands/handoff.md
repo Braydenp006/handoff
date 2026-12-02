@@ -36,6 +36,7 @@ Write `.handoff/task.md` with exactly this shape:
 # Task: <one line>
 Scope: <files or packages>
 Read only: <the files the worker may open>
+Requires: <commands the worker needs>   (optional)
 Do not touch: <files, behaviours, or "nothing else">
 Acceptance: `<one shell command>`
 Report: files changed, tests run, uncertainties. Do not commit.
@@ -45,6 +46,9 @@ Rules for the brief:
 
 - `Acceptance:` must be one runnable shell command. Chain with `&&`, not prose.
   Example: `go test ./core/... && gofmt -l core/`
+- Add `Requires:` only for commands the worker will need, comma or space
+  separated (`Requires: go, gofmt`). The wrapper checks them before branching and
+  fails in seconds if one is missing; do not use it for packages or prose.
 - Name the files or packages in scope. If you cannot, the task is too broad.
 - Add a `Read only:` line naming every file the worker may open, and nothing
   else. Every file it opens and every step it takes is re-sent at the next
@@ -54,6 +58,8 @@ Rules for the brief:
   edits carries the old and the new text every time.
 - Say "Do not commit" and "Do not touch files outside Scope".
 - Keep it under ~30 lines. If the brief is longer than the change, do it yourself.
+  The wrapper warns above `preflight.max_lines` (30 by default) and when
+  `Read only:` names more than `preflight.max_read_only` entries (12 by default).
 - Never include real user data, vault paths or secrets.
 
 ## 2. Run the handoff
@@ -67,8 +73,12 @@ plugin is enabled, `handoff` and `handoff-report` are already on the Bash tool's
 `PATH`; otherwise run `install.sh` once. The default worker and model come from
 `.handoff.json`; override them with `--worker` and `--model`. Use `--effort
 low|medium` to keep the model at a lower reasoning budget, and `--dry-run` to
-check the brief without spending quota. If the task is too big for one turn,
-split it into two briefs.
+check the brief without spending quota. Add `--json` when you want one object
+instead of the prose report. If the task is too big for one turn, split it into
+two briefs.
+
+The report ends with `HANDOFF: OK` or `HANDOFF: FAILED <code> <reason>`; trust
+that line and the exit code, not the worker's summary.
 
 Use `--worker vibe` when the repo lists it as the fallback. Vibe's `--max-price`
 may never fire when the provider prices the model at zero; in that case
@@ -90,6 +100,9 @@ while a path listed in `refuse_if_exists` exists, unless the matching
 Do not trust the summary; the diff and the tests are the truth.
 
 - `git diff` the branch and check every changed file against the brief.
+- Read the warnings: the harness cross-checks the worker's `files_changed` list
+  against the tree diff and flags reported-but-unchanged and changed-but-
+  unreported files.
 - Run the acceptance command yourself, even if the report says PASS.
 - Look for out-of-scope edits, debug leftovers, missing error handling and weak
   tests. A test that only asserts what the code already does is not a test.

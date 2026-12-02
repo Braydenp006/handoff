@@ -20,6 +20,10 @@ case "$mode" in
   noop)
     response='{"status":"done","summary":"nothing to do","files_changed":[],"tests_run":"none","uncertainties":[]}'
     ;;
+  mismatch)
+    printf 'done\n' > other.txt
+    response='{"status":"done","summary":"changed other.txt","files_changed":["hello.txt"],"tests_run":"none","uncertainties":[]}'
+    ;;
   forbidden)
     mkdir -p secret
     printf 'x\n' > secret/x

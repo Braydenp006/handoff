@@ -16,6 +16,12 @@ Read this before the task below. Every handoff brief is preceded by this page.
 - **Stay in scope.** Do not commit, push, merge or switch branches. Do not
   touch paths outside Scope. If the task cannot be done as written, report
   `blocked` in one line and stop; do not widen the change to make it work.
+- **Stop after two failures.** If a write or command fails twice, stop and
+  report `blocked` in one line. Do not keep retrying or work around it.
+- **Do not reformat unrelated code.** Match the file's existing style; no
+  drive-by renames, reordering or cleanup outside Scope.
+- **Run only the Acceptance command.** Do not run the full test suite or other
+  check commands unless the brief names them.
 - **Report briefly.** At most five bullets: what changed, where, the commands
   you ran and their result, what you did not try. Do not restate the brief,
   paste code, or explain the design system back.

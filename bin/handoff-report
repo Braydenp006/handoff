@@ -13,19 +13,28 @@ FAILS=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --since) SINCE="${2:?--since needs a date, such as 2026-12-01}"; shift 2 ;;
-    --fails) FAILS=1; shift ;;
-    -h|--help)
-      cat <<'EOF'
+  --since)
+    SINCE="${2:?--since needs a date, such as 2026-12-01}"
+    shift 2
+    ;;
+  --fails)
+    FAILS=1
+    shift
+    ;;
+  -h | --help)
+    cat <<'EOF'
 Usage: handoff-report [options]
 
   --since YYYY-MM-DD   only runs on or after this date
   --fails              list failed runs instead of the summary
   -h, --help           show this help
 EOF
-      exit 0
-      ;;
-    *) echo "error: unknown option: $1" >&2; exit 3 ;;
+    exit 0
+    ;;
+  *)
+    echo "error: unknown option: $1" >&2
+    exit 3
+    ;;
   esac
 done
 
@@ -34,7 +43,10 @@ REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
   exit 3
 }
 CSV="$REPO_ROOT/.handoff/usage.csv"
-[[ -f "$CSV" ]] || { echo "no runs yet: $CSV" >&2; exit 3; }
+[[ -f "$CSV" ]] || {
+  echo "no runs yet: $CSV" >&2
+  exit 3
+}
 
 if [[ "$FAILS" -eq 1 ]]; then
   awk -F, -v since="$SINCE" '
