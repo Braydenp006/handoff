@@ -26,6 +26,9 @@ done
 
 mode="${FAKE_MODE:-ok}"
 
+# FAKE_SLEEP keeps a run in flight long enough for the parallel test to overlap.
+if [[ -n "${FAKE_SLEEP:-}" ]]; then sleep "$FAKE_SLEEP"; fi
+
 n=1
 if [[ -n "${FAKE_COUNT_FILE:-}" ]]; then
   mkdir -p "$(dirname "$FAKE_COUNT_FILE")"

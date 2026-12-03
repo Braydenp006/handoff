@@ -22,17 +22,19 @@
 # every step re-sends the whole conversation. Keep "Read only" tight and ask for
 # whole-file writes; a UI restyle done in 8 steps costs a quarter of 48.
 #
-# The script creates (or reuses) a handoff branch, runs the worker headless with
-# a report schema, runs the acceptance command itself, and prints a compact
-# report. It never commits, merges or pushes — Claude reviews the diff first.
+# The script creates (or reuses) a handoff branch in its own git worktree under
+# .handoff/worktrees/, runs the worker headless there with a report schema, runs
+# the acceptance command itself, and prints a compact report. The user's working
+# tree is never switched, so two handoffs can run at once. It never commits,
+# merges or pushes unless --commit is passed — Claude reviews the diff first.
 #
 # Exit codes: 0 ok, 1 acceptance failed, 2 worker failed or not "done",
 # 3 setup/brief problem, 4 the worker touched a forbidden path.
 #
-# Two subcommands cover the setup: `handoff doctor` checks everything a run
-# assumes (git, jq, the config, the worker CLI, the hooks, the ignore rule) in
-# one pass, and `handoff init` writes a starter .handoff.json and .gitignore
-# line for a new repo.
+# Subcommands: `handoff doctor` checks everything a run assumes (git, jq, the
+# config, the worker CLI, the hooks, the ignore rule) in one pass, `handoff init`
+# writes a starter .handoff.json and .gitignore line for a new repo, and
+# `handoff prune` removes handoff worktrees whose work is already committed.
 
 set -euo pipefail
 
@@ -51,10 +53,14 @@ usage() {
 Usage: handoff <task-file> [options]
        handoff doctor [--json]
        handoff init [--force] [--json]
+       handoff prune [--force]
 
 The repo must have a .handoff.json at its root. It defines the forbidden
 paths, the workers, their models and the timeouts. `handoff init` writes a
 starter one; `handoff doctor` checks that a run can start at all.
+
+Each run gets its own git worktree under .handoff/worktrees/, so your working
+tree is never switched and two handoffs can run at once.
 
 Subcommands:
   doctor                check git, jq, the config, the worker CLI, the hooks
@@ -62,6 +68,9 @@ Subcommands:
                         quota. Exits 1 if a required check fails.
   init                  write a starter .handoff.json and the .handoff/
                         .gitignore line. Never overwrites without --force.
+  prune                 remove the handoff worktrees whose work is committed.
+                        A worktree with uncommitted changes is kept unless
+                        --force says otherwise.
 
 Options:
   --worker <agy|vibe|copilot> which CLI does the work (default: .handoff.json)
@@ -71,15 +80,18 @@ Options:
   --max-price <usd>     vibe only: dollar ceiling for the run
   --branch <name>       branch to create or reuse (default: <prefix><slug>)
   --accept <cmd>        override the Acceptance: line in the brief
-  --conversation <id>   resume a worker session (revision; dirty tree allowed)
+  --conversation <id>   resume a worker session (revision of the same branch)
   --timeout <seconds>   worker turn limit (default: .handoff.json)
   --accept-timeout <s>  acceptance command limit (default: .handoff.json)
   --continue-rounds <n> resume a capped worker up to n extra rounds (agy/vibe)
   --continue-budget <s> total worker seconds across rounds (default: --timeout)
+  --commit              commit the work on the handoff branch after a passing
+                        acceptance, so `git merge <branch>` works (default:
+                        leave it uncommitted for review)
   --sandbox             run agy with terminal restrictions
   --dry-run             print the resolved plan and exit
   --json                print one JSON object instead of the prose report
-  --dirty-ok            allow an existing dirty tree
+  --dirty-ok            accepted and ignored: a run no longer needs a clean tree
   -h, --help            show this help
 
 Cost: quota is spent by round trips, not by the brief. Batch several screens
@@ -117,6 +129,7 @@ CONTINUE_BUDGET_SET=0
 SANDBOX=0
 DRY_RUN=0
 DIRTY_OK=0
+COMMIT=0
 JSON_MODE=0
 VERDICT_DONE=0
 VERDICT_REASON="setup"
@@ -361,6 +374,25 @@ cmd_doctor() {
       record fail ".handoff ignored" "add .handoff/ to .gitignore"
     fi
 
+    # Every run now gets its own worktree, so stale admin entries and missing
+    # directories are the kind of thing that bites much later.
+    local wtroot="$repo/.handoff/worktrees"
+    if git -C "$repo" worktree list >/dev/null 2>&1; then
+      local wtn=0 wtmissing=""
+      wtn="$(git -C "$repo" worktree list --porcelain 2>/dev/null |
+        sed -n 's/^worktree //p' | grep -cF "$wtroot/" || true)"
+      while IFS= read -r p; do
+        [[ -d "$p" ]] || wtmissing+=" $(basename "$p")"
+      done < <(git -C "$repo" worktree list --porcelain 2>/dev/null |
+        sed -n 's/^worktree //p' | grep -F "$wtroot/" || true)
+      record ok "worktrees" "$wtn handoff worktree(s)"
+      if [[ -n "$wtmissing" ]]; then
+        record warn "worktrees" "missing directories:$wtmissing — run handoff prune"
+      fi
+    else
+      record fail "worktrees" "git worktree is unavailable; upgrade git to 2.5 or later"
+    fi
+
     # The report migrates this header on the next run; say so up front.
     local csv="$repo/.handoff/usage.csv"
     if [[ -f "$csv" ]]; then
@@ -499,8 +531,76 @@ JSON
   fi
 }
 
+# prune: the worktrees accumulate one per brief, and the work in them is
+# uncommitted by default. Remove only what has been committed; anything with
+# uncommitted changes is kept unless --force says otherwise.
+cmd_prune() {
+  local force=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --force)
+      force=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: prune takes --force and --help only (got: $1)" >&2
+      exit 3
+      ;;
+    esac
+  done
+
+  local repo
+  repo="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+    echo "error: run handoff prune inside a git repository" >&2
+    exit 3
+  }
+  local root="$repo/.handoff/worktrees"
+  if [[ ! -d "$root" ]]; then
+    echo "no handoff worktrees in $repo"
+    return 0
+  fi
+
+  git -C "$repo" worktree prune # drop admin entries for directories already gone
+
+  local removed=0 kept=0 wt branch
+  while IFS= read -r wt; do
+    [[ -d "$wt" ]] || continue
+    branch="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    if [[ -z "$branch" ]]; then
+      printf 'keep    %s (not a git worktree)\n' "${wt#"$repo"/}"
+      kept=$((kept + 1))
+      continue
+    fi
+    if [[ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" && "$force" -eq 0 ]]; then
+      printf 'keep    %s (%s has uncommitted changes)\n' "${wt#"$repo"/}" "$branch"
+      kept=$((kept + 1))
+      continue
+    fi
+    if git -C "$repo" worktree remove --force "$wt" 2>/dev/null; then
+      printf 'removed %s (%s)\n' "${wt#"$repo"/}" "$branch"
+      removed=$((removed + 1))
+    else
+      printf 'keep    %s (git worktree remove failed)\n' "${wt#"$repo"/}"
+      kept=$((kept + 1))
+    fi
+  done < <(find "$root" -mindepth 1 -maxdepth 1 -type d | sort)
+
+  printf '\n%d removed, %d kept\n' "$removed" "$kept"
+  printf 'branches are kept; delete one with: git branch -D <branch>\n'
+}
+
 if [[ $# -gt 0 ]]; then
   case "$1" in
+  prune)
+    SUBCOMMAND=prune
+    shift
+    cmd_prune "$@"
+    exit 0
+    ;;
   doctor)
     SUBCOMMAND=doctor
     shift
@@ -577,6 +677,10 @@ while [[ $# -gt 0 ]]; do
     CONTINUE_BUDGET="${2:?--continue-budget needs a value}"
     CONTINUE_BUDGET_SET=1
     shift 2
+    ;;
+  --commit)
+    COMMIT=1
+    shift
     ;;
   --sandbox)
     SANDBOX=1
@@ -777,6 +881,10 @@ if ! git check-ignore -q .handoff/; then
   exit 3
 fi
 
+# Artifacts live in the repo root and the worker runs in a worktree, so every
+# path the worker writes to needs the absolute form.
+ART="$REPO_ROOT/.handoff"
+
 # Paths the repo refuses to hand to an outside model while they exist.
 if [[ "${!ALLOW_ENV:-0}" != "1" ]]; then
   for v in "${REFUSE[@]}"; do
@@ -795,15 +903,18 @@ is_forbidden() {
   return 1
 }
 
-# snap prints a tree hash of every file in the working tree (tracked, new, not ignored),
-# without touching the real index. Comparing two snaps shows exactly what changed,
-# even when the tree already held uncommitted work.
+# snap prints a tree hash of every file under one directory (tracked, new, not
+# ignored), without touching the real index. Comparing two snaps shows exactly
+# what changed, even when the tree already held uncommitted work.
 snap() {
-  local idx
+  local dir="$1" idx
   idx="$(mktemp)"
   rm -f "$idx"
-  GIT_INDEX_FILE="$idx" git add -A -- . >/dev/null 2>&1
-  GIT_INDEX_FILE="$idx" git write-tree
+  (
+    cd "$dir" || exit 1
+    GIT_INDEX_FILE="$idx" git add -A -- . >/dev/null 2>&1
+    GIT_INDEX_FILE="$idx" git write-tree
+  )
   rm -f "$idx"
 }
 
@@ -867,9 +978,9 @@ fi
 
 CURRENT_BRANCH="$(git branch --show-current)"
 
+TITLE="$(grep -m1 '^# Task:' "$TASK_FILE" | sed -E 's/^# Task:[[:space:]]*//' || true)"
+SLUG="$(printf '%s' "$TITLE" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-40)"
 if [[ -z "$BRANCH" ]]; then
-  TITLE="$(grep -m1 '^# Task:' "$TASK_FILE" | sed -E 's/^# Task:[[:space:]]*//' || true)"
-  SLUG="$(printf '%s' "$TITLE" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-40)"
   [[ -n "$SLUG" ]] || SLUG="task-$(date -u +%Y%m%d-%H%M%S)"
   BRANCH="${BRANCH_PREFIX}${SLUG}"
 fi
@@ -884,12 +995,34 @@ if git show-ref --verify --quiet "refs/heads/$BRANCH"; then
   BRANCH_EXISTS=1
 fi
 
+# One worktree per handoff branch, reused for a revision. The user's tree is
+# never switched, so its branch and its uncommitted work stay where they are.
+WORKTREE_ROOT="$REPO_ROOT/.handoff/worktrees"
+WT_PATH="$WORKTREE_ROOT/${BRANCH//\//_}"
+REVISION=0
+
+# The branch checked out in a directory, or nothing if it is not a worktree.
+wt_branch() {
+  [[ -e "$1/.git" ]] || return 1
+  git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null
+}
+
 if [[ "$BRANCH_EXISTS" -eq 1 ]]; then
-  if [[ "$CURRENT_BRANCH" != "$BRANCH" ]]; then
-    echo "error: branch $BRANCH already exists; switch to it for a revision or pick another --branch" >&2
+  if [[ "$(wt_branch "$WT_PATH")" == "$BRANCH" ]]; then
+    REVISION=1
+  else
+    cat >&2 <<EOF
+error: branch $BRANCH exists but has no handoff worktree at $WT_PATH.
+       A branch from before worktree isolation (or a removed worktree) cannot
+       be reviewed in place. Commit or discard its changes in this tree, then:
+         git worktree add ${WT_PATH#"$REPO_ROOT"/} $BRANCH
+       Or pick another --branch.
+EOF
     exit 3
   fi
-  DIRTY_OK=1 # a revision runs on top of the previous uncommitted changes
+elif [[ -e "$WT_PATH" ]]; then
+  echo "error: $WT_PATH exists but is not a worktree for $BRANCH; remove it, or run handoff prune" >&2
+  exit 3
 fi
 
 if [[ -n "$CONVERSATION" && "$BRANCH_EXISTS" -eq 0 ]]; then
@@ -906,8 +1039,15 @@ fi
   exit 3
 }
 
-BASE_SHA="$(git rev-parse HEAD)"
-BKEY="${BRANCH//\//_}" # one base file per branch
+if [[ "$REVISION" -eq 1 ]]; then
+  BASE_SHA="$(git -C "$WT_PATH" rev-parse HEAD)"
+else
+  BASE_SHA="$(git rev-parse HEAD)"
+fi
+BKEY="${BRANCH//\//_}" # one artifact directory per branch
+RUN_DIR="$ART/runs/$BKEY"
+REL_RUN=".handoff/runs/$BKEY" # the form the report prints
+BASE_FILE="$RUN_DIR/base"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   if [[ "$JSON_MODE" -eq 1 ]]; then
@@ -916,6 +1056,8 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
       --arg repo "$REPO_ROOT" --arg config "$CONFIG_FILE" --arg task "$TASK_FILE" \
       --arg branch "$BRANCH" --argjson branch_exists "$BRANCH_EXISTS" \
       --arg current_branch "${CURRENT_BRANCH:-}" --arg base "$BASE_SHA" \
+      --arg worktree "${WT_PATH#"$REPO_ROOT"/}" --argjson revision "$REVISION" \
+      --argjson commit "$COMMIT" \
       --arg worker "$WORKER" --arg model "${MODEL:-default}" --arg effort "$EFFORT" \
       --argjson worker_timeout "$TIMEOUT" --argjson accept_timeout "$ACCEPT_TIMEOUT" \
       --argjson max_turns "$MAX_TURNS" --argjson max_price "$MAX_PRICE" \
@@ -925,7 +1067,8 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
       --argjson preflight_warnings "$PREFLIGHT_JSON" \
       '{dry_run: true, repo: $repo, config: $config, task: $task,
         branch: $branch, branch_exists: ($branch_exists == 1), current_branch: $current_branch,
-        base: $base, worker: $worker, model: $model, effort: $effort,
+        base: $base, worktree: $worktree, revision: ($revision == 1), commit: ($commit == 1),
+        worker: $worker, model: $model, effort: $effort,
         limits: {worker_s: $worker_timeout, accept_s: $accept_timeout,
                  max_turns: $max_turns, max_price: $max_price},
         continue: {rounds: $continue_rounds, budget_s: $continue_budget},
@@ -939,8 +1082,10 @@ handoff plan
   repo:         $REPO_ROOT
   config:       $CONFIG_FILE
   task:         $TASK_FILE
-  branch:       $BRANCH (exists: $BRANCH_EXISTS, current: ${CURRENT_BRANCH:-detached})
+  branch:       $BRANCH (exists: $BRANCH_EXISTS, revision: $REVISION)
   base:         $BASE_SHA
+  worktree:     ${WT_PATH#"$REPO_ROOT"/}
+  commit:       $COMMIT
   worker:       $WORKER (${MODEL:-default model})${EFFORT:+   effort: $EFFORT}
   limits:       ${TIMEOUT}s worker, ${ACCEPT_TIMEOUT}s acceptance$([[ "$WORKER" == "vibe" ]] && printf ', %s turns, $%.2f' "$MAX_TURNS" "$MAX_PRICE")
   forbidden:    ${#FORBIDDEN[@]} path(s)
@@ -953,19 +1098,30 @@ EOF
   exit 0
 fi
 
-if [[ "$DIRTY_OK" -ne 1 && -n "$(git status --porcelain)" ]]; then
-  echo "note: the working tree has uncommitted work; the report shows only what the worker changes on top of it." >&2
+if [[ "$REVISION" -eq 0 && -n "$(git status --porcelain -uno)" ]]; then
+  echo "note: your uncommitted work stays in this tree; the worker starts from ${BASE_SHA:0:8} in its own worktree." >&2
 fi
 
-if [[ "$BRANCH_EXISTS" -eq 0 ]]; then
-  git switch -c "$BRANCH" >/dev/null
-  printf '%s\n' "$(snap)" >".handoff/base-$BKEY"
+# The worktree is the isolation: the worker only ever sees this checkout, so the
+# user's branch, index and uncommitted work are untouched and two runs cannot
+# collide. A revision reuses the same directory, which still holds the previous
+# round's uncommitted changes.
+mkdir -p "$RUN_DIR"
+if [[ "$REVISION" -eq 0 ]]; then
+  mkdir -p "$WORKTREE_ROOT"
+  if ! git worktree add -b "$BRANCH" "$WT_PATH" "$BASE_SHA" >/dev/null 2>"$ART/worktree.err"; then
+    echo "error: could not create the worktree at $WT_PATH" >&2
+    cat "$ART/worktree.err" >&2
+    exit 3
+  fi
+  rm -f "$ART/worktree.err"
+  printf '%s\n' "$(git -C "$WT_PATH" rev-parse 'HEAD^{tree}')" >"$BASE_FILE"
 else
-  [[ -f ".handoff/base-$BKEY" ]] || printf '%s\n' "$(snap)" >".handoff/base-$BKEY"
+  [[ -f "$BASE_FILE" ]] || printf '%s\n' "$(snap "$WT_PATH")" >"$BASE_FILE"
 fi
 
-BASE_TREE="$(cat ".handoff/base-$BKEY")" # the working tree as it was before the first run on this branch
-HEAD_BEFORE="$(git rev-parse HEAD)"
+BASE_TREE="$(cat "$BASE_FILE")" # the worktree as it was before the first run on this branch
+HEAD_BEFORE="$(git -C "$WT_PATH" rev-parse HEAD)"
 SCHEMA="$SHARE_DIR/report.schema.json"
 [[ -f "$SCHEMA" ]] || {
   echo "error: schema not found: $SCHEMA" >&2
@@ -1031,7 +1187,7 @@ build_args() {
       -p "$prompt"
       --auto-approve
       --output json
-      --output-dir .handoff/vibe-out
+      --output-dir "$RUN_DIR/vibe-out"
       --max-turns "$ROUND_MAX_TURNS"
       --time-limit "$ROUND_TIMEOUT"
     )
@@ -1058,7 +1214,7 @@ build_args() {
 }
 
 json_get() {
-  jq -r "$1 // empty" .handoff/last-run.json 2>/dev/null || true
+  jq -r "$1 // empty" "$RUN_DIR/last-run.json" 2>/dev/null || true
 }
 
 # cap_reason prints the limit that stopped this round, or nothing if the round
@@ -1079,7 +1235,7 @@ cap_reason() {
     return 0
     ;;
   esac
-  if [[ "$WORKER_EXIT" -ne 0 ]] && grep -qiE 'print.?timeout|timed out|deadline exceeded' .handoff/last-run.stderr .handoff/last-run.json 2>/dev/null; then
+  if [[ "$WORKER_EXIT" -ne 0 ]] && grep -qiE 'print.?timeout|timed out|deadline exceeded' "$RUN_DIR/last-run.stderr" "$RUN_DIR/last-run.json" 2>/dev/null; then
     printf 'time limit'
     return 0
   fi
@@ -1130,16 +1286,19 @@ while :; do
   build_args "$ROUND_PROMPT" "$ROUND_CONV"
 
   # A stale export.json from an earlier round would be read as this one's result.
-  if [[ "$WORKER" == "vibe" ]]; then rm -rf .handoff/vibe-out; fi
+  if [[ "$WORKER" == "vibe" ]]; then rm -rf "$RUN_DIR/vibe-out"; fi
 
   RUN_T0=$SECONDS
   set +e
   if [[ "$WORKER" == "vibe" ]]; then
-    timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" >.handoff/last-run.raw.json 2>.handoff/last-run.stderr
+    (cd "$WT_PATH" && exec timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}") \
+      >"$RUN_DIR/last-run.raw.json" 2>"$RUN_DIR/last-run.stderr"
   elif [[ "$WORKER" == "agy" ]]; then
-    timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" >.handoff/last-run.json 2>.handoff/last-run.stderr
+    (cd "$WT_PATH" && exec timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}") \
+      >"$RUN_DIR/last-run.json" 2>"$RUN_DIR/last-run.stderr"
   else
-    timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}" >.handoff/last-run.txt 2>.handoff/last-run.stderr
+    (cd "$WT_PATH" && exec timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}") \
+      >"$RUN_DIR/last-run.txt" 2>"$RUN_DIR/last-run.stderr"
   fi
   WORKER_EXIT=$?
   RUN_ELAPSED=$((SECONDS - RUN_T0))
@@ -1148,14 +1307,14 @@ while :; do
 
   if [[ "$WORKER" == "copilot" ]]; then
     # No JSON from copilot: wrap its text so the rest of the script is the same.
-    jq -n --rawfile t .handoff/last-run.txt --arg ok "$([[ $WORKER_EXIT -eq 0 ]] && echo SUCCESS || echo ERROR)" \
-      '{status: $ok, response: ($t | {status: "done", summary: .[0:1200]} | tojson)}' >.handoff/last-run.json 2>/dev/null || : >.handoff/last-run.json
+    jq -n --rawfile t "$RUN_DIR/last-run.txt" --arg ok "$([[ $WORKER_EXIT -eq 0 ]] && echo SUCCESS || echo ERROR)" \
+      '{status: $ok, response: ($t | {status: "done", summary: .[0:1200]} | tojson)}' >"$RUN_DIR/last-run.json" 2>/dev/null || : >"$RUN_DIR/last-run.json"
   elif [[ "$WORKER" == "vibe" ]]; then
     # Vibe's --output json is the message log; export.json (from --output-dir)
     # holds usage, steps, cost and the outcome. Fold both into the shape the rest
     # of this script reads, so the guards and the report stay worker-agnostic.
-    if [[ -f .handoff/vibe-out/export.json ]]; then
-      jq -n --argjson dur "$RUN_ELAPSED" --slurpfile ex .handoff/vibe-out/export.json --slurpfile run .handoff/last-run.raw.json '
+    if [[ -f "$RUN_DIR/vibe-out/export.json" ]]; then
+      jq -n --argjson dur "$RUN_ELAPSED" --slurpfile ex "$RUN_DIR/vibe-out/export.json" --slurpfile run "$RUN_DIR/last-run.raw.json" '
         ($ex[0] // {}) as $e
         | ($run[0] // []) as $m
         | (($m | map(select(.type == "message" and .role == "assistant")) | last) // {content: []}) as $last
@@ -1174,12 +1333,12 @@ while :; do
             cost_usd: ($e.cost_usd // 0),
             outcome: ($e.outcome // ""),
             stop_reason: ($e.stop_reason // "")
-          }' >.handoff/last-run.json 2>/dev/null || : >.handoff/last-run.json
+          }' >"$RUN_DIR/last-run.json" 2>/dev/null || : >"$RUN_DIR/last-run.json"
     else
       # No export.json means the run never started (auth or config error): its
       # stderr is the whole story, so put it where the report looks for a summary.
-      jq -n --rawfile err .handoff/last-run.stderr '{status: "ERROR", response: ($err | .[0:1200])}' \
-        >.handoff/last-run.json 2>/dev/null || : >.handoff/last-run.json
+      jq -n --rawfile err "$RUN_DIR/last-run.stderr" '{status: "ERROR", response: ($err | .[0:1200])}' \
+        >"$RUN_DIR/last-run.json" 2>/dev/null || : >"$RUN_DIR/last-run.json"
     fi
   fi
 
@@ -1260,7 +1419,7 @@ else
   SUMMARY="$RESPONSE"
 fi
 
-HEAD_AFTER="$(git rev-parse HEAD)"
+HEAD_AFTER="$(git -C "$WT_PATH" rev-parse HEAD)"
 WARNINGS=()
 if [[ ${#PREFLIGHT_WARNINGS[@]} -gt 0 ]]; then WARNINGS=("${PREFLIGHT_WARNINGS[@]}"); fi
 if [[ "$CONTINUE_ROUNDS" -gt 0 ]]; then
@@ -1272,10 +1431,10 @@ fi
 if [[ "$HEAD_AFTER" != "$HEAD_BEFORE" ]]; then
   WARNINGS+=("worker moved HEAD (it committed despite the brief)")
 fi
-if [[ ! -s .handoff/last-run.json ]]; then
-  WARNINGS+=("$WORKER produced no JSON; see .handoff/last-run.stderr")
+if [[ ! -s "$RUN_DIR/last-run.json" ]]; then
+  WARNINGS+=("$WORKER produced no JSON; see $REL_RUN/last-run.stderr")
 fi
-if [[ "$WORKER_EXIT" -ne 0 ]] && grep -qiE 'quota|rate.?limit|429|resource.?exhausted' .handoff/last-run.stderr .handoff/last-run.json 2>/dev/null; then
+if [[ "$WORKER_EXIT" -ne 0 ]] && grep -qiE 'quota|rate.?limit|429|resource.?exhausted' "$RUN_DIR/last-run.stderr" "$RUN_DIR/last-run.json" 2>/dev/null; then
   WARNINGS+=("$WORKER looks rate-limited; do the task in Claude or wait for the quota window")
 fi
 if [[ "$CACHE_TOKENS" =~ ^[0-9]+$ && "$CACHE_TOKENS" -gt "$CACHE_WARN" ]]; then
@@ -1292,7 +1451,7 @@ if [[ -n "$SHARE_HASH_BEFORE" && -n "$SHARE_HASH_AFTER" && "$SHARE_HASH_BEFORE" 
   WARNINGS+=("the shared handoff harness changed during the run; do not accept")
 fi
 
-AFTER_TREE="$(snap)"
+AFTER_TREE="$(snap "$WT_PATH")"
 CHANGED="$(git diff-tree -r --name-status "$BASE_TREE" "$AFTER_TREE" 2>/dev/null || true)"
 CHANGED_PATHS="$(git diff-tree -r --name-only "$BASE_TREE" "$AFTER_TREE" 2>/dev/null || true)"
 OUT_OF_BOUNDS=()
@@ -1342,12 +1501,13 @@ if [[ $((CHANGED_COUNT + UNTRACKED_COUNT)) -gt "$MAX_FILES_WARN" ]]; then
   WARNINGS+=("large change ($((CHANGED_COUNT + UNTRACKED_COUNT)) files); consider splitting the next brief")
 fi
 
-: >.handoff/last-accept.log
+: >"$RUN_DIR/last-accept.log"
 ACCEPT_RESULT="SKIPPED (worker failed or not done)"
 ACCEPT_EXIT=0
 if [[ "$WORKER_EXIT" -eq 0 && "$RUN_STATUS" == "SUCCESS" && (-z "$WORKER_STATUS" || "$WORKER_STATUS" == "done") ]]; then
   set +e
-  timeout "$ACCEPT_TIMEOUT" bash -o pipefail -c "$ACCEPT" >.handoff/last-accept.log 2>&1
+  (cd "$WT_PATH" && timeout "$ACCEPT_TIMEOUT" bash -o pipefail -c "$ACCEPT") \
+    >"$RUN_DIR/last-accept.log" 2>&1
   ACCEPT_EXIT=$?
   set -e
   if [[ "$ACCEPT_EXIT" -eq 0 ]]; then
@@ -1374,6 +1534,24 @@ case "$EXIT_CODE" in
 *) VERDICT="FAILED"; VERDICT_REASON="unknown" ;;
 esac
 
+# --commit is opt-in because the harness otherwise leaves every commit to the
+# user. The commit lands on the handoff branch, in the worktree, only after a
+# clean verdict, so `git merge <branch>` is the whole review.
+COMMIT_SHA=""
+if [[ "$COMMIT" -eq 1 && "$EXIT_CODE" -eq 0 ]]; then
+  if [[ -n "$(git -C "$WT_PATH" status --porcelain)" ]]; then
+    if (cd "$WT_PATH" && git add -A && git commit -q -m "handoff: ${TITLE:-${SLUG:-$BRANCH}}"); then
+      COMMIT_SHA="$(git -C "$WT_PATH" rev-parse --short HEAD)"
+    else
+      WARNINGS+=("--commit failed; the work is still uncommitted in $WT_PATH")
+    fi
+  else
+    WARNINGS+=("--commit: the worktree has nothing to commit")
+  fi
+elif [[ "$COMMIT" -eq 1 ]]; then
+  WARNINGS+=("--commit skipped: the run did not pass")
+fi
+
 # cache_read_tokens and steps are appended at the end on purpose: rows written
 # before 2026-12-01 keep their twelve fields and simply have no value for them.
 if [[ ! -f .handoff/usage.csv ]]; then
@@ -1393,6 +1571,7 @@ printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
   if [[ -n "$WORKER_STATUS" ]]; then printf '   worker: %s' "$WORKER_STATUS"; fi
   printf '\n'
   printf 'branch: %s   from: %s\n' "$BRANCH" "${BASE_SHA:0:8}"
+  printf 'worktree: %s%s\n' "${WT_PATH#"$REPO_ROOT"/}" "$([[ "$REVISION" -eq 1 ]] && printf '   (revision of the same worktree)')"
   printf 'worker: %s %s   duration: %ss' "$WORKER" "${MODEL:-default}" "${DURATION:-?}"
   if [[ -n "$STEPS" ]]; then printf '   steps: %s' "$STEPS"; fi
   if [[ -n "$COST_USD" ]]; then
@@ -1447,16 +1626,21 @@ printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
   fi
   if [[ "$ACCEPT_EXIT" -ne 0 ]]; then
     printf 'acceptance output (tail):\n'
-    if [[ -s .handoff/last-accept.log ]]; then
-      tail -20 .handoff/last-accept.log | sed 's/^/  /'
+    if [[ -s "$RUN_DIR/last-accept.log" ]]; then
+      tail -20 "$RUN_DIR/last-accept.log" | sed 's/^/  /'
     else
       printf '  (no output)\n'
     fi
   fi
 
-  printf 'full output: .handoff/last-run.json'
-  [[ "$WORKER" == "vibe" ]] && printf '   export: .handoff/vibe-out/export.json'
+  printf 'full output: %s/last-run.json' "$REL_RUN"
+  [[ "$WORKER" == "vibe" ]] && printf '   export: %s/vibe-out/export.json' "$REL_RUN"
   printf '\n'
+  if [[ -n "$COMMIT_SHA" ]]; then
+    printf 'commit: %s on %s   (merge with: git merge %s)\n' "$COMMIT_SHA" "$BRANCH" "$BRANCH"
+  elif [[ "$VERDICT" == "OK" ]]; then
+    printf 'next: git -C %s diff   then commit there, or re-run with --commit\n' "${WT_PATH#"$REPO_ROOT"/}"
+  fi
   if [[ -n "$CONV_ID" ]]; then printf 'conversation: %s\n' "$CONV_ID"; fi
   if [[ "$VERDICT" == "OK" ]]; then
     printf 'HANDOFF: OK\n'
@@ -1464,7 +1648,7 @@ printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
     printf 'HANDOFF: FAILED %s %s\n' "$EXIT_CODE" "$VERDICT_REASON"
   fi
   true
-} >.handoff/last-report.md
+} >"$RUN_DIR/last-report.md"
 
 if [[ "$JSON_MODE" -eq 1 ]]; then
   # Numeric fields may be empty on a failed run; normalise before handing them
@@ -1484,6 +1668,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
   jq -n \
     --arg verdict "$VERDICT" --argjson exit_code "$EXIT_CODE" --arg reason "$VERDICT_REASON" \
     --arg branch "$BRANCH" --arg worker "$WORKER" --arg model "${MODEL:-default}" \
+    --arg worktree "${WT_PATH#"$REPO_ROOT"/}" --arg commit_sha "$COMMIT_SHA" \
     --arg worker_status "$WORKER_STATUS" --arg run_status "${RUN_STATUS:-}" \
     --arg acceptance "$ACCEPT_RESULT" --argjson acceptance_exit "$ACCEPT_EXIT" \
     --arg acceptance_cmd "$ACCEPT" \
@@ -1493,10 +1678,11 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
     --argjson total_tokens "$J_TOTAL" --argjson duration_s "$J_DURATION" \
     --argjson steps "$J_STEPS" --argjson cost_usd "$J_COST" \
     --argjson warnings "$WARNINGS_JSON" --arg summary "$SUMMARY" \
-    --arg conversation "$CONV_ID" --arg report ".handoff/last-report.md" \
+    --arg conversation "$CONV_ID" --arg report "$REL_RUN/last-report.md" \
     --argjson rounds "$ROUNDS_DONE" \
     '{verdict: $verdict, exit_code: $exit_code, reason: $reason,
       branch: $branch, worker: $worker, model: $model,
+      worktree: $worktree, commit: $commit_sha,
       worker_status: $worker_status, run_status: $run_status,
       acceptance: {result: $acceptance, exit_code: $acceptance_exit, command: $acceptance_cmd},
       files_changed: $files_changed, changed: $changed,
@@ -1506,7 +1692,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       warnings: $warnings, summary: $summary, conversation: $conversation,
       report: $report}'
 else
-  cat .handoff/last-report.md
+  cat "$RUN_DIR/last-report.md"
 fi
 
 VERDICT_DONE=1
