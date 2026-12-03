@@ -1078,6 +1078,49 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# The Benchmarks tab is a view over two core calls: the list, and the selected
+# sweep's own aggregation. These dumps prove it renders those numbers instead of
+# recomputing them — including the ledger verdict and a cost nobody reported.
+bench_view_out="$(cd "$bench_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump benchmarks 2>&1)"
+if grep -qF "$bench_id" <<<"$bench_view_out" &&
+  grep -qF "4/4" <<<"$bench_view_out" &&
+  grep -qE 'agy +m1 +1 +1/1 .* - +DIFFERS' <<<"$bench_view_out" &&
+  grep -qE 'vibe +m1 +1 +1/1 .* \$0\.00 +DIFFERS' <<<"$bench_view_out" &&
+  grep -qF "ledger is the usage.csv row for the same branch" <<<"$bench_view_out"; then
+  printf 'ok   %s\n' "tui benchmarks view renders the core's table"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui benchmarks view renders the core%s table\n' "'s"
+  printf '%s\n' "$bench_view_out" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# Nothing stored yet is a stated gap, not an empty table.
+empty_bench_repo="$(new_repo)"
+empty_view="$(cd "$empty_bench_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump benchmarks 2>&1)"
+if grep -qF "no sweeps yet" <<<"$empty_view" &&
+  grep -qF "handoff benchmark <brief> --workers a,b" <<<"$empty_view"; then
+  printf 'ok   %s\n' "tui benchmarks view says what is missing"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui benchmarks view says what is missing\n'
+  printf '%s\n' "$empty_view" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# The matrix gives columns up rather than cutting a number, like every other view.
+narrow_view="$(cd "$bench_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump benchmarks --width 40 2>&1)"
+if awk 'length > 40 {bad=1} END {exit bad}' <<<"$narrow_view" &&
+  grep -q "…" <<<"$narrow_view" && grep -qF "worker" <<<"$narrow_view"; then
+  printf 'ok   %s\n' "tui benchmarks view fits a narrow terminal"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui benchmarks view fits a narrow terminal\n'
+  printf '%s\n' "$narrow_view" | awk 'length > 40 {print "    long: " $0}'
+  printf '%s\n' "$narrow_view" | head -12 | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
 # list and show: the index is the manifests, and an id may be a prefix.
 set +e
 list_out="$(cd "$bench_repo" && "$HANDOFF" benchmark list 2>&1)"
@@ -1374,7 +1417,7 @@ fi
 
 # Every view renders without a terminal, which is how a TUI stays testable.
 bad=""
-for view in overview workers history run settings planned; do
+for view in overview workers history run benchmarks settings planned; do
   out="$(cd "$dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump "$view" 2>&1)" || bad+=" $view"
   [[ -n "$out" ]] || bad+=" $view(empty)"
 done
@@ -2224,6 +2267,53 @@ if command -v script >/dev/null 2>&1; then
     printf 'FAIL tui run goes through the core\n'
     printf '%s\n' "$out" | tail -30 | sed 's/^/    /'
     sed 's/^/    /' "$run_dir/.handoff/usage.csv" 2>/dev/null
+    FAIL=$((FAIL + 1))
+  fi
+
+  # The Benchmarks tab's own gate: b picks a brief, enter asks the core to plan
+  # every combination, and cancelling must leave no sweep and no usage row. Only
+  # the two fake workers are enabled here, so nothing real can be started.
+  pty_bench="$(new_repo)"
+  mkdir -p "$pty_bench/.handoff"
+  cp "$run_brief" "$pty_bench/.handoff/task.md"
+  set_config "$pty_bench" '.workers.claude = {"enabled": false}
+    | .workers.codex = {"enabled": false}
+    | .workers.copilot = {"enabled": false}
+    | .workers.opencode = {"enabled": false}'
+  out="$(printf '5b\rqq' | PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 40 \
+    script -qec "cd '$pty_bench' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
+    | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
+  if grep -qF "handoff benchmark .handoff/task.md --workers agy,vibe" <<<"$out" &&
+    grep -qF "every sample is a real run" <<<"$out" &&
+    grep -qF "cancelled" <<<"$out" &&
+    [[ ! -e "$pty_bench/.handoff/benchmarks" && ! -f "$pty_bench/.handoff/usage.csv" ]]; then
+    printf 'ok   %s\n' "tui sweep gate refuses to spend"
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL tui sweep gate refuses to spend\n'
+    printf '%s\n' "$out" | tail -30 | sed 's/^/    /'
+    ls "$pty_bench/.handoff" | sed 's/^/    /'
+    FAIL=$((FAIL + 1))
+  fi
+
+  # And y runs the sweep through the core: two stored samples, two usage rows,
+  # and no traceback.
+  out="$( (printf '5b\r'; sleep 2; printf 'y'; sleep 8; printf 'q') | \
+    PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 90 \
+    script -qec "cd '$pty_bench' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
+    | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
+  pty_bench_id="$(ls -1 "$pty_bench/.handoff/benchmarks" 2>/dev/null | head -1)"
+  if grep -qF "SWEEPING" <<<"$out" && [[ -n "$pty_bench_id" ]] &&
+    [[ "$(ls -1 "$pty_bench/.handoff/benchmarks/$pty_bench_id/runs"/*.json 2>/dev/null | wc -l)" == "2" ]] &&
+    [[ "$(awk -F, 'NR > 1 && $2 ~ /bench-/ { n++ } END { print n + 0 }' \
+      "$pty_bench/.handoff/usage.csv")" == "2" ]] &&
+    ! grep -q "Traceback" <<<"$out"; then
+    printf 'ok   %s\n' "tui sweep goes through the core"
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL tui sweep goes through the core\n'
+    printf '%s\n' "$out" | tail -30 | sed 's/^/    /'
+    ls "$pty_bench/.handoff" | sed 's/^/    /'
     FAIL=$((FAIL + 1))
   fi
 else

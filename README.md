@@ -75,10 +75,11 @@ handoff status                # the same facts, as text or --json
 handoff-tui --dump overview   # one frame, no terminal (tests, pipes)
 handoff-tui --dump workers --width 60   # how it reflows on a narrow terminal
 handoff-tui --plan .handoff/task.md     # the plan Run would ask you to confirm
+handoff-tui --dump benchmarks           # the sweeps this repo has run
 ```
 
 ```text
- 1 Overview   2 Workers   3 History   4 Run   5 Settings   6 Planned
+ 1 Overview   2 Workers   3 History   4 Run   5 Benchmarks   6 Settings   7 Planned
 
   SYSTEM ──────────────────────────────────────────────────────────────
     repo          /home/you/app                config        valid · default agy
@@ -153,9 +154,40 @@ force anything. Quitting mid-run does not kill the worker — its output goes to
 log file, so the run finishes and the artifacts land where the CLI would put
 them.
 
-The setup wizard, the benchmark runner and the marketplace are listed in the
-**Planned** view with the manual workaround for each, so an unbuilt section
-cannot look finished.
+**Benchmarks** is a view over the two calls the engine already exposes:
+`handoff benchmark list --json` for the sweeps this repo has run, and
+`handoff benchmark show --json` for the selected one. It is the same table the
+CLI prints — pass rate, median time, median tokens, cost (`-` when the worker
+reported none) and the `usage.csv` cross-check per row — because nothing is
+recomputed in python:
+
+```text
+  BENCHMARKS ──────────────────────────────────────────────────────────
+    benchmark                      when              pass  workers
+    ─────────────────────────────  ────────────────  ────  ────────
+    ▸ 20261203T052802Z-restyle-…   2026-12-03 05:28   3/4  agy,vibe
+
+  20261203T052802Z-restyle-conflict-screen ────────────────────────────
+    brief         .handoff/task.md               base     6d6de49 · repeat 1
+    ran           4/4 samples · 3 passed         failed   1
+    cost          -
+
+    worker  model  n  pass  median  tokens  cost   ledger
+    ──────  ─────  ─  ────  ──────  ──────  ─────  ──────
+    agy     pro    1   1/1      41s    18204  -      agrees
+    vibe    small  1   0/1      17s     7830  $0.01  agrees
+```
+
+`b` plans a new sweep: pick a brief, the core resolves every combination
+(`handoff benchmark <brief> --workers ... --dry-run`), the screen shows the
+command and the samples it would run, and only `y` starts it. The workers it
+sweeps are the installed, ready and enabled ones — a fact from `status`, not a
+choice made here — each with the model it is configured with. `esc` cancels and
+spends nothing.
+
+The setup wizard, savings, worker recommendations and the marketplace are listed
+in the **Planned** view with the manual workaround for each, so an unbuilt
+section cannot look finished.
 
 **Look and feel.** The layout is drawn for the width it is given: wide terminals
 get two facts per row and every column; narrow ones drop whole columns from the
@@ -552,9 +584,10 @@ A sweep leaves one worktree per sample, so the diffs stay reviewable with
 `git -C .handoff/worktrees/<branch> diff`. `handoff prune` keeps a worktree that
 still holds uncommitted work; branches are never deleted for you.
 
-Not built yet: the Benchmark view in the management interface (the Planned tab
-says so), savings estimates and worker recommendations. All three need this data,
-which is why the engine came first.
+The same table is the management interface's fifth tab (`handoff-tui`, which
+reads `handoff benchmark show --json` rather than recomputing anything). Not
+built yet: savings estimates and worker recommendations, which need this data
+plus a price table and a definition of "better" — the Planned tab says so.
 
 ## Quota
 
@@ -807,6 +840,12 @@ credits) including the ttl cache and a 401 reported as a 401, `status` carrying
 the same object, the cache falling back to the user cache dir outside a repo,
 `quota.mode`/`quota.ttl` written through `config`, and the bar reaching both the
 CLI table and the TUI's Overview and Workers panel.
+
+The Benchmarks tab is covered the same way: `--dump benchmarks` must render the
+core's own table (including a cost nobody reported and a ledger row that
+disagrees), an empty list must say what is missing, and under a pty the `b` →
+brief → plan gate must spend nothing until `y`, after which the sweep's two
+samples and two usage rows exist.
 
 The Run view is covered twice over: `handoff-tui --plan` must be the core's own
 dry run (a plan leaves no worktree and no usage row), and under a pty the

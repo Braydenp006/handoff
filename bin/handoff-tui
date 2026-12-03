@@ -25,9 +25,18 @@ Usage left is drawn from `handoff quota` (the core, never a guess here): a bar,
 the percentage left and when each window resets, on tab 1 and for the selected
 worker on tab 2.
 
-Keys: 1-6 or ←/→ switch views · ↑/↓ move · r refresh · d doctor · p prune ·
+Every view renders the core, never its own arithmetic: six of them render
+`handoff status --json`, and the fifth, Benchmarks, renders
+`handoff benchmark list --json` and `handoff benchmark show --json` — the sweeps
+this repo has run, and the selected one as a matrix of workers × models with pass
+rate, median time, tokens and cost (`-` when the worker reported none), each row
+checked against usage.csv by the core.
+
+Keys: 1-7 or ←/→ switch views · ↑/↓ move · r refresh · d doctor · p prune ·
 ? what is not built. In Run: enter resolves the plan, y runs it. In Workers:
-d default, e enable/disable, m model, a add, x remove from the config.
+d default, e enable/disable, m model, a add, x remove from the config. In
+Benchmarks: ↑/↓ picks a sweep, b plans one (choose a brief, enter resolves the
+core's --dry-run plan, y sweeps with the ready workers), esc cancels.
 """
 
 import datetime
@@ -40,7 +49,7 @@ import tempfile
 import threading
 import time
 
-VIEWS = ["Overview", "Workers", "History", "Run", "Settings", "Planned"]
+VIEWS = ["Overview", "Workers", "History", "Run", "Benchmarks", "Settings", "Planned"]
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 
@@ -210,22 +219,23 @@ def new_run(initial=""):
         "stage": "select", "briefs": brief_candidates(initial), "index": 0,
         "plan": None, "plan_error": "", "log": [], "code": None,
         "proc": None, "log_path": "", "started": 0.0, "ended": 0.0,
-        "abort_armed": False, "reloaded": True,
+        "abort_armed": False, "reloaded": True, "argv": [], "label": "",
     }
 
 
-def run_brief(state, tmpdir=None):
-    """Start the core exactly as a user would type it, and follow its output.
+def start_core(state, run, argv, label, tmpdir=None):
+    """Start the core with exactly these arguments, and follow its output.
 
-    The child writes to a file rather than a pipe on purpose: quitting the TUI
-    must not kill a worker halfway through a worktree, and a pipe would start
-    failing the moment the reader goes away. No flag is added here — the command
-    is `handoff <brief>`, which is what `--dry-run` was asked to resolve.
+    Shared by the Run view (`handoff <brief>`) and the Benchmarks view
+    (`handoff benchmark <brief> --workers ...`), so there is one child-process
+    path and one log reader. The child writes to a file rather than a pipe on
+    purpose: quitting the TUI must not kill a worker halfway through a worktree,
+    and a pipe would start failing the moment the reader goes away. No flag is
+    invented here: `argv` is the command the confirmation screen showed.
     """
-    run = state["run"]
-    brief = run["briefs"][run["index"]]
     run.update({"stage": "running", "log": [], "code": None, "started": time.time(),
-                "ended": 0.0, "abort_armed": False, "reloaded": False})
+                "ended": 0.0, "abort_armed": False, "reloaded": False,
+                "argv": list(argv), "label": label or " ".join(argv)})
 
     handle, log_path = tempfile.mkstemp(prefix="handoff-tui-", suffix=".log",
                                         dir=tmpdir)
@@ -233,7 +243,7 @@ def run_brief(state, tmpdir=None):
     exe = os.path.join(HERE, "handoff")
     try:
         sink = os.fdopen(handle, "w")
-        proc = subprocess.Popen([exe, brief], stdout=sink,
+        proc = subprocess.Popen([exe, *argv], stdout=sink,
                                 stderr=subprocess.STDOUT, text=True,
                                 cwd=os.getcwd(), start_new_session=True)
     except OSError as exc:
@@ -268,9 +278,25 @@ def run_brief(state, tmpdir=None):
     run["thread"].start()
 
 
+def run_brief(state, tmpdir=None):
+    """The Run view's one action: `handoff <brief>`, verbatim."""
+    run = state["run"]
+    brief = run["briefs"][run["index"]]
+    start_core(state, run, [brief], f"handoff {brief}", tmpdir)
+
+
 def run_is_busy(state):
-    run = state.get("run") or {}
-    return run.get("stage") == "running"
+    """True while either action (a run, a sweep) is still in flight."""
+    slots = (state.get("run"), (state.get("bench") or {}).get("run"))
+    return any((slot or {}).get("stage") == "running" for slot in slots)
+
+
+def busy_label(state):
+    """What is running, in the words of the command that started it."""
+    for slot in (state.get("run"), (state.get("bench") or {}).get("run")):
+        if slot and slot.get("stage") == "running":
+            return slot.get("label") or ""
+    return ""
 
 
 # --- formatting helpers ------------------------------------------------------
@@ -430,6 +456,18 @@ def section(title, width=100):
     rule = glyphs()["rule"]
     room = max(3, width - len(title) - 4)
     return S_HEAD + f"  {title.upper()} {rule * room}"
+
+
+def section_exact(title, width=100):
+    """A section rule whose title keeps its case.
+
+    `section()` upper-cases for emphasis, which is right for a label and wrong
+    for an identifier: a benchmark id is typed back into
+    `handoff benchmark show <id>`, and the CLI matches it exactly.
+    """
+    rule = glyphs()["rule"]
+    room = max(3, width - len(title) - 4)
+    return S_HEAD + f"  {title} {rule * room}"
 
 
 def facts(pairs, width=100, label=13):
@@ -674,6 +712,284 @@ def worker_quota(name, quota, width=100):
         lines += [S_DIM + "    " + clip(worker["reason"], width - 6)]
     return lines
 
+
+# --- benchmarks --------------------------------------------------------------
+# The engine is the core's (`handoff benchmark`). This screen is a view over
+# `benchmark list --json` and `benchmark show --json`, and its one action is
+# `handoff benchmark <brief> --workers ...` — resolved by the core's own
+# --dry-run first, and started only after a confirmation. Nothing is aggregated
+# here: a pass rate or a cost computed in python would be a second source of
+# truth, which is exactly what principle 2 forbids.
+
+BENCH_REFRESH_S = 15
+
+
+def benchmark_list():
+    """The index, straight from the core: manifests only, so it stays cheap."""
+    code, out, err = handoff("benchmark", "list", "--json", timeout=120)
+    if code != 0 or not out.strip():
+        return [], (err.strip() or f"handoff benchmark list exited {code}")
+    try:
+        doc = json.loads(out)
+    except json.JSONDecodeError as exc:
+        return [], f"benchmark list is not JSON: {exc}"
+    return doc.get("benchmarks") or [], None
+
+
+def benchmark_show(bench_id=""):
+    """One sweep, aggregated by the core, cross-checked against usage.csv there."""
+    args = ["benchmark", "show", "--json"] + ([bench_id] if bench_id else [])
+    code, out, err = handoff(*args, timeout=180)
+    if code != 0 or not out.strip():
+        return None, (err.strip() or f"handoff benchmark show exited {code}")
+    try:
+        return json.loads(out), None
+    except json.JSONDecodeError as exc:
+        return None, f"benchmark show is not JSON: {exc}"
+
+
+def bench_fetch(selected=""):
+    """The list plus the selected sweep's aggregation: (items, doc, id, error).
+
+    One call for both, because the detail panel must never show a different
+    sweep than the highlighted row.
+    """
+    items, err = benchmark_list()
+    if not items:
+        return [], None, "", err
+    ids = [item.get("id") or "" for item in items]
+    chosen = selected if selected in ids else ids[0]
+    doc, derr = benchmark_show(chosen)
+    return items, doc, chosen, (err or derr)
+
+
+def new_bench(initial=""):
+    return {
+        "list": [], "doc": None, "selected": "", "error": "", "at": 0.0,
+        "thread": None, "stage": "browse", "briefs": brief_candidates(initial),
+        "index": 0, "brief": "", "plan": None, "plan_error": "",
+        "workers": [], "run": None,
+    }
+
+
+def sweep_workers(doc):
+    """Who a sweep would use: installed, ready and enabled — a fact, not a guess.
+
+    `--models` is left unset on purpose, so each worker sweeps the model it is
+    configured with (tab 2 sets it). The plan screen shows the resolved list
+    before anything spends.
+    """
+    names = []
+    for worker in (doc or {}).get("workers") or []:
+        if not worker.get("installed") or not worker.get("ready", True):
+            continue
+        if not worker.get("enabled", True):
+            continue
+        name = worker.get("name") or ""
+        if name:
+            names.append(name)
+    return names
+
+
+def sweep_argv(brief, workers):
+    """The command the confirmation screen shows, and the one that runs."""
+    argv = ["benchmark", brief]
+    if workers:
+        argv += ["--workers", ",".join(workers)]
+    return argv
+
+
+def sweep_plan(brief, workers):
+    """The core's own plan for every combination: a typo here costs nothing."""
+    code, out, err = handoff(*sweep_argv(brief, workers), "--dry-run", "--json",
+                             timeout=120)
+    if code != 0:
+        return None, (err.strip() or out.strip() or f"handoff exited {code}")
+    try:
+        return json.loads(out), None
+    except json.JSONDecodeError as exc:
+        return None, f"plan is not JSON: {exc}"
+
+
+def view_benchmarks(doc, state=None, width=100):
+    """The list of sweeps, then the selected one: pass rate, time, cost, ledger."""
+    state = state or {}
+    bench = state.get("bench") or {}
+    stage = bench.get("stage") or "browse"
+    items = bench.get("list") or []
+    detail = bench.get("doc")
+    selected = bench.get("selected") or ""
+    error = bench.get("error") or ""
+    run = bench.get("run") or {}
+    g = glyphs()
+
+    if stage == "choose":
+        lines = ["", section("plan a sweep", width),
+                 S_DIM + "    one brief, several workers: the core resolves every "
+                         "combination before anything spends", ""]
+        briefs = bench.get("briefs") or []
+        if not briefs:
+            lines += [S_WARN + "    no brief found. Put one in .handoff/."]
+        else:
+            index = max(0, min(bench.get("index") or 0, len(briefs) - 1))
+            lines.append("    brief (newest first):")
+            for i, path in enumerate(briefs):
+                mark = g["tri"] if i == index else " "
+                lines.append(f"     {mark} {path}")
+        workers = bench.get("workers") or []
+        if workers:
+            lines += ["", f"    workers: {', '.join(workers)} {g['dot']} each one's "
+                          "configured model, one sample each"]
+        else:
+            lines += ["", S_WARN + "    no worker is installed, ready and enabled; "
+                                   "tab 2 fixes that"]
+        lines += ["", S_DIM + "    enter resolves the plan (nothing is spent) · "
+                              "esc cancels"]
+        return lines
+
+    if stage == "confirm":
+        argv_text = "handoff " + " ".join(sweep_argv(bench.get("brief") or "",
+                                                     bench.get("workers") or []))
+        lines = ["", section("confirm", width), f"    {clip(argv_text, width - 8)}", "",
+                 S_WARN + "    every sample is a real run: this spends each worker's "
+                          "quota"]
+        plan = bench.get("plan") or {}
+        samples = plan.get("samples") or []
+        rows = [[s.get("worker") or "-", s.get("model") or "default",
+                 s.get("branch") or "-"] for s in samples]
+        lines += [""] + table(["worker", "model", "branch"], rows, aligns="lll",
+                              width=width)
+        lines += ["", f"    {len(samples)} sample(s), repeat {plan.get('repeat') or 1} "
+                      f"{g['dot']} one brief, {len(bench.get('workers') or [])} "
+                      "worker(s)"]
+        if bench.get("plan_error"):
+            lines += [S_BAD + f"    plan failed: {bench['plan_error']}"]
+        lines += ["", S_OK + "    y runs it",
+                  "    n or esc cancels — nothing has run yet"]
+        return lines
+
+    if stage in ("running", "done") and run:
+        argv_text = "handoff " + " ".join(run.get("argv") or [])
+        if stage == "running":
+            elapsed = seconds(time.time() - (run.get("started") or time.time()))
+            lines = ["", section("sweeping", width),
+                     f"    {clip(argv_text, max(20, width - 22))} {g['dot']} "
+                     f"{elapsed} elapsed"]
+            if run.get("abort_armed"):
+                lines += [S_WARN + "    press x again to terminate the sweep"]
+            else:
+                lines += [S_DIM + "    one sample per combination, in order · "
+                                  "↑/↓ scrolls · x terminates · q quits (it keeps going)"]
+            return lines + [""] + run_log_lines(run, state)
+        code = run.get("code")
+        elapsed = seconds((run.get("ended") or time.time())
+                          - (run.get("started") or time.time()))
+        passed = code == 0
+        lines = ["", section("finished", width),
+                 (S_OK if passed else S_BAD)
+                 + f"    exited {code} after {elapsed} {g['dot']} "
+                 + ("every sample passed" if passed
+                    else "some samples did not: the table says which"),
+                 ""]
+        lines += run_log_lines(run, state)
+        lines += ["", S_DIM + "    enter lists the sweeps again · b plans another"]
+        return lines
+
+    # browse
+    lines = ["", section("benchmarks", width),
+             S_DIM + "    one brief across workers and models, read through the "
+                     "core: handoff benchmark show --json"]
+    if error:
+        lines += [S_BAD + "    " + clip(error, width - 6)]
+    if not items:
+        if not bench.get("at"):
+            return lines + ["", S_DIM + "    reading…"]
+        return lines + ["", S_WARN + "    no sweeps yet — press b to plan one",
+                        S_DIM + "    the CLI does it too: handoff benchmark "
+                                "<brief> --workers a,b"]
+
+    chosen = selected or (items[0].get("id") or "")
+    rows = []
+    for item in items[:12]:
+        here = item.get("id") == chosen
+        cells = [
+            (g["tri"] if here else " ") + " " + clip(item.get("id") or "?", 30),
+            when(item.get("started_at")),
+            f"{item.get('passed') or 0}/{item.get('runs') or 0}",
+            ",".join(item.get("workers") or []),
+        ]
+        rows.append((S_STRONG if here else S_DIM, cells))
+    lines += [""] + table(["benchmark", "when", "pass", "workers"],
+                          rows, aligns="llrl", width=width)
+
+    if detail is None or detail.get("id") != chosen:
+        return lines + ["", S_DIM + "    reading the selected sweep…"]
+
+    totals = detail.get("totals") or {}
+    cost = totals.get("cost") or {}
+    lines += ["", section_exact(clip(detail.get("id") or "", max(12, width - 12)), width)]
+    failed = int(totals.get("acceptance_failed") or 0) + int(totals.get("errors") or 0)
+    pairs = [
+        ("brief", clip(detail.get("brief") or "-", max(20, width - 26))),
+        ("base", (detail.get("base") or "-")[:8] + f" {g['dot']} repeat "
+                 f"{detail.get('repeat') or 1}"),
+        ("ran", f"{totals.get('finished', 0)}/{totals.get('runs', 0)} samples "
+                f"{g['dot']} {totals.get('passed', 0)} passed"),
+        ("failed", f"{failed}" + (" (see the table)" if failed else "")),
+        ("cost", money(cost.get("usd"), cost.get("known"))
+         + ("" if cost.get("known") else " (unreported)")),
+    ]
+    if int(totals.get("acceptance_failed") or 0):
+        pairs.append(("acceptance", f"{totals.get('acceptance_failed')} failed"))
+    if int(totals.get("errors") or 0):
+        pairs.append(("errors", f"{totals.get('errors')} sample(s) did not produce work"))
+    lines += facts(pairs, width)
+
+    rows = []
+    unfinished = 0
+    for combo in detail.get("combos") or []:
+        c = combo.get("cost") or {}
+        samples = int(combo.get("samples") or 0)
+        finished = int(combo.get("finished") or 0)
+        passed_n = int(combo.get("passed") or 0)
+        rows_total = int(combo.get("ledger_rows") or 0)
+        disagrees = int(combo.get("ledger_disagrees") or 0)
+        if finished < samples:
+            unfinished += 1
+        mark = ""
+        if disagrees:
+            mark = S_WARN
+        elif finished < samples:
+            mark = S_DIM
+        elif finished and not passed_n:
+            mark = S_BAD
+        rows.append((mark, [
+            combo.get("worker") or "-",
+            clip(combo.get("model") or "default", 22),
+            str(samples),
+            f"{passed_n}/{finished}" + ("*" if finished < samples else ""),
+            seconds(combo.get("median_duration_s")),
+            human(combo.get("median_total_tokens")),
+            money(c.get("usd"), c.get("known")),
+            "DIFFERS" if disagrees else ("no row" if not rows_total else "agrees"),
+        ]))
+    lines += [""] + table(
+        ["worker", "model", "n", "pass", "median", "tokens", "cost", "ledger"],
+        rows, aligns="llrrrrl", width=width)
+    lines += ["", S_DIM + "    cost is what the worker reported: '-' means it "
+                          "reported none, $0.00 means it ran free",
+              S_DIM + "    ledger is the usage.csv row for the same branch, a second "
+                      "opinion on the stored result"]
+    if unfinished:
+        notes = sum(int(c.get("ledger_disagrees") or 0) for c in detail.get("combos") or [])
+        lines.append(S_DIM + f"    * an unfinished sample: the sweep stopped before it "
+                             f"ran ({unfinished} combination(s))")
+        if notes:
+            lines.append(S_WARN + f"    {notes} combination(s) disagree with usage.csv: "
+                                  "read the run log, not this table")
+    lines += ["", S_DIM + "    b plans a sweep · ↑/↓ picks one · r reloads · "
+                          "git -C .handoff/worktrees/<branch> diff shows the work"]
+    return lines
 
 # --- views -------------------------------------------------------------------
 
@@ -940,15 +1256,12 @@ def view_planned(doc, state=None, width=100):
         "",
         "  Marketplace     discover and add workers. Today: drop a file in",
         "                  share/workers/, then `handoff config add-worker`.",
-        "  Benchmarks      the engine is built: `handoff benchmark <brief>",
-        "                  --workers a,b --models x,y` runs one brief across them",
-        "                  and compares pass rate, median time, tokens and cost",
-        "                  (or n/a), each sample checked against usage.csv. What",
-        "                  is missing here is this screen: a view over",
-        "                  .handoff/benchmarks/. Today: `handoff benchmark list`",
-        "                  and `handoff benchmark show`.",
         "  Savings         compare worker cost against Claude-only execution.",
-        "                  Needs the benchmark comparison view and a price table.",
+        "                  Needs a price table and a recommendation: today cost is",
+        "                  only what a worker reported, never an estimate.",
+        "  Recommend       pick a worker for a task by what it has measured. The",
+        "                  benchmark data exists (tab 5); nothing reads it back into",
+        "                  default_worker yet, and one sweep is not evidence.",
         "  Wizard          `handoff init` step by step, resumable and idempotent.",
         "                  Today init writes the config and doctor checks it. It",
         "                  should also ask which plan each worker is on, the",
@@ -963,8 +1276,8 @@ def view_planned(doc, state=None, width=100):
         "  OpenRouter credits), claude with its usage endpoint. agy needs the",
         "  antigravity-usage helper installed and logged in; copilot is the one",
         "  stated gap, and a typed credits.* figure covers it.",
-        S_DIM + "    Next in the design: the benchmark comparison view, then the",
-        S_DIM + "    wizard.",
+        S_DIM + "    Next in the design: the wizard, then savings and",
+        S_DIM + "    recommendations.",
     ]
 
 
@@ -1052,6 +1365,7 @@ RENDER = {
     "workers": view_workers,
     "history": view_history,
     "run": view_run,
+    "benchmarks": view_benchmarks,
     "settings": view_settings,
     "planned": view_planned,
 }
@@ -1076,7 +1390,8 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
     state = {"doc": None, "error": None, "view": 0, "offset": 0, "message": "",
              "rows": 20, "worker": 0, "run": new_run(initial_brief), "style": None,
              "confirm_remove": "", "quota": None, "quota_at": 0.0,
-             "quota_thread": None, "loading": False, "pending": None}
+             "quota_thread": None, "loading": False, "pending": None,
+             "bench": new_bench(initial_brief)}
 
     def load_now():
         """The first load, before the loop starts.
@@ -1152,6 +1467,31 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
 
         state["quota_thread"] = threading.Thread(target=work, daemon=True)
         state["quota_thread"].start()
+
+    def refresh_benchmarks():
+        """Load the sweep list and the selected sweep, beside the screen.
+
+        Only on the Benchmarks view, and only when something asked for it: a
+        selection change, r, or a finished sweep. Two child processes per load,
+        so it never runs on the frame that draws the cursor.
+        """
+        if VIEWS[state["view"]] != "Benchmarks":
+            return
+        bench = state["bench"]
+        stale = time.time() - bench.get("at", 0) >= BENCH_REFRESH_S
+        if bench.get("doc") is not None and not stale:
+            return
+        thread = bench.get("thread")
+        if thread is not None and thread.is_alive():
+            return
+
+        def work():
+            items, doc, chosen, err = bench_fetch(bench.get("selected") or "")
+            bench.update(list=items, doc=doc, selected=chosen, error=err or "",
+                         at=time.time())
+
+        bench["thread"] = threading.Thread(target=work, daemon=True)
+        bench["thread"].start()
 
     def init_style():
         """The terminal's own colours, on its own background.
@@ -1257,8 +1597,9 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
         where = (doc or {}).get("repo") or "(not a git repository)"
         put_raw(screen, 0, max(len(title) + 2, cols - len(where) - 2), clip(where, cols // 2),
                 curses.A_DIM)
-        if run_is_busy(state):
-            busy = f" running {run['briefs'][run['index']]} "
+        running = busy_label(state)
+        if running:
+            busy = f" running {clip(running, 48)} "
             put_raw(screen, 0, len(title) + 1, busy, curses.A_REVERSE)
 
         view = VIEWS[state["view"]].lower()
@@ -1479,6 +1820,113 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
             return True
         return False
 
+
+    def bench_keys(screen, key):
+        """The Benchmarks view: pick a sweep, or plan one through the core."""
+        bench = state["bench"]
+        stage = bench.get("stage") or "browse"
+        run = bench.get("run") or {}
+        items = bench.get("list") or []
+
+        if stage == "choose":
+            briefs = bench.get("briefs") or []
+            index = max(0, min(bench.get("index") or 0, max(0, len(briefs) - 1)))
+            if key in (curses.KEY_DOWN, ord("j")) and briefs:
+                bench["index"] = min(len(briefs) - 1, index + 1)
+                return True
+            if key in (curses.KEY_UP, ord("k")) and briefs:
+                bench["index"] = max(0, index - 1)
+                return True
+            if key in (10, 13, curses.KEY_ENTER) and briefs:
+                brief = briefs[index]
+                workers = bench.get("workers") or []
+                resolved, err = sweep_plan(brief, workers)
+                bench.update(brief=brief, plan=resolved, plan_error=err or "")
+                if resolved is not None:
+                    bench["stage"] = "confirm"
+                    state["offset"] = 0
+                else:
+                    state["message"] = f"plan failed: {err}"[:110]
+                return True
+            if key in (27, ord("b")):
+                bench["stage"] = "browse"
+                state["message"] = "cancelled — nothing ran"
+                return True
+            return False
+
+        if stage == "confirm":
+            if key == ord("y"):
+                argv = sweep_argv(bench.get("brief") or "", bench.get("workers") or [])
+                bench["run"] = new_run()
+                start_core(state, bench["run"], argv, " ".join(argv))
+                bench["stage"] = "running"
+                state["offset"] = 0
+                state["message"] = "sweep started"
+                return True
+            if key in (ord("n"), ord("q"), 27):
+                bench.update(stage="browse", plan=None)
+                state["message"] = "cancelled — nothing ran"
+                return True
+            return False
+
+        if stage in ("running", "done") and run:
+            if key in (curses.KEY_DOWN, ord("j")):
+                state["offset"] = min(max(0, len(run.get("log") or []) - 1),
+                                      state["offset"] + 1)
+                return True
+            if key in (curses.KEY_UP, ord("k")):
+                state["offset"] = max(0, state["offset"] - 1)
+                return True
+            if stage == "running" and key == ord("x"):
+                if run.get("abort_armed"):
+                    try:
+                        run["proc"].terminate()
+                        state["message"] = "sent SIGTERM to the sweep"
+                    except (AttributeError, OSError) as exc:
+                        state["message"] = f"could not terminate: {exc}"
+                    run["abort_armed"] = False
+                else:
+                    run["abort_armed"] = True
+                    state["message"] = "press x again to terminate the sweep"
+                return True
+            if stage == "done":
+                if key in (10, 13, curses.KEY_ENTER):
+                    bench.update(stage="browse", run=None, plan=None, at=0.0)
+                    state["offset"] = 0
+                    return True
+                if key == ord("b"):
+                    bench.update(stage="choose", briefs=brief_candidates(), index=0,
+                                 workers=sweep_workers(state["doc"]))
+                    state["offset"] = 0
+                    return True
+            return False
+
+        # browse: the cursor is the sweep whose detail is shown
+        ids = [item.get("id") or "" for item in items]
+        if key in (curses.KEY_DOWN, ord("j")) and items:
+            current = bench.get("selected") or ids[0]
+            here = ids.index(current) if current in ids else 0
+            bench["selected"] = ids[min(len(ids) - 1, here + 1)]
+            bench["at"] = 0.0
+            return True
+        if key in (curses.KEY_UP, ord("k")) and items:
+            current = bench.get("selected") or ids[0]
+            here = ids.index(current) if current in ids else 0
+            bench["selected"] = ids[max(0, here - 1)]
+            bench["at"] = 0.0
+            return True
+        if key == ord("b"):
+            bench.update(stage="choose", briefs=brief_candidates(), index=0,
+                         workers=sweep_workers(state["doc"]), plan=None,
+                         plan_error="", brief="")
+            state["offset"] = 0
+            return True
+        if key == ord("r"):
+            # Let the global r reload status too; this only forces the sweeps.
+            bench["at"] = 0.0
+            return False
+        return False
+
     def loop(screen):
         curses.curs_set(0)
         screen.keypad(True)
@@ -1501,16 +1949,25 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
                 run["reloaded"] = True
                 request_load()
                 state["message"] = f"run exited {run['code']} — status reloaded"
+            bench_run = (state.get("bench") or {}).get("run")
+            if bench_run and bench_run["stage"] == "done" and not bench_run["reloaded"]:
+                bench_run["reloaded"] = True
+                state["bench"].update(at=0.0, selected="")
+                state["message"] = (f"sweep exited {bench_run['code']} — "
+                                    "enter lists the sweeps")
             frame(screen)
             key = screen.getch()
             if key == -1:
                 # A tick, not a keystroke: nothing to handle but the clock.
                 refresh_quota()
+                refresh_benchmarks()
                 continue
             view = VIEWS[state["view"]]
             if view == "Workers" and worker_keys(screen, key):
                 continue
             if view == "Run" and run_keys(screen, key):
+                continue
+            if view == "Benchmarks" and bench_keys(screen, key):
                 continue
             if other_keys(key):
                 continue
@@ -1564,7 +2021,17 @@ def main(argv):
                 print("error: --width needs a number", file=sys.stderr)
                 return 2
         doc, err = status()
-        print("\n".join(strip_marks(render(doc, view, width))))
+        state = None
+        if view == "benchmarks":
+            # A dump is one frame with no loop behind it, so the sweeps are read
+            # here — through the same two calls the screen uses.
+            items, bench_doc, chosen, berr = bench_fetch()
+            state = {"bench": {"list": items, "doc": bench_doc, "selected": chosen,
+                               "error": berr or "", "at": time.time(),
+                               "stage": "browse", "workers": [], "briefs": [],
+                               "index": 0, "brief": "", "plan": None,
+                               "plan_error": "", "run": None}}
+        print("\n".join(strip_marks(render(doc, view, width, state))))
         return 0 if doc is not None else 1
     if {"-h", "--help"} & set(argv):
         print(__doc__)
