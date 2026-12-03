@@ -1397,9 +1397,155 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# What the helper actually prints on this account's `google` method: no
+# promptCredits, no remainingPercentage, only exhaustion and a reset time. The
+# bar must be n/a - never a fabricated 100% - and the note must say why.
+cat >"$agjson" <<'JSON'
+{"timestamp":"2026-12-03T04:15:07.510Z","method":"google","email":"me@example.com",
+ "models":[{"label":"Gemini 3 Flash","modelId":"gemini-3-flash","isExhausted":false,
+            "resetTime":"2026-12-08T13:06:43Z","isAutocompleteOnly":false},
+           {"label":"Gemini 3.5 Flash Lite","modelId":"gemini-2.5-flash","isExhausted":false,
+            "resetTime":"2026-12-08T13:06:43Z","isAutocompleteOnly":true},
+           {"label":"gemini-3.8-flash-tiered","modelId":"gemini-3.8-flash-tiered","isExhausted":false,
+            "resetTime":"2026-12-08T13:06:43Z","isAutocompleteOnly":false}]}
+JSON
+agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" FAKE_AGY_USAGE_JSON="$agjson" \
+  HANDOFF_ANTIGRAVITY_USAGE="$agbin/antigravity-usage" PATH="$FAKE_BIN:$PATH" \
+  "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
+if jq -e '.workers[0] | .available and (.windows | length) == 1
+    and (.windows[0] | .label == "gemini-3-flash" and .used_percentage == null
+         and .remaining_percentage == null
+         and .resets_at == "2026-12-08T13:06:43Z"
+         and (.note | test("no percentage published"))
+         # the autocomplete-only model is not one of the three real ones
+         and (.note | test("2 model\\(s\\)")))' <<<"$agq" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "agy without percentages draws no bar and says why"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL agy without percentages draws no bar and says why\n'
+  jq -c '.workers[0]' <<<"$agq" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# An exhausted model is the one real percentage the helper does publish: it is
+# 100% used, and it has to win over a model that still has room.
+cat >"$agjson" <<'JSON'
+{"timestamp":"2026-12-03T04:15:07.510Z","method":"local","email":"me@example.com",
+ "models":[{"modelId":"gemini-3-flash","isExhausted":false,"remainingPercentage":0.62,
+            "resetTime":"2026-12-08T13:06:43Z"},
+           {"modelId":"gemini-4-hydrogen","isExhausted":true,
+            "resetTime":"2026-12-08T13:06:43Z"}]}
+JSON
+agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" FAKE_AGY_USAGE_JSON="$agjson" \
+  HANDOFF_ANTIGRAVITY_USAGE="$agbin/antigravity-usage" PATH="$FAKE_BIN:$PATH" \
+  "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
+if jq -e '.workers[0].windows[0] | .label == "gemini-4-hydrogen"
+    and .used_percentage == 100 and .remaining_percentage == 0
+    and (.note | test("exhausted"))' <<<"$agq" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "an exhausted model is the window, at 100%% used"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL an exhausted model is the window, at 100%% used\n'
+  jq -c '.workers[0]' <<<"$agq" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# Nothing usable in the answer: one sentence of ours, not jq's error text.
+printf '{"timestamp":"2026-12-03T04:15:07.510Z","method":"google","models":[]}\n' >"$agjson"
+agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" FAKE_AGY_USAGE_JSON="$agjson" \
+  HANDOFF_ANTIGRAVITY_USAGE="$agbin/antigravity-usage" PATH="$FAKE_BIN:$PATH" \
+  "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
+if jq -e '.workers[0] | (.available | not)
+    and (.reason | test("printed no quota fields"))
+    and (.reason | test("jq: error") | not)' <<<"$agq" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "an empty answer is our sentence, not jq's"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL an empty answer is our sentence, not jq (jq error leaked)\n'
+  jq -c '.workers[0]' <<<"$agq" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# vibe's plan is readable through Mistral's own billing endpoint, with the key
+# Vibe already uses. Its usage_percentage is a PERCENTAGE (4.586 = 4.59%), it is
+# read from $VIBE_HOME/.env in dotenv form when the variable is not exported, and
+# an unspent pay-as-you-go budget does not get a line of its own.
+vhome="$(mktemp -d)"
+TMPDIRS+=("$vhome")
+printf 'export MISTRAL_API_KEY="fake-mistral-key-not-a-secret"\r\n' >"$vhome/.env"
+vbody="$(mktemp)"
+TMPDIRS+=("$vbody")
+cat >"$vbody" <<'JSON'
+{"vibe_budget":{"usage_percentage":4.586339888,"initial_budget":150.0,"currency":"USD","reset_at":"2027-01-01T00:00:00Z","payg_enabled":false},
+ "api_budget":{"usage_percentage":0.0,"initial_budget":15.0,"currency":"USD","reset_at":"2027-01-01T00:00:00Z","payg_enabled":false},
+ "usage_percentage":0.0,"initial_budget":15.0,"currency":"USD","reset_at":"2027-01-01T00:00:00Z"}
+JSON
+vbin="$(quota_curl_bin)"
+vq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" VIBE_HOME="$vhome" FAKE_CURL_BODY="$vbody" \
+  PATH="$vbin:$PATH" env -u MISTRAL_API_KEY \
+  "$HANDOFF" quota --json --live --worker vibe --refresh 2>&1)"
+if jq -e '.workers[0] | .available and .source == "api.mistral.ai/v1/billing/budget"
+    and (.windows | length) == 1
+    and (.windows[0] | .label == "vibe budget" and .kind == "monthly"
+         and .used_percentage == 4.59 and .remaining_percentage == 95.41
+         and .limit == 150 and .unit == "usd"
+         # used and remaining must be the same dollars twice, not two guesses:
+         # they add up to the limit, and used matches the percentage it came
+         # from (the raw one, which is why this is a margin and not equality).
+         and ((.used + .remaining - .limit) | fabs) < 0.001
+         and ((.used - (.used_percentage * .limit / 100)) | fabs) < 0.011
+         and .resets_at == "2027-01-01T00:00:00Z"
+         and (.note | test("USD")))' <<<"$vq" >/dev/null 2>&1 &&
+  ! grep -q "fake-mistral-key-not-a-secret" <<<"$vq"; then
+  printf 'ok   %s\n' "vibe reads the mistral billing budget and never echoes the key"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL vibe reads the mistral billing budget and never echoes the key\n'
+  jq -c '.workers[0]' <<<"$vq" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A pay-as-you-go budget that has been spent does get one, as a second monthly
+# window: that is the "pure api calls" case, kept apart from the subscription.
+vbody2="$(mktemp)"
+TMPDIRS+=("$vbody2")
+cat >"$vbody2" <<'JSON'
+{"vibe_budget":{"usage_percentage":10.0,"initial_budget":150.0,"currency":"USD","reset_at":"2027-01-01T00:00:00Z"},
+ "api_budget":{"usage_percentage":40.0,"initial_budget":15.0,"currency":"USD","reset_at":"2027-01-01T00:00:00Z"}}
+JSON
+vq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" VIBE_HOME="$vhome" FAKE_CURL_BODY="$vbody2" \
+  PATH="$vbin:$PATH" env -u MISTRAL_API_KEY \
+  "$HANDOFF" quota --json --live --worker vibe --refresh 2>&1)"
+if jq -e '.workers[0].windows | length == 2
+    and ([.[] | select(.label == "api budget")][0]
+         | .used == 6 and .remaining == 9 and .unit == "usd"
+           and .used_percentage == 40)' <<<"$vq" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "a spent payg budget is its own window, apart from the plan"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL a spent payg budget is its own window, apart from the plan\n'
+  jq -c '.workers[0]' <<<"$vq" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# No key anywhere: a gap that says which variable to set, and no request made.
+vempty="$(mktemp -d)"
+TMPDIRS+=("$vempty")
+vq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" VIBE_HOME="$vempty" PATH="$FAKE_BIN:$PATH" \
+  env -u MISTRAL_API_KEY "$HANDOFF" quota --json --live --worker vibe --refresh 2>&1)"
+if jq -e '.workers[0] | (.available | not) and (.reason | test("MISTRAL_API_KEY"))' \
+  <<<"$vq" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "vibe without a key names MISTRAL_API_KEY instead of guessing"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL vibe without a key names MISTRAL_API_KEY instead of guessing\n'
+  jq -c '.workers[0]' <<<"$vq" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
 # A worker with no source says so; it never gets an invented zero.
 if jq -e '.workers[] | select(.name == "vibe") | .available == false
-    and .reason == "vibe reports per-run cost, not plan windows"' <<<"$qjson" >/dev/null 2>&1; then
+    and (.reason | test("MISTRAL_API_KEY"))' <<<"$qjson" >/dev/null 2>&1; then
   printf 'ok   %s\n' "quota states a gap instead of a zero"
   PASS=$((PASS + 1))
 else

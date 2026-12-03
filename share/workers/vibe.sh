@@ -84,9 +84,77 @@ adapter_parse() {
 }
 
 # --- quota -------------------------------------------------------------------
-# Vibe reports what a run cost (export.json), never how much of a plan is left:
-# there is no window, credit or reset surface in the CLI or on disk. So this is a
-# stated gap rather than a number nobody published.
+# The CLI itself reports what a run cost (export.json) and nothing about the plan:
+# `vibe config` has only a schema, and the hosted models carry price 0. But the
+# key Vibe already uses reads the budget behind the plan, so a probe can ask:
+#
+#   GET https://api.mistral.ai/v1/billing/budget     (Bearer $MISTRAL_API_KEY)
+#   {"vibe_budget": {"usage_percentage": 4.586, "initial_budget": 150.0,
+#                    "currency": "USD", "reset_at": "2027-01-01T00:00:00Z",
+#                    "payg_enabled": false},
+#    "api_budget":  {"usage_percentage": 0.0, "initial_budget": 15.0, ...}}
+#
+# usage_percentage is a PERCENTAGE (4.586 means 4.59%), the opposite of
+# antigravity-usage's fractions, and reset_at is the next cycle boundary - so
+# both budgets map to monthly windows in dollars. Nothing is on disk to read, so
+# the offline hook states the gap and the probe is where the number comes from.
 adapter_quota() {
-  printf '%s' '{"reason": "vibe reports per-run cost, not plan windows"}'
+  printf '%s' '{"reason": "vibe keeps usage on Mistral'"'"'s side; --live asks the billing api (needs MISTRAL_API_KEY)"}'
+}
+
+adapter_quota_probe() {
+  local key="${MISTRAL_API_KEY:-}" envf="${VIBE_HOME:-$HOME/.vibe}/.env" body code
+  if [[ -z "$key" && -f "$envf" ]]; then
+    # Vibe's own store, read the way dotenv writes it: no quotes, an optional
+    # `export`, possibly CRLF. The value is used and never printed.
+    key="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}MISTRAL_API_KEY[[:space:]]*=[[:space:]]*//p' \
+      "$envf" 2>/dev/null | tail -1 | tr -d '\r' | sed 's/^["'"'"']//; s/["'"'"']$//')"
+  fi
+  [[ -n "$key" ]] || {
+    echo "no MISTRAL_API_KEY in the environment or in $envf" >&2
+    return 1
+  }
+  command -v curl >/dev/null 2>&1 || {
+    echo "curl is not on PATH" >&2
+    return 1
+  }
+  body="$(curl -sS -m 12 -w '\n%{http_code}' https://api.mistral.ai/v1/billing/budget \
+    -H "Authorization: Bearer $key" 2>/dev/null)" || {
+    echo "the billing endpoint did not answer" >&2
+    return 1
+  }
+  code="${body##*$'\n'}"
+  body="${body%$'\n'*}"
+  [[ "$code" == "200" ]] || {
+    echo "billing endpoint returned HTTP $code" >&2
+    return 1
+  }
+  printf '%s' "$body" | jq -ce '
+    def money($n): ($n * 100 | round) / 100;
+    def win($b; $label):
+      if ($b.initial_budget | type) == "number" and $b.initial_budget > 0 then
+        (money((($b.usage_percentage // 0) * $b.initial_budget) / 100)) as $used
+        | {kind: "monthly", label: $label, window_s: 2592000,
+           used_percentage: (if ($b.usage_percentage | type) == "number"
+                             then money($b.usage_percentage) else null end),
+           resets_at: ($b.reset_at // null),
+           limit: $b.initial_budget, used: $used,
+           remaining: (money($b.initial_budget - $used)),
+           unit: "usd",
+           note: ("mistral billing api \u00b7 " + ($b.currency // "usd")
+                  + (if $b.payg_enabled then " \u00b7 pay-as-you-go on" else "" end))}
+      else empty end;
+    {source: "api.mistral.ai/v1/billing/budget", observed_at: null,
+     windows: ([win(.vibe_budget; "vibe budget"),
+                # A pay-as-you-go budget that has never been spent is not a
+                # window worth a line; one that has been is.
+                (if ((.api_budget.usage_percentage // 0) > 0)
+                 then win(.api_budget; "api budget") else empty end)]
+               | map(select(. != null)))}
+    | if (.windows | length) == 0
+      then error("the billing endpoint printed no budget") else . end
+  ' || {
+    echo "the billing endpoint printed something unexpected" >&2
+    return 1
+  }
 }

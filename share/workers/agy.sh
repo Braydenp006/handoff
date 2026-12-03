@@ -64,14 +64,21 @@ adapter_cap() {
 # asks it for --json and maps its answer; if it is not, the gap is stated with the
 # command that would fill it, rather than installing anything behind your back.
 #
-# The JSON it prints (version 0.2.9):
+# The JSON it prints (version 0.2.9), and what this account actually answers:
 #   $ antigravity-usage quota --json
-#   { "email", "planType",
+#   { "timestamp", "method", "email",
 #     "promptCredits": { "available", "monthly", "usedPercentage", "remainingPercentage" },
 #     "models": [ { "modelId", "label", "remainingPercentage", "isExhausted",
-#                   "resetTime", "timeUntilResetMs" } ] }
-# Both percentages are FRACTIONS (0..1), not percentages, and promptCredits is the
-# plan-level monthly allowance - which is why it becomes a monthly window.
+#                   "resetTime", "timeUntilResetMs", "isAutocompleteOnly" } ] }
+# Where every percentage is a FRACTION (0..1), not a percentage, and
+# promptCredits is the plan-level monthly allowance - hence a monthly window.
+#
+# Only `--method local` (the IDE's own server) fills those in. On `google` - which
+# is what answers when the IDE is not running, and what this machine gets - the
+# snapshot carries `isExhausted` and `resetTime` and NO percentage at all. That is
+# still real published data, so the window keeps its reset and says
+# "no percentage published" instead of drawing a bar out of nothing. A field
+# declared in the package's source is not a field the endpoint promises.
 # Without the helper there is still nothing on disk to read, so the offline hook
 # states the gap - and names the one command that would close it.
 adapter_quota() {
@@ -84,8 +91,8 @@ adapter_quota_probe() {
   # One escape hatch, which the tests use and a user with an unusual npm prefix
   # may want: point straight at the helper (an empty or missing path is a gap).
   if [[ -n "${HANDOFF_ANTIGRAVITY_USAGE:-}" ]]; then
-    command -v "$HANDOFF_ANTIGRAVITY_USAGE" >/dev/null 2>&1 \
-      && tool="$HANDOFF_ANTIGRAVITY_USAGE"
+    command -v "$HANDOFF_ANTIGRAVITY_USAGE" >/dev/null 2>&1 &&
+      tool="$HANDOFF_ANTIGRAVITY_USAGE"
   else
     for cand in antigravity-usage antigravity_usage; do
       if command -v "$cand" >/dev/null 2>&1; then
@@ -107,23 +114,25 @@ adapter_quota_probe() {
   local body perr why=""
   perr="$(mktemp 2>/dev/null)" || perr=""
   body="$("$tool" quota --json 2>"${perr:-/dev/null}")" || {
-    [[ -s "$perr" ]] && why="$(grep -m1 -v '^[[:space:]]*$' "$perr" \
-      | sed 's/^[^A-Za-z]*//' | cut -c1-140)"
+    [[ -s "$perr" ]] && why="$(grep -m1 -v '^[[:space:]]*$' "$perr" |
+      sed 's/^[^A-Za-z]*//' | cut -c1-140)"
     rm -f "$perr"
     echo "${why:-"$tool quota --json failed (run: $tool login)"}" >&2
     return 1
   }
   rm -f "$perr"
-  printf '%s' "$body" | jq -ce '
+  local out
+  out="$(printf '%s' "$body" | jq -ce '
     # Fractions in, percentages out, and nothing invented when a field is missing.
     def pct($f): if ($f | type) == "number" then ((($f * 100) * 100 | round) / 100) else null end;
-    (.models // [] | map(select((.remainingPercentage | type) == "number"))) as $models
+    # Autocomplete-only models never carry the run, so they are not the bar.
+    (.models // [] | map(select(.isAutocompleteOnly != true))) as $models
     | {
       source: "antigravity-usage",
       observed_at: (.timestamp // null),
       windows: ([
-        (if (.promptCredits.remainingPercentage | type) == "number"
-            or (.promptCredits.monthly | type) == "number" then
+        (if (((.promptCredits.monthly | type) == "number" and .promptCredits.monthly > 0)
+             or ((.promptCredits.remainingPercentage | type) == "number")) then
            {kind: "monthly", label: "plan credits", window_s: null,
             used_percentage: (if (.promptCredits.usedPercentage | type) == "number"
                               then pct(.promptCredits.usedPercentage)
@@ -141,24 +150,35 @@ adapter_quota_probe() {
                    + (if .planType then " (" + .planType + ")" else "" end))}
          else empty end),
         (if ($models | length) == 0 then empty else
-           ($models | sort_by(.remainingPercentage) | .[0]) as $m
+           # The model that stops a run first: an exhausted one, else the one
+           # with the least left, else (nothing published) the first.
+           (($models | map(select(.isExhausted == true)) | .[0])
+            // ($models | map(select((.remainingPercentage | type) == "number"))
+                       | sort_by(.remainingPercentage) | .[0])
+            // $models[0]) as $m
            | {kind: "rolling",
               label: ($m.modelId // $m.label // "model"),
               window_s: null,
-              # The tightest model is the one that will stop this worker first.
               used_percentage: (if $m.isExhausted then 100
-                                else pct(1 - $m.remainingPercentage) end),
+                                elif ($m.remainingPercentage | type) == "number"
+                                then pct(1 - $m.remainingPercentage)
+                                else null end),
               resets_at: ($m.resetTime // null),
               limit: null, used: null, remaining: null, unit: null,
-              note: ("antigravity-usage \u00b7 tightest of "
-                     + ($models | length | tostring) + " model(s): "
-                     + ($m.label // $m.modelId // "?"))}
+              note: ("antigravity-usage \u00b7 "
+                     + (if (.method | type) == "string" then .method else "auto" end)
+                     + " \u00b7 " + ($models | length | tostring) + " model(s)"
+                     + (if $m.isExhausted
+                          or ($m.remainingPercentage | type) == "number" then ""
+                        else ", no percentage published" end)
+                     + (if $m.isExhausted then ", exhausted" else "" end))}
          end)
       ] | map(select(. != null)))}
     | if (.windows | length) == 0
-      then error("antigravity-usage printed no quota fields") else . end
-  ' || {
-    echo "antigravity-usage printed something unexpected" >&2
+      then error("no quota fields") else . end
+  ' 2>/dev/null)" || {
+    echo "$tool printed no quota fields" >&2
     return 1
   }
+  printf '%s' "$out"
 }

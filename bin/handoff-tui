@@ -654,6 +654,9 @@ def worker_quota(name, quota, width=100):
         part = bar(left, 20) + " "
         part += "n/a" if left is None else f"{left:.0f}% left"
         part += f" {glyphs()['dot']} {window.get('label') or 'window'}"
+        if left is None and window.get("note"):
+            # No percentage: the note is the only thing that explains the n/a.
+            part += f" {glyphs()['dot']} {clip(window['note'], max(20, width - 40))}"
         if reset is not None:
             part += (f" {glyphs()['dot']} " +
                      ("reset passed" if reset < 0
@@ -951,10 +954,11 @@ def view_planned(doc, state=None, width=100):
         "                  (npm install -g antigravity-usage, then its login).",
         "",
         "  Quotas are built: see the quota section of tab 1 (and tab 2 for the",
-        "  selected worker). It shows only what a CLI actually reports, so vibe",
-        "  and copilot say so instead of drawing a number; agy reports once",
-        "  antigravity-usage is installed and logged in, opencode once its",
-        "  OpenRouter key is in its own auth store.",
+        "  selected worker). It shows only what a CLI actually reports. vibe and",
+        "  opencode answer with the keys their CLIs already store (Mistral billing,",
+        "  OpenRouter credits), claude with its usage endpoint. agy needs the",
+        "  antigravity-usage helper installed and logged in; copilot is the one",
+        "  stated gap, and a typed credits.* figure covers it.",
         S_DIM + "    Next in the design: the benchmark runner, then its comparison",
         S_DIM + "    view, then the wizard.",
     ]

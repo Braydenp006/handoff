@@ -51,6 +51,8 @@ add `Bash(handoff:*)` and `Bash(handoff-report:*)` to the repo's
 ### Requirements
 
 - `bash`, `git` and `jq`
+- `curl` — for the live quota probes (claude's usage endpoint, Mistral's billing
+  budget, OpenRouter's credits); `--local` needs none of it
 - `timeout` from GNU coreutils (standard on Linux)
 - `python3` — only for the management interface (`handoff` with no arguments).
   The plugin never needs it.
@@ -512,8 +514,9 @@ WORKER   PROVIDER   ALLOWANCE                                RESET              
 claude   anthropic  #################### 100% left 5h        no reset time given  just now · fresh
 claude   anthropic  #-------------------    9% left weekly  resets in 1d15h      just now · fresh
 codex    openai     ############--------   63% left 5h      resets in 12h35m     just now · fresh
-agy      google     -- no quota source                       agy shows quota only in its own /usage; antigravity-usage…
-vibe     mistral    -- no quota source                       vibe reports per-run cost, not plan windows
+agy      google     -- no quota source                       antigravity-usage is not installed; npm install -g …
+vibe     mistral    ###################-  95% left vibe budget  resets in 28d19h     just now · fresh · 143.12 usd left
+copilot  github     -- no quota source                       copilot reports no quota
 ```
 
 Two rules make the numbers trustworthy:
@@ -536,8 +539,9 @@ Two rules make the numbers trustworthy:
 | `codex` | its own rollout JSONL (`token_count` → `rate_limits`) | 5-hour + weekly, exact, offline |
 | `claude` | OAuth `api.oauth/usage` under `--live`; otherwise the last `rate_limit_info` it logged | 5-hour, weekly, monthly credits (when enabled) |
 | `opencode` | OpenRouter's `api/v1/credits`, when its key is in opencode's auth store | prepaid credits, dollars, no reset |
-| `agy` | `antigravity-usage quota --json`, once that helper is installed and logged in | monthly plan credits + the tightest model's window, with its reset |
-| `vibe`, `copilot` | nothing published | stated gap |
+| `agy` | `antigravity-usage quota --json`, once that helper is installed and logged in | plan credits and the tightest model, with resets — percentages only when the IDE is running, otherwise exhaustion and the reset time |
+| `vibe` | `api.mistral.ai/v1/billing/budget` with the key Vibe already uses (`MISTRAL_API_KEY`, else `~/.vibe/.env`) | the plan's monthly budget in dollars, its reset, and a separate window for pay-as-you-go once that is spent |
+| `copilot` | nothing published | stated gap |
 
 `agy` keeps its allowance to itself — it refreshes it over gRPC for its own
 `/usage` screen and writes nothing to disk — so its numbers come from an optional
@@ -593,16 +597,21 @@ never silently protect every repository.
 - The cache is one file for the machine (`~/.cache/handoff/quota.json`), because
   a second repo must not pay for a second probe.
 
-### Credits: a subscription has no meter to query
+### Credits: when a subscription has no meter
 
 `/usage` inside a CLI tells you about a subscription because the CLI asks the
-provider. For a plan whose meter is not published anywhere — a student Mistral
-allowance, an included monthly credit — handoff cannot invent the number. It can
-do three things instead, in order of trust:
+provider. Some plans publish that meter (`vibe` through Mistral's billing
+endpoint, `opencode` through OpenRouter's credits, `claude` through its usage
+endpoint) and there is nothing to configure. For a plan whose meter is not
+published anywhere — an included monthly credit, a seat with no API at all —
+handoff cannot invent the number. It can do three things instead, in order of
+trust:
 
-1. **Ask, when an adapter can** (OpenRouter's `api/v1/credits`, claude's usage
-   endpoint). Nothing to configure.
-2. **Take the figure you enter**, stamped with the day you entered it:
+1. **Ask, when an adapter can.** Nothing to configure, and it beats a typed
+   figure whenever both exist.
+2. **Take the figure you enter**, stamped with the day you entered it — the
+   copilot seat, an included monthly credit, anything the provider keeps to
+   itself:
    ```bash
    handoff config --user set credits.mistral.monthly_usd 150   # the allowance
    handoff config --user set credits.mistral.used_usd 7        # where you are now
@@ -616,9 +625,14 @@ do three things instead, in order of trust:
    is a floor, not a meter, and the row says `handoff runs only`.
 
 ```text
-worker    left                  %   window   resets in    reading
-vibe      ███████████████████░  95%  monthly  28d 20h      just now · $143.00 of $150.00
+worker    left                  %   window        resets in    reading
+vibe      ███████████████████░  95%  vibe budget   28d 19h      just now · $143.12 left · $6.88 of $150.00
+copilot   --------------------  n/a  -             -            1h ago · you entered this on 2026-12-03
 ```
+
+A provider that does answer beats a figure you typed, and the row says which it
+was: `mistral billing api` when the endpoint answered, *you entered this on …*
+when it could not, `handoff runs only` when it is the ledger's floor.
 
 `credits.<key>` is keyed by worker name *or* provider name (`vibe` or `mistral`),
 so one account behind two CLIs is counted once; a worker key wins when both
