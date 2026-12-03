@@ -52,7 +52,46 @@ add `Bash(handoff:*)` and `Bash(handoff-report:*)` to the repo's
 
 - `bash`, `git` and `jq`
 - `timeout` from GNU coreutils (standard on Linux)
+- `python3` — only for the management interface (`handoff` with no arguments).
+  The plugin never needs it.
 - one worker CLI on `PATH`: `agy`, `vibe`, `copilot` or `opencode`
+
+## Management interface
+
+```bash
+handoff            # the TUI, on a terminal
+handoff status     # the same facts, as text or --json
+handoff-tui --dump overview   # one frame, no terminal (tests, pipes)
+```
+
+```text
+ Overview  Workers  Usage  History  Settings  Planned
+ ────────────────────────────────────────────────────
+ handoff 1.7.0   /home/you/app
+
+ config        /home/you/app/.handoff.json
+               valid, default worker agy, 3 forbidden path(s)
+ branch        master
+ worktrees     2, 1 with uncommitted work
+ workers       agy claude codex opencode vibe
+ runs          23 total, 82% passed, 4 failed
+ doctor        OK: 19 passed, 0 failed, 0 warning(s)
+```
+
+The rule from the design document is that the interface owns no logic: every
+view renders `handoff status --json`, and every action (`d` doctor, `p` prune,
+`r` refresh) shells out to the CLI. Nothing can drift, and `handoff status` is
+useful on its own for scripts and CI.
+
+It is read-only on purpose in this pass. Running a brief, the setup wizard, the
+benchmark runner and the marketplace are listed in the **Planned** view with the
+manual workaround for each, so an unbuilt section cannot look finished.
+
+**Stack note.** The design proposed Python + Textual; this uses python3 stdlib
+`curses`. Textual contradicts the design's own requirement that a plugin-only
+user must not need it installed, and adds a pip step; `curses` needs nothing
+beyond the python3 already on the machine. The whole design, with a status table
+of what is built, is in [`docs/TUI-DESIGN.md`](docs/TUI-DESIGN.md).
 
 ## Set up a repo
 
@@ -199,7 +238,10 @@ Options:
   clean tree)
 - `--json` — one JSON object instead of the prose report
 
-`--dry-run` resolves the config and prints the plan without spending quota.
+`handoff status [--json]` prints one object describing the repo (config,
+workers, git, worktrees, usage, diagnostics). `handoff report [--json]` is the
+run log. `--dry-run` resolves the config and prints the plan without spending
+quota.
 `--json` works with `--dry-run` too.
 
 `--continue-rounds 2` resumes a worker that stopped at a turn or time cap, in
@@ -378,7 +420,8 @@ handed to an outside model.
 .claude-plugin/plugin.json       plugin manifest
 .claude-plugin/marketplace.json  single-plugin catalog
 bin/handoff                      harness (on PATH while the plugin is enabled)
-bin/handoff-report               usage summary
+bin/handoff-report               usage summary (also handoff report)
+bin/handoff-tui                  management interface (python3, curses)
 commands/handoff.md              /handoff:handoff workflow
 share/worker-card.md             instructions prepended to every brief
 share/workers/<name>.sh          one adapter per worker CLI
@@ -387,6 +430,7 @@ share/report.schema.json         worker report shape
 share/hooks/                     git hooks that refuse commit and push
 examples/.handoff.json           starting config for a new repo
 examples/task.md                 annotated brief template
+docs/TUI-DESIGN.md               design doc + what is built
 test/                            fake-worker tests
 install.sh                       shell install (binaries + /handoff)
 LICENSE                          MIT
@@ -409,4 +453,6 @@ tree untouched, revision reuse, `--commit`, two runs in parallel, a legacy
 branch, and `prune`), the cost columns and requested-vs-used reporting, and the
 adapter contract (including an OpenCode event stream parsed without the CLI),
 templates that refuse to run until finished, a provider preset delegating to
-opencode, and codex dropping `--json` on a resumed round.
+opencode, codex dropping `--json` on a resumed round, the `status` object (with
+and without a config, and with usage), every TUI view rendered through `--dump`,
+and that `handoff-report --json` agrees with its own prose table.

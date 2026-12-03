@@ -160,7 +160,7 @@ def view_workers(doc):
             w.get("provider") or "-",
             (w.get("model") or "default")[:28],
             w.get("resume") or "no resume",
-            "" if w.get("ready", True) else "TEMPLATE",
+            "ok" if w.get("ready", True) else "TEMPLATE",
             "yes" if w.get("configured") else "-",
         ])
     lines = ["", "  Workers are adapter files in share/workers/. Add one by copying",
@@ -307,29 +307,40 @@ def interactive():  # pragma: no cover - needs a terminal
         state["doc"], state["error"] = status()
         state["offset"] = 0
 
+    def put(screen, y, x, text, width, attr=0):
+        """Write inside the window; the last cell raises ERR by design."""
+        height, cols = screen.getmaxyx()
+        if y < 0 or y >= height:
+            return
+        room = cols - 1 - x
+        if room <= 0:
+            return
+        try:
+            screen.addnstr(y, x, text.ljust(min(room, width)), min(room, width), attr)
+        except curses.error:
+            pass
+
     def frame(screen):
-        height, width = screen.getmaxyx()
+        height, cols = screen.getmaxyx()
         screen.erase()
         doc = state["doc"]
-        title = f"handoff {doc.get('version', '?') if doc else '?'}"
-        screen.attron(curses.A_REVERSE)
-        screen.addnstr(0, 0, title.ljust(width), width)
-        screen.attroff(curses.A_REVERSE)
+        version = (doc or {}).get("version", "?")
+        put(screen, 0, 0, f"handoff {version}", cols, curses.A_REVERSE)
 
         if doc is None:
-            screen.addnstr(2, 2, f"handoff status failed: {state['error']}", width - 4)
+            put(screen, 2, 2, f"handoff status failed: {state['error']}", cols)
         else:
-            body = render(doc, VIEWS[state["view"]].lower(), width - 1)
-            for i, line in enumerate(body[state["offset"]: state["offset"] + height - 4]):
-                screen.addnstr(1 + i, 0, line.ljust(width - 1), width - 1)
+            body = render(doc, VIEWS[state["view"]].lower(), cols)
+            visible = body[state["offset"]: state["offset"] + max(1, height - 4)]
+            for i, line in enumerate(visible):
+                put(screen, 1 + i, 0, line, cols)
 
         bar = "  ".join(f"[{v}]" if i == state["view"] else v
                         for i, v in enumerate(VIEWS))
-        screen.attron(curses.A_REVERSE)
-        screen.addnstr(height - 2, 0, bar.ljust(width)[:width], width)
-        keys = "?/←→ tabs  ↑↓ scroll  r refresh  d doctor  p prune  q quit"
-        screen.addnstr(height - 1, 0, (state["message"] or keys).ljust(width)[:width], width)
-        screen.attroff(curses.A_REVERSE)
+        put(screen, height - 2, 0, bar, cols, curses.A_REVERSE)
+        keys = state["message"] or ("tabs ←/→ · scroll ↑/↓ · r refresh · "
+                                    "d doctor · p prune · q quit")
+        put(screen, height - 1, 0, keys, cols, curses.A_REVERSE)
         screen.refresh()
 
     def loop(screen):
@@ -355,20 +366,19 @@ def interactive():  # pragma: no cover - needs a terminal
                 load()
                 state["message"] = "refreshed"
             elif key == ord("d"):
-                # Same command the user would type: the TUI owns no diagnostics.
-                code, out, _ = handoff("doctor")
-                state["message"] = f"doctor exited {code} — see `handoff doctor`"
+                # The same command the user would type: the TUI owns no checks.
+                code, _out, _err = handoff("doctor")
                 load()
+                state["message"] = f"doctor exited {code}"
             elif key == ord("p"):
-                code, out, _ = handoff("prune")
-                state["message"] = (out.strip().splitlines() or ["prune"])[-2] \
-                    if out.strip() else f"prune exited {code}"
+                code, out, _err = handoff("prune")
                 load()
+                tail = [l for l in out.strip().splitlines() if l.strip()]
+                state["message"] = (tail[-1] if tail else f"prune exited {code}")[:78]
             elif key == ord("?"):
                 state["view"] = VIEWS.index("Planned")
 
-    import curses as _curses
-    _curses.wrapper(loop)
+    curses.wrapper(loop)
 
 
 def main(argv):

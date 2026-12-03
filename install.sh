@@ -12,13 +12,17 @@ CMD_DIR="${CLAUDE_COMMANDS_DIR:-$HOME/.claude/commands}"
 
 mkdir -p "$BIN_DIR" "$CMD_DIR"
 chmod +x "$ROOT/bin/handoff" "$ROOT/bin/handoff-report"
+# The TUI is python3, stdlib only, and optional: a plugin-only user never needs it.
+chmod +x "$ROOT/bin/handoff-tui" 2>/dev/null || true
 
 ln -sfn "$ROOT/bin/handoff" "$BIN_DIR/handoff"
 ln -sfn "$ROOT/bin/handoff-report" "$BIN_DIR/handoff-report"
+ln -sfn "$ROOT/bin/handoff-tui" "$BIN_DIR/handoff-tui"
 ln -sfn "$ROOT/commands/handoff.md" "$CMD_DIR/handoff.md"
 
 printf 'installed:\n'
 printf '  %s -> %s\n' "$BIN_DIR/handoff" "$ROOT/bin/handoff"
 printf '  %s -> %s\n' "$BIN_DIR/handoff-report" "$ROOT/bin/handoff-report"
+printf '  %s -> %s\n' "$BIN_DIR/handoff-tui" "$ROOT/bin/handoff-tui"
 printf '  %s -> %s\n' "$CMD_DIR/handoff.md" "$ROOT/commands/handoff.md"
 printf '\nAdd %s to PATH if it is not already there.\n' "$BIN_DIR"

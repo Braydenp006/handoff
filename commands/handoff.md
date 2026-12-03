@@ -99,6 +99,11 @@ Quota is spent by round trips, not by brief length: each step re-sends the
 whole conversation. Batch several related screens into one brief rather than
 one brief per screen, and check `cache_read_tokens` in `.handoff/usage.csv`
 after a run: over a million means the worker explored far more than it needed.
+`handoff` with no arguments opens the management interface (overview, workers,
+usage, history, settings, and a Planned view of what the design still owes).
+`handoff status --json` is the same facts as one object; `handoff report --json`
+is the run log. Both are safe to call from a script.
+
 `handoff-report` ranks runs by token use and lists recent failures, with cost
 per worker and model, which is the quickest way to see whether a worker is
 getting cheaper over time. Where the CLI resolved the requested model to

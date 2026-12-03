@@ -52,7 +52,8 @@ SHARE_DIR="$(cd "$SHARE_DIR" && pwd)"
 
 usage() {
   cat <<'EOF'
-Usage: handoff <task-file> [options]
+Usage: handoff [tui]                 open the management interface (a terminal)
+       handoff <task-file> [options]  run one brief
        handoff status [--json]
        handoff report [--json] [--since DATE] [--fails] [--top N]
        handoff doctor [--json]
@@ -67,6 +68,7 @@ Each run gets its own git worktree under .handoff/worktrees/, so your working
 tree is never switched and two handoffs can run at once.
 
 Subcommands:
+  tui                   the management interface (also plain `handoff`)
   status                one object describing this repo: config, workers, git,
                         worktrees, usage and diagnostics. The TUI reads it.
   report                use the run log (handoff-report): pass rate, tokens, cost.
@@ -608,11 +610,11 @@ cmd_status() {
   for f in "$wdir"/*.sh; do
     [[ -f "$f" ]] || continue
     name="$(basename "$f" .sh)"
-    meta="$(source "$f" >/dev/null 2>&1; printf '%s\t%s\t%s\t%s\t%s' \
+    meta="$(source "$f" >/dev/null 2>&1; printf '%s\x1f%s\x1f%s\x1f%s\x1f%s' \
       "${adapter_provider:-}" "${adapter_resume_flag:-}" "${adapter_ready:-1}" "${adapter_raw:-}" "${adapter_effort_flag:-}")"
     local provider="" resume="" ready="1" raw="" effort="" cmd_line="" cfg_cmd=""
     local configured=false model="" used=false
-    IFS=$'\t' read -r provider resume ready raw effort <<<"$meta"
+    IFS=$'\x1f' read -r provider resume ready raw effort <<<"$meta"
     if [[ "$cfg_valid" == true ]]; then
       cfg_cmd="$(jq -r --arg w "$name" '.workers[$w].command // empty' "$cfg")"
       model="$(jq -r --arg w "$name" '.workers[$w].model // empty' "$cfg")"
@@ -621,7 +623,7 @@ cmd_status() {
     [[ -n "$cfg_cmd" ]] && cmd_line="$cfg_cmd" || cmd_line="$name"
     used=false
     command -v "$cmd_line" >/dev/null 2>&1 && used=true
-    workers_tsv+="$name"$'\t'"$provider"$'\t'"$cmd_line"$'\t'"$used"$'\t'"$ready"$'\t'"$model"$'\t'"$resume"$'\t'"$raw"$'\t'"$effort"$'\t'"$configured"$'\n'
+    workers_tsv+="$name"$'\x1f'"$provider"$'\x1f'"$cmd_line"$'\x1f'"$used"$'\x1f'"$ready"$'\x1f'"$model"$'\x1f'"$resume"$'\x1f'"$raw"$'\x1f'"$effort"$'\x1f'"$configured"$'\n'
   done
 
   # Git: the branch the user is on, and every handoff worktree and how clean it is.
@@ -690,7 +692,7 @@ cmd_status() {
     --argjson config "$config_json" --argjson git "$git_json" \
     --argjson usage "$usage" --argjson diagnostics "$diagnostics" \
     --argjson workers "$(printf '%s' "$workers_tsv" | jq -Rn '
-      [inputs | select(length > 0) | split("\t")
+      [inputs | select(length > 0) | split("\u001f")
        | {name: .[0], provider: (.[1] // ""), command: .[2], installed: (.[3] == "true"),
           ready: (.[4] != "0"), model: (.[5] // ""), resume: (.[6] // ""),
           raw: (.[7] // ""), effort: (.[8] // ""), configured: (.[9] == "true")}]')" \
@@ -788,6 +790,15 @@ if [[ $# -gt 0 ]]; then
     shift
     cmd_prune "$@"
     exit 0
+    ;;
+  tui)
+    SUBCOMMAND=tui
+    shift
+    if [[ ! -x "$BIN_DIR/handoff-tui" ]]; then
+      echo "error: handoff-tui is missing or not executable next to handoff" >&2
+      exit 3
+    fi
+    exec "$BIN_DIR/handoff-tui" "$@"
     ;;
   status)
     SUBCOMMAND=status
@@ -913,10 +924,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "$TASK_FILE" ]] || {
+# `handoff` on a terminal is the TUI; anywhere else (a script, a pipe, no TTY) it
+# stays a usage error, so automation never accidentally opens a curses app.
+if [[ -z "$TASK_FILE" ]]; then
+  if [[ -x "$BIN_DIR/handoff-tui" && -t 0 && -t 1 ]]; then
+    exec "$BIN_DIR/handoff-tui"
+  fi
   usage >&2
   exit 3
-}
+fi
 [[ -f "$TASK_FILE" ]] || {
   echo "error: task file not found: $TASK_FILE" >&2
   exit 3
