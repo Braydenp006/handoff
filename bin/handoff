@@ -55,6 +55,7 @@ usage() {
 Usage: handoff [tui]                 open the management interface (a terminal)
        handoff <task-file> [options]  run one brief
        handoff status [--json]
+       handoff config [<action>]      read or edit .handoff.json
        handoff report [--json] [--since DATE] [--fails] [--top N]
        handoff doctor [--json]
        handoff init [--force] [--json]
@@ -82,6 +83,19 @@ Subcommands:
   prune                 remove the handoff worktrees whose work is committed.
                         A worktree with uncommitted changes is kept unless
                         --force says otherwise.
+  config                read or edit .handoff.json (the TUI's worker screen
+                        calls this; nothing else writes the config):
+                          handoff config                    show it
+                          handoff config set <key> <value>   edit one key
+                          handoff config add-worker <name> [--model <id>]
+                                     [--command <cli>] [--provider <p>]
+                                     [--effort <level>] [--disabled]
+                          handoff config remove-worker <name>
+                          handoff config enable|disable <name>
+                        Keys: default_worker, branch_prefix, timeouts.*,
+                        continue.*, warnings.*, preflight.*,
+                        workers.<name>.{model,command,provider,effort,
+                        max_turns,max_price,enabled}
 
 Options:
   --worker <name>       which CLI does the work: agy, vibe, copilot, opencode
@@ -275,6 +289,10 @@ cmd_doctor() {
       record ok "default_worker" "$dw"
     else
       record fail "default_worker" "must name an adapter in $wdir (found: ${dw:-<empty>})"
+    fi
+
+    if [[ -n "$dw" ]] && [[ "$(jq -r --arg w "$dw" 'if .workers[$w].enabled == false then "false" else "true" end' "$cfgfile")" == "false" ]]; then
+      record warn "worker: $dw" "disabled in the config; a run refuses it (handoff config enable $dw)"
     fi
 
     wcmd=""
@@ -625,7 +643,16 @@ cmd_status() {
     [[ -n "$cfg_cmd" ]] && cmd_line="$cfg_cmd" || cmd_line="$name"
     used=false
     command -v "$cmd_line" >/dev/null 2>&1 && used=true
-    workers_tsv+="$name"$'\x1f'"$provider"$'\x1f'"$cmd_line"$'\x1f'"$used"$'\x1f'"$ready"$'\x1f'"$model"$'\x1f'"$resume"$'\x1f'"$raw"$'\x1f'"$effort"$'\x1f'"$configured"$'\n'
+    # The TUI writes config through `handoff config`, so it needs to see the two
+    # facts that decide what a run will do: a disabled worker, and which one is
+    # the default.
+    local enabled=true is_default=false dw
+    if [[ "$cfg_valid" == true ]]; then
+      [[ "$(jq -r --arg w "$name" 'if .workers[$w].enabled == false then "false" else "true" end' "$cfg")" == "false" ]] && enabled=false
+      dw="$(jq -r '.default_worker // empty' "$cfg")"
+      [[ "$dw" == "$name" ]] && is_default=true
+    fi
+    workers_tsv+="$name"$'\x1f'"$provider"$'\x1f'"$cmd_line"$'\x1f'"$used"$'\x1f'"$ready"$'\x1f'"$model"$'\x1f'"$resume"$'\x1f'"$raw"$'\x1f'"$effort"$'\x1f'"$configured"$'\x1f'"$enabled"$'\x1f'"$is_default"$'\n'
   done
 
   # Git: the branch the user is on, and every handoff worktree and how clean it is.
@@ -697,7 +724,8 @@ cmd_status() {
       [inputs | select(length > 0) | split("\u001f")
        | {name: .[0], provider: (.[1] // ""), command: .[2], installed: (.[3] == "true"),
           ready: (.[4] != "0"), model: (.[5] // ""), resume: (.[6] // ""),
-          raw: (.[7] // ""), effort: (.[8] // ""), configured: (.[9] == "true")}]')" \
+          raw: (.[7] // ""), effort: (.[8] // ""), configured: (.[9] == "true"),
+          enabled: (.[10] != "false"), default: (.[11] == "true")}]')" \
     '{version: $version,
       repo: (if $repo == "" then null else $repo end),
       config: $config, workers: $workers, git: $git,
@@ -721,6 +749,304 @@ cmd_status() {
     (if .diagnostics == null then "doctor:  not run"
      else "doctor:  \(.diagnostics.passed) passed, \(.diagnostics.failed) failed, \(.diagnostics.warnings) warning(s)" end)
   ' <<<"$doc"
+}
+
+# config: the only writer of .handoff.json. The TUI offers worker management, so
+# the writes have to live here — an interface that edits the config itself is a
+# second source of truth, and the design forbids that (principle 2).
+#
+# A key is never interpolated into a jq program: every filter below is a literal
+# from the case, and the value arrives as --arg/--argjson. That is what keeps a
+# `handoff config set` from being a jq injection.
+cmd_config() {
+  local json=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --json)
+      json=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *) break ;;
+    esac
+  done
+
+  local action="${1:-show}"
+  [[ $# -gt 0 ]] && shift
+
+  local repo cfg
+  repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  if [[ -z "$repo" ]]; then
+    echo "error: not inside a git repository" >&2
+    exit 3
+  fi
+  cfg="$repo/.handoff.json"
+  if [[ ! -f "$cfg" ]]; then
+    echo "error: $cfg is missing; run handoff init first" >&2
+    exit 3
+  fi
+  jq -e . "$cfg" >/dev/null 2>&1 || {
+    echo "error: $cfg is not valid JSON; fix it before editing it here" >&2
+    exit 3
+  }
+
+  local written=""
+
+  # The single writer. The result is parsed before it lands, and the file keeps
+  # its inode and permissions because the temp file is copied over it, not moved
+  # onto it (a 0600 temp would otherwise silence a 0644 config).
+  write_cfg() {
+    local tmp rc=0
+    tmp="$(mktemp "${cfg}.XXXXXX" 2>/dev/null)" || {
+      echo "error: cannot write next to $cfg" >&2
+      exit 3
+    }
+    jq "$@" "$cfg" >"$tmp" || rc=$?
+    if [[ "$rc" -eq 0 ]] && jq -e . "$tmp" >/dev/null 2>&1; then
+      cat "$tmp" >"$cfg"
+      rm -f "$tmp"
+    else
+      rm -f "$tmp"
+      echo "error: could not update $cfg (jq exit $rc)" >&2
+      exit 3
+    fi
+  }
+
+  number() {
+    [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
+      echo "error: $2 needs a number, got: $1" >&2
+      exit 3
+    }
+    printf '%s' "$1"
+  }
+
+  adapter_file() {
+    if [[ -f "$SHARE_DIR/workers/$1.sh" ]]; then
+      printf '%s' "$SHARE_DIR/workers/$1.sh"
+    elif [[ "${HANDOFF_ALLOW_REPO_WORKERS:-0}" == "1" && -f "$repo/.handoff/workers/$1.sh" ]]; then
+      printf '%s' "$repo/.handoff/workers/$1.sh"
+    fi
+  }
+
+  worker_name() {
+    [[ "$1" =~ ^[a-z0-9_-]+$ ]] || {
+      echo "error: invalid worker name: ${1:-<empty>}" >&2
+      exit 3
+    }
+    [[ -n "$(adapter_file "$1")" ]] || {
+      echo "error: no adapter for $1" >&2
+      echo "       available: $(cd "$SHARE_DIR/workers" 2>/dev/null && ls *.sh 2>/dev/null | sed 's/[.]sh$//' | paste -sd' ')" >&2
+      exit 3
+    }
+    printf '%s' "$1"
+  }
+
+  case "$action" in
+  show)
+    if [[ "$json" -eq 1 ]]; then
+      jq -c --arg path "$cfg" '{path: $path, config: .}' "$cfg"
+    else
+      printf '%s\n' "$cfg"
+      jq . "$cfg"
+    fi
+    return 0
+    ;;
+
+  set)
+    [[ $# -ge 2 ]] || {
+      echo "error: handoff config set needs a key and a value" >&2
+      exit 3
+    }
+    local key="$1" value="$2"
+    case "$key" in
+    default_worker)
+      value="$(worker_name "$value")"
+      write_cfg --arg v "$value" '.default_worker = $v'
+      ;;
+    branch_prefix)
+      write_cfg --arg v "$value" '.branch_prefix = $v'
+      ;;
+    timeouts.worker)
+      write_cfg --argjson v "$(number "$value" timeouts.worker)" '.timeouts.worker = $v'
+      ;;
+    timeouts.accept)
+      write_cfg --argjson v "$(number "$value" timeouts.accept)" '.timeouts.accept = $v'
+      ;;
+    continue.rounds)
+      write_cfg --argjson v "$(number "$value" continue.rounds)" '.continue.rounds = $v'
+      ;;
+    continue.budget)
+      write_cfg --argjson v "$(number "$value" continue.budget)" '.continue.budget = $v'
+      ;;
+    warnings.files)
+      write_cfg --argjson v "$(number "$value" warnings.files)" '.warnings.files = $v'
+      ;;
+    warnings.cache_read_tokens)
+      write_cfg --argjson v "$(number "$value" warnings.cache_read_tokens)" '.warnings.cache_read_tokens = $v'
+      ;;
+    preflight.max_lines)
+      write_cfg --argjson v "$(number "$value" preflight.max_lines)" '.preflight.max_lines = $v'
+      ;;
+    preflight.max_read_only)
+      write_cfg --argjson v "$(number "$value" preflight.max_read_only)" '.preflight.max_read_only = $v'
+      ;;
+    workers.*.model | workers.*.command | workers.*.provider | workers.*.effort | \
+      workers.*.max_turns | workers.*.max_price | workers.*.enabled)
+      # Three declarations, not one: under `set -u`, `local a=.. b=$a` expands
+      # $a while the local is still unset, and the command dies.
+      local rest="${key#workers.}"
+      local field="${key##*.}"
+      local name="${rest%.*}"
+      name="$(worker_name "$name")"
+      case "$field" in
+      max_turns | max_price)
+        write_cfg --arg w "$name" --arg f "$field" \
+          --argjson v "$(number "$value" "workers.$name.$field")" \
+          '.workers = ((.workers // {}) + {($w): ((.workers[$w] // {}) + {($f): $v})})'
+        ;;
+      enabled)
+        case "$value" in
+        true)
+          write_cfg --arg w "$name" 'del(.workers[$w].enabled)'
+          ;;
+        false)
+          write_cfg --arg w "$name" \
+            '.workers = ((.workers // {}) + {($w): ((.workers[$w] // {}) + {enabled: false})})'
+          ;;
+        *)
+          echo "error: enabled takes true or false, got: $value" >&2
+          exit 3
+          ;;
+        esac
+        ;;
+      *)
+        # An empty value clears the key, so the adapter's own default returns.
+        if [[ -z "$value" ]]; then
+          write_cfg --arg w "$name" --arg f "$field" 'del(.workers[$w][$f])'
+        else
+          write_cfg --arg w "$name" --arg f "$field" --arg v "$value" \
+            '.workers = ((.workers // {}) + {($w): ((.workers[$w] // {}) + {($f): $v})})'
+        fi
+        ;;
+      esac
+      ;;
+    *)
+      echo "error: unknown key: $key" >&2
+      echo "       keys: default_worker, branch_prefix, timeouts.worker, timeouts.accept," >&2
+      echo "             continue.rounds, continue.budget, warnings.files," >&2
+      echo "             warnings.cache_read_tokens, preflight.max_lines," >&2
+      echo "             preflight.max_read_only," >&2
+      echo "             workers.<name>.{model,command,provider,effort,max_turns,max_price,enabled}" >&2
+      exit 3
+      ;;
+    esac
+    written="$key = ${value:-<cleared>}"
+    ;;
+
+  add-worker)
+    [[ $# -ge 1 ]] || {
+      echo "error: handoff config add-worker needs a worker name" >&2
+      exit 3
+    }
+    local name model="" command="" provider="" effort="" enabled=true
+    name="$(worker_name "$1")"
+    shift
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+      --model)
+        model="${2:?--model needs a value}"
+        shift 2
+        ;;
+      --command)
+        command="${2:?--command needs a value}"
+        shift 2
+        ;;
+      --provider)
+        provider="${2:?--provider needs a value}"
+        shift 2
+        ;;
+      --effort)
+        effort="${2:?--effort needs a value}"
+        shift 2
+        ;;
+      --disabled)
+        enabled=false
+        shift
+        ;;
+      *)
+        echo "error: add-worker takes --model, --command, --provider, --effort, --disabled (got: $1)" >&2
+        exit 3
+        ;;
+      esac
+    done
+    local patch
+    patch="$(jq -nc --arg m "$model" --arg c "$command" --arg p "$provider" \
+      --arg e "$effort" --argjson en "$enabled" '
+        (if $m != "" then {model: $m} else {} end)
+        + (if $c != "" then {command: $c} else {} end)
+        + (if $p != "" then {provider: $p} else {} end)
+        + (if $e != "" then {effort: $e} else {} end)
+        + (if $en then {} else {enabled: false} end)')"
+    # Merging, not replacing: re-adding a configured worker must not wipe the
+    # model it already had.
+    write_cfg --arg w "$name" --argjson patch "$patch" \
+      '.workers = ((.workers // {}) + {($w): ((.workers[$w] // {}) + $patch)})'
+    written="$name added"
+    ;;
+
+  remove-worker)
+    [[ $# -ge 1 ]] || {
+      echo "error: handoff config remove-worker needs a worker name" >&2
+      exit 3
+    }
+    local name="${1}"
+    [[ "$name" =~ ^[a-z0-9_-]+$ ]] || {
+      echo "error: invalid worker name: $name" >&2
+      exit 3
+    }
+    local dw
+    dw="$(jq -r '.default_worker // empty' "$cfg")"
+    write_cfg --arg w "$name" 'del(.workers[$w])'
+    written="$name removed from the config"
+    if [[ "$dw" == "$name" ]]; then
+      written="$written (it is still default_worker; the adapter's own defaults apply)"
+    fi
+    ;;
+
+  enable | disable)
+    [[ $# -ge 1 ]] || {
+      echo "error: handoff config $action needs a worker name" >&2
+      exit 3
+    }
+    local name
+    name="$(worker_name "$1")"
+    if [[ "$action" == "enable" ]]; then
+      write_cfg --arg w "$name" 'del(.workers[$w].enabled)'
+      written="$name enabled"
+    else
+      write_cfg --arg w "$name" \
+        '.workers = ((.workers // {}) + {($w): ((.workers[$w] // {}) + {enabled: false})})'
+      written="$name disabled"
+    fi
+    ;;
+
+  *)
+    echo "error: unknown config action: $action" >&2
+    echo "       actions: show, set <key> <value>, add-worker <name>, remove-worker <name>," >&2
+    echo "                enable <name>, disable <name>" >&2
+    exit 3
+    ;;
+  esac
+
+  if [[ "$json" -eq 1 ]]; then
+    jq -nc --arg config "$cfg" --arg action "$action" --arg detail "$written" \
+      '{ok: true, config: $config, action: $action, detail: $detail}'
+  else
+    printf '%s: %s\n' "$cfg" "$written"
+  fi
 }
 
 # prune: the worktrees accumulate one per brief, and the work in them is
@@ -792,6 +1118,12 @@ if [[ $# -gt 0 ]]; then
     shift
     cmd_prune "$@"
     exit 0
+    ;;
+  config)
+    SUBCOMMAND=config
+    shift
+    cmd_config "$@"
+    exit $?
     ;;
   tui)
     SUBCOMMAND=tui
@@ -990,6 +1322,15 @@ fi
   echo "       available: $(cd "$WORKER_DIR" 2>/dev/null && ls *.sh 2>/dev/null | sed 's/[.]sh$//' | paste -sd' ')" >&2
   exit 3
 }
+# A disabled worker is a config fact, not a suggestion: refuse it here rather
+# than letting a TUI toggle become decoration. The fix is one command away.
+WORKER_ENABLED="$(jq -r --arg w "$WORKER" 'if .workers[$w].enabled == false then "no" else "yes" end' "$CONFIG_FILE")"
+if [[ "$WORKER_ENABLED" == "no" ]]; then
+  echo "error: $WORKER is disabled in $CONFIG_FILE" >&2
+  echo "       handoff config enable $WORKER    (or pass --worker with another name)" >&2
+  exit 3
+fi
+
 # Defaults an adapter may override. cap detection and flag validation are
 # optional: a worker with nothing to add simply inherits these.
 adapter_sandbox_flag=""

@@ -1053,9 +1053,107 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# --- config: the only writer of .handoff.json --------------------------------
+# The TUI's Workers screen must not edit JSON itself, so every worker action is
+# a core command. These are the ones it calls.
+cfg_dir="$(new_repo)"
+set +e
+(cd "$cfg_dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" config add-worker vibe --model m1 >/dev/null 2>&1)
+(cd "$cfg_dir" && "$HANDOFF" config set default_worker vibe >/dev/null 2>&1)
+set -e
+if jq -e '.workers.vibe.model == "m1" and .default_worker == "vibe"' "$cfg_dir/.handoff.json" >/dev/null; then
+  printf 'ok   %s\n' "config adds a worker and sets the default"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL config adds a worker and sets the default\n'
+  sed 's/^/    /' "$cfg_dir/.handoff.json"
+  FAIL=$((FAIL + 1))
+fi
+
+# A write must not change the file's permissions: the temp file is copied over
+# it, not moved onto it.
+chmod 640 "$cfg_dir/.handoff.json"
+(cd "$cfg_dir" && "$HANDOFF" config disable vibe >/dev/null 2>&1)
+mode="$(stat -c '%a' "$cfg_dir/.handoff.json")"
+enabled="$(cd "$cfg_dir" && "$HANDOFF" status --json | jq -r '.workers[] | select(.name=="vibe") | .enabled')"
+if [[ "$mode" == "640" ]] && [[ "$enabled" == "false" ]] &&
+  jq -e . "$cfg_dir/.handoff.json" >/dev/null; then
+  printf 'ok   %s\n' "config disable keeps the mode and stays valid json"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL config disable keeps the mode and stays valid json: mode=%s enabled=%s\n' "$mode" "$enabled"
+  FAIL=$((FAIL + 1))
+fi
+
+# A disabled worker is refused, so the toggle is real rather than decoration.
+brief="$(write_brief 'test -f hello.txt')"
+set +e
+(cd "$cfg_dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" "$brief" >"$cfg_dir/nope.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 3 ]] && grep -qF "disabled" "$cfg_dir/nope.txt"; then
+  printf 'ok   %s\n' "a disabled worker is refused"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL a disabled worker is refused: exit %s\n' "$rc"
+  sed 's/^/    /' "$cfg_dir/nope.txt"
+  FAIL=$((FAIL + 1))
+fi
+
+(cd "$cfg_dir" && "$HANDOFF" config enable vibe >/dev/null 2>&1)
+set +e
+(cd "$cfg_dir" && "$HANDOFF" config set no.such.key 1 >"$cfg_dir/k.txt" 2>&1)
+rc=$?
+set -e
+unknown_rc=$rc
+set +e
+(cd "$cfg_dir" && "$HANDOFF" config add-worker nosuchworker >"$cfg_dir/n.txt" 2>&1)
+rc2=$?
+set -e
+set +e
+(cd "$cfg_dir" && "$HANDOFF" config set timeouts.worker soon >"$cfg_dir/t.txt" 2>&1)
+rc3=$?
+set -e
+if [[ "$unknown_rc" -eq 3 && "$rc2" -eq 3 && "$rc3" -eq 3 ]] &&
+  grep -qF "unknown key" "$cfg_dir/k.txt" &&
+  grep -qF "no adapter for nosuchworker" "$cfg_dir/n.txt" &&
+  grep -qF "needs a number" "$cfg_dir/t.txt"; then
+  printf 'ok   %s\n' "config refuses an unknown key, worker and non-number"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL config refuses an unknown key, worker and non-number: %s %s %s\n' "$unknown_rc" "$rc2" "$rc3"
+  FAIL=$((FAIL + 1))
+fi
+
+(cd "$cfg_dir" && "$HANDOFF" config remove-worker vibe >/dev/null 2>&1)
+if jq -e '.workers | has("vibe") | not' "$cfg_dir/.handoff.json" >/dev/null; then
+  printf 'ok   %s\n' "config removes a worker from the config"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL config removes a worker from the config\n'
+  sed 's/^/    /' "$cfg_dir/.handoff.json"
+  FAIL=$((FAIL + 1))
+fi
+
+set +e
+bare="$(mktemp -d)"
+TMPDIRS+=("$bare")
+git -C "$bare" init -q
+(cd "$bare" && "$HANDOFF" config >"$bare/c.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 3 ]] && grep -qF "run handoff init first" "$bare/c.txt"; then
+  printf 'ok   %s\n' "config without a file points at init"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL config without a file points at init: exit %s\n' "$rc"
+  sed 's/^/    /' "$bare/c.txt"
+  FAIL=$((FAIL + 1))
+fi
+
 # Every view renders without a terminal, which is how a TUI stays testable.
 bad=""
-for view in overview workers usage history run settings planned; do
+for view in overview workers history run settings planned; do
   out="$(cd "$dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump "$view" 2>&1)" || bad+=" $view"
   [[ -n "$out" ]] || bad+=" $view(empty)"
 done
@@ -1067,15 +1165,45 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# The overview names the facts a user opens it for, and never invents a cost.
+# The overview is the landing screen: system, workers and usage in one place,
+# because those are the three things a first look is for.
 out="$(cd "$dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump overview 2>&1)"
-if grep -qF "handoff " <<<"$out" && grep -qF "config" <<<"$out" &&
-  grep -qF "doctor" <<<"$out" && grep -qF "runs" <<<"$out"; then
-  printf 'ok   %s\n' "tui overview content"
+if grep -qF "SYSTEM" <<<"$out" && grep -qF "WORKERS" <<<"$out" &&
+  grep -qF "USAGE" <<<"$out" && grep -qF "config" <<<"$out" &&
+  grep -qF "doctor" <<<"$out" && grep -qF "agy" <<<"$out"; then
+  printf 'ok   %s\n' "tui overview holds system, workers and usage"
   PASS=$((PASS + 1))
 else
-  printf 'FAIL tui overview content\n'
+  printf 'FAIL tui overview holds system, workers and usage\n'
   printf '%s\n' "$out" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A narrow terminal clips to its own width instead of overflowing, and a wide one
+# spends the space: the layout is measured, not assumed.
+out="$(cd "$dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump workers --width 40 2>&1)"
+wide="$(cd "$dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump workers --width 120 2>&1)"
+widest="$(printf '%s\n' "$wide" | awk '{ if (length > n) n = length } END { print n + 0 }')"
+if [[ -n "$out" ]] && awk 'length > 40 {bad=1} END {exit bad}' <<<"$out" &&
+  grep -q "…" <<<"$out" && [[ "$widest" -gt 90 ]]; then
+  printf 'ok   %s\n' "tui layout follows the terminal width"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui layout follows the terminal width (widest wide line: %s)\n' "$widest"
+  printf '%s\n' "$out" | awk 'length > 40 {print "    long: " $0}'
+  FAIL=$((FAIL + 1))
+fi
+
+# A console that cannot draw the box gets the plain version, and LANG=C must
+# never turn a frame into a traceback.
+out="$(cd "$dir" && PATH="$FAKE_BIN:$PATH" HANDOFF_ASCII=1 LC_ALL=C LANG=C \
+  "$HANDOFF" tui --dump overview 2>&1)"
+if grep -q -- "---" <<<"$out" && ! grep -q "─" <<<"$out"; then
+  printf 'ok   %s\n' "tui falls back to ascii on request"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui falls back to ascii on request\n'
+  printf '%s\n' "$out" | head -5 | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi
 
@@ -1163,14 +1291,33 @@ if command -v script >/dev/null 2>&1; then
     FAIL=$((FAIL + 1))
   fi
 
+  # The Workers tab acts through the core, so its result lives in the config:
+  # d sets the default on the selected worker, e disables it.
+  (cd "$cfg_dir" && "$HANDOFF" config set default_worker vibe >/dev/null 2>&1)
+  out="$(printf '2deq' | PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 40 \
+    script -qec "cd '$cfg_dir' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
+    | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
+  if jq -e '.default_worker == "agy" and .workers.agy.enabled == false' \
+    "$cfg_dir/.handoff.json" >/dev/null 2>&1 && ! grep -q "Traceback" <<<"$out"; then
+    printf 'ok   %s\n' "tui workers tab writes through the core"
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL tui workers tab writes through the core\n'
+    printf '%s\n' "$out" | tail -20 | sed 's/^/    /'
+    sed 's/^/    /' "$cfg_dir/.handoff.json"
+    FAIL=$((FAIL + 1))
+  fi
+  (cd "$cfg_dir" && "$HANDOFF" config enable agy >/dev/null 2>&1)
+
   # The Run view's gate: reaching the confirmation screen and answering n must
   # leave no worktree and no usage row. This is the test that proves a run
   # cannot start by accident from the UI.
   rm -rf "$run_dir/.handoff/worktrees" "$run_dir/.handoff/usage.csv"
-  out="$(printf '5\rnq' | PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 40 \
+  out="$(printf '4\rnq' | PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 40 \
     script -qec "cd '$run_dir' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
     | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
-  if grep -qF "Confirm: handoff .handoff/task.md" <<<"$out" &&
+  if grep -qF "CONFIRM" <<<"$out" &&
+    grep -qF "handoff .handoff/task.md" <<<"$out" &&
     grep -qF "cancelled" <<<"$out" &&
     [[ ! -f "$run_dir/.handoff/usage.csv" && ! -d "$run_dir/.handoff/worktrees" ]]; then
     printf 'ok   %s\n' "tui run confirm gate refuses to spend"
@@ -1184,7 +1331,7 @@ if command -v script >/dev/null 2>&1; then
 
   # And y must run the real core to completion, streaming its report and then
   # reloading status (the usage row is the proof, not the word PASS on screen).
-  out="$( (printf '5\ry'; sleep 8; printf 'q') | PATH="$FAKE_BIN:$PATH" \
+  out="$( (printf '4\ry'; sleep 8; printf 'q') | PATH="$FAKE_BIN:$PATH" \
     TERM=xterm-256color timeout 90 \
     script -qec "cd '$run_dir' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
     | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"

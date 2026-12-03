@@ -11,7 +11,10 @@ status table is added by the implementation.
 | §3 Shared core | `bin/handoff` is the core: orchestration, workers, git isolation, config, usage. The TUI and the plugin both go through it. |
 | §7 `handoff status` | **built** — one JSON object: config, workers, git, worktrees, usage, diagnostics. |
 | §3 Shared interfaces | **built** for usage (`handoff-report --json`) and diagnostics (`handoff doctor --json`). |
-| §4 Overview / Workers / Usage & quotas / History / Settings | **built** as read-only views (`handoff`, `handoff-tui --dump <view>`). |
+| §4 Overview | **built** — the landing screen holds system, workers and usage together (§4's own list), plus recent runs. |
+| §4 Workers (management) | **built** — the list plus a detail panel per worker (command, PATH, adapter state, provider, model, resume, config, usage, recent runs). Actions go through `handoff config`: `d` default, `e` enable/disable, `m` model, `a` add, `x` remove. `handoff config` is the only writer of `.handoff.json`; `enabled: false` is enforced by a run. |
+| §4 Usage & quotas / History / Settings | **built**: usage is merged into Overview (one screen, no tab of its own), History lists the last runs, Settings is read-only. Quotas stay unbuilt — no CLI reports one, so a figure would be invented. |
+| §4 layout and theme | **built**: width-aware (whole columns drop rather than a number being cut), colour from the terminal's own palette on its default background, `NO_COLOR` and `HANDOFF_ASCII` honoured, `--dump` always plain. |
 | §4 / §7 Run (the one action) | **built** — pick a brief, see the core's own `--dry-run` plan, confirm with `y`, then stream `handoff <brief>`. The UI adds no flag, so it cannot commit, prune or force; quitting mid-run does not kill the worker. `handoff-tui --plan BRIEF` prints that plan without a terminal. |
 | §7 `handoff report` | **built** — delegates to `handoff-report`. |
 | §4 Marketplace / Benchmarks / Savings | **not built** — the Planned view lists each one and its current manual workaround, so the gap is visible in the app. |

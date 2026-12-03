@@ -2,26 +2,32 @@
 """handoff-tui — the management interface for handoff.
 
 Deliberately dumb: it renders `handoff status --json` and shells out to
-`bin/handoff` for every action. It never runs a worker, computes a cost or reads
-git on its own, so the TUI cannot drift from the CLI (design doc, principle 2).
+`bin/handoff` for every action. It never runs a worker, computes a cost, reads
+git or edits the config on its own, so the TUI cannot drift from the CLI
+(design doc, principle 2). Worker management goes through `handoff config`.
 
 Stack is the stdlib only (curses). A plugin-only user never needs this file, and
 a TUI user needs no pip install — the design requires both.
 
-The one action is Run: it asks the core for the resolved plan (`--dry-run
---json`), shows it, waits for an explicit `y`, then streams the core's own
-output while the worker runs. The plan is never re-derived here, and no flag is
-added behind your back — the command is exactly `handoff <brief>`.
+Colour is the terminal's own: the default background, and the eight ANSI colours
+the user's theme defines. No background is ever set, `NO_COLOR` turns it off, and
+`--dump` output is always plain text.
 
 Usage:
     handoff-tui              interactive
     handoff-tui <brief>      interactive, with that brief preselected in Run
     handoff-tui --plan BRIEF print the plan Run would ask you to confirm
-    handoff-tui --dump VIEW  print one frame as text (tests, pipes, no TTY)
+    handoff-tui --dump VIEW [--width N]
+                             print one frame as text (tests, pipes, no TTY)
     handoff-tui --json       print the status object it would render
+
+Keys: 1-6 or ←/→ switch views · ↑/↓ move · r refresh · d doctor · p prune ·
+? what is not built. In Run: enter resolves the plan, y runs it. In Workers:
+d default, e enable/disable, m model, a add, x remove from the config.
 """
 
 import json
+import locale
 import os
 import subprocess
 import sys
@@ -29,13 +35,67 @@ import tempfile
 import threading
 import time
 
-VIEWS = ["Overview", "Workers", "Usage", "History", "Run", "Settings", "Planned"]
+VIEWS = ["Overview", "Workers", "History", "Run", "Settings", "Planned"]
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 
 # A run streams into memory; keep the tail only, so a chatty worker cannot grow
 # this process without bound.
 LOG_LINES = 4000
+
+# Style markers. A view prefixes a line with one, so a single text renderer
+# serves both the screen (marker -> attribute) and --dump (marker stripped).
+S_HEAD, S_OK, S_BAD, S_WARN, S_DIM, S_STRONG = "\x01\x02\x03\x04\x05\x06"
+MARKS = (S_HEAD, S_OK, S_BAD, S_WARN, S_DIM, S_STRONG)
+
+UNICODE = {"rule": "─", "sep": "│", "dot": "·", "ell": "…", "tri": "▸"}
+ASCII = {"rule": "-", "sep": "|", "dot": "-", "ell": "...", "tri": ">"}
+
+
+_ASCII_ONLY = None
+
+
+def glyphs():
+    """Box characters only if the terminal can encode them.
+
+    A drawing character the encoding cannot represent raises inside addnstr, so
+    every helper asks this first. Python coerces a C locale to UTF-8, which is
+    usually right — but the terminal's own charset is not something a program can
+    detect, so HANDOFF_ASCII=1 forces the plain version for a console that cannot
+    show the box.
+    """
+    global _ASCII_ONLY
+    if _ASCII_ONLY is None:
+        forced = os.environ.get("HANDOFF_ASCII", "").strip().lower()
+        if forced in ("1", "true", "yes", "on"):
+            _ASCII_ONLY = True
+        else:
+            try:
+                enc = locale.getpreferredencoding(False) or "ascii"
+                UNICODE["rule"].encode(enc)
+                _ASCII_ONLY = False
+            except (UnicodeEncodeError, LookupError, TypeError):
+                _ASCII_ONLY = True
+    return ASCII if _ASCII_ONLY else UNICODE
+
+
+def plain(line):
+    """Drop a style marker: what --dump prints and what widths are measured on."""
+    return line[1:] if line[:1] in MARKS else line
+
+
+def strip_marks(lines):
+    return [plain(line) for line in lines]
+
+
+def clip(text, n):
+    if n <= 0:
+        return ""
+    text = str(text)
+    if len(text) <= n:
+        return text
+    ell = glyphs()["ell"]
+    return text[: max(0, n - len(ell))] + ell
 
 
 def handoff(*args, timeout=180):
@@ -116,22 +176,21 @@ def plan_lines(brief, doc):
     if doc.get("worker") == "vibe":
         limits_text += f", {limits.get('max_turns', '?')} turns, ${limits.get('max_price', 0):.2f}"
     warnings = doc.get("preflight_warnings") or []
-    lines = [
-        f"  repo          {doc.get('repo') or '-'}",
-        f"  brief         {brief}",
-        f"  branch        {doc.get('branch') or '-'}  ({branch_state})",
-        f"  worktree      {doc.get('worktree') or '-'}",
-        f"  worker        {doc.get('worker') or '-'} ({doc.get('model') or 'default model'})"
+    return [
+        f"repo          {doc.get('repo') or '-'}",
+        f"brief         {brief}",
+        f"branch        {doc.get('branch') or '-'}  ({branch_state})",
+        f"worktree      {doc.get('worktree') or '-'}",
+        f"worker        {doc.get('worker') or '-'} ({doc.get('model') or 'default model'})"
         + (f"  effort {doc['effort']}" if doc.get("effort") else ""),
-        f"  limits        {limits_text}",
-        f"  continue      {cont.get('rounds', 0)} resume round(s), {cont.get('budget_s', '?')}s total",
-        f"  forbidden     {doc.get('forbidden_paths', 0)} path(s)",
-        f"  commit        {'yes, on the handoff branch' if doc.get('commit') else 'no, left for you to review'}",
-        f"  acceptance    {doc.get('acceptance') or '-'}",
-        ("  preflight     " + (f"{len(warnings)} warning(s): " + "; ".join(warnings)
-                              if warnings else "no warnings")),
+        f"limits        {limits_text}",
+        f"continue      {cont.get('rounds', 0)} resume round(s), {cont.get('budget_s', '?')}s total",
+        f"forbidden     {doc.get('forbidden_paths', 0)} path(s)",
+        f"commit        {'yes, on the handoff branch' if doc.get('commit') else 'no, left for you to review'}",
+        f"acceptance    {doc.get('acceptance') or '-'}",
+        ("preflight     " + (f"{len(warnings)} warning(s): " + "; ".join(warnings)
+                             if warnings else "no warnings")),
     ]
-    return lines
 
 
 def new_run(initial=""):
@@ -238,198 +297,426 @@ def seconds(value):
     return f"{value:.0f}s"
 
 
-def table(headers, rows, widths=None):
-    """Fixed-width table; every column clipped so a long branch cannot wrap."""
-    if not rows:
-        return ["  (none)"]
-    widths = widths or [max([len(str(h))] + [len(str(r[i])) for r in rows])
-                        for i, h in enumerate(headers)]
-    out = ["  " + "  ".join(str(h)[:widths[i]].ljust(widths[i])
-                            for i, h in enumerate(headers))]
-    out.append("  " + "  ".join("-" * widths[i] for i in range(len(headers))))
-    for row in rows:
-        out.append("  " + "  ".join(str(row[i])[:widths[i]].ljust(widths[i])
-                                    for i in range(len(headers))))
+def when(stamp):
+    """A timestamp as its date and time, without inventing a timezone."""
+    text = (stamp or "").replace("T", " ")
+    return text[:16] if text else "-"
+
+
+def section(title, width=100):
+    """A section rule that fills the row, so the eye lands on the section."""
+    rule = glyphs()["rule"]
+    room = max(3, width - len(title) - 4)
+    return S_HEAD + f"  {title.upper()} {rule * room}"
+
+
+def facts(pairs, width=100, label=13):
+    """Label/value facts, two per row once there is room for them."""
+    per_row = 2 if width >= 96 else 1
+    column = (width - 2) // per_row
+    out = []
+    row = []
+    for name, value in pairs:
+        text = f"{'  ' + name:<{label + 2}} {value}" if name else f"{'':<{label + 2}} {value}"
+        row.append(clip(text, column - 1))
+        if len(row) == per_row:
+            out.append("  " + "".join(cell.ljust(column) for cell in row).rstrip())
+            row = []
+    if row:
+        out.append("  " + "".join(cell.ljust(column) for cell in row).rstrip())
     return out
+
+
+def table(headers, rows, aligns=None, indent=4, gap=2, width=None):
+    """Header, a rule, then rows. A numeric column can right-align.
+
+    A row may be (mark, cells) to carry its own style, which is how a failed run
+    or a worker that is on the wrong footing stands out without colour codes
+    leaking into --dump.
+
+    When the terminal is narrower than the table, whole columns go from the right
+    rather than being cut mid-number: a clipped pass rate reads as a made-up one.
+    """
+    if not rows:
+        return [S_DIM + " " * indent + "(nothing here yet)"]
+    headers = list(headers)
+    aligns = aligns or ""
+
+    def split(row):
+        # A styled row is (mark, cells); an unstyled one may still be a tuple
+        # whose mark is "" — so test the shape, not the mark.
+        if isinstance(row, tuple) and len(row) == 2 and isinstance(row[1], (list, tuple)):
+            return (row[0] if row[0] in MARKS else ""), list(row[1])
+        return "", list(row)
+
+    styled = [split(row) for row in rows]
+
+    def measure():
+        widths = []
+        for i, head in enumerate(headers):
+            cells = [str(head)] + [str(cells[i]) for _mark, cells in styled]
+            widths.append(max(len(c) for c in cells))
+        return widths
+
+    while True:
+        widths = measure()
+        total = indent + sum(widths) + gap * (len(widths) - 1)
+        if not width or total <= width:
+            break
+        widest = max(range(len(widths)), key=lambda i: widths[i])
+        if widths[widest] > 18:
+            # A long branch name gives way before a whole column does: clipping
+            # one cell keeps every number on screen.
+            cap = max(18, widths[widest] - (total - width))
+            styled = [(mark, [clip(cell, cap) if i == widest else cell
+                              for i, cell in enumerate(cells)])
+                      for mark, cells in styled]
+            continue
+        if len(headers) > 2:
+            headers = headers[:-1]
+            styled = [(mark, cells[:-1]) for mark, cells in styled]
+            continue
+        break
+
+    gutter = " " * gap
+
+    def line(cells, mark=""):
+        out = []
+        for i, cell in enumerate(cells):
+            cell = str(cell)
+            right = i < len(aligns) and aligns[i] == "r"
+            out.append(cell.rjust(widths[i]) if right else cell.ljust(widths[i]))
+        return mark + " " * indent + gutter.join(out).rstrip()
+
+    rule = glyphs()["rule"]
+    out = [line(headers, S_HEAD),
+           S_DIM + " " * indent + gutter.join(rule * w for w in widths)]
+    for mark, cells in styled:
+        out.append(line(cells, mark))
+    return out
+
+
+def worker_stats(groups):
+    """`usage.csv` aggregates are keyed worker:model; the overview wants per worker.
+
+    Nothing is summed that cannot be summed: medians stay in the per-model table,
+    and a worker's cost is only "known" if every group behind it reported one.
+    """
+    out = {}
+    for group in groups:
+        key = group.get("model") or ""
+        worker = key.partition(":")[0]
+        entry = out.setdefault(worker, {"runs": 0, "passed": 0, "cost": 0.0,
+                                        "cost_known": True, "groups": 0})
+        entry["runs"] += int(group.get("runs") or 0)
+        entry["passed"] += int(group.get("passed") or 0)
+        entry["cost"] += float(group.get("cost") or 0)
+        entry["cost_known"] = entry["cost_known"] and bool(group.get("cost_known"))
+        entry["groups"] += 1
+    for entry in out.values():
+        entry["pass_rate"] = (round(100 * entry["passed"] / entry["runs"])
+                              if entry["runs"] else 0)
+    return out
+
+
+def worker_state(worker):
+    """One honest word per worker, in the order that matters to a user."""
+    if not worker.get("ready", True):
+        return "template"
+    if not worker.get("installed"):
+        return "not on PATH"
+    if not worker.get("enabled", True):
+        return "disabled"
+    if not worker.get("configured"):
+        return "unconfigured"
+    return "ready"
+
+
+def doctor_summary(diag):
+    if not diag:
+        return "not run"
+    state = "OK" if not diag.get("failed") else "FAILED"
+    return (f"{state}: {diag.get('passed', 0)} passed, {diag.get('failed', 0)} failed, "
+            f"{diag.get('warnings', 0)} warning(s)")
 
 
 # --- views -------------------------------------------------------------------
 
-def view_overview(doc, state=None):
+def view_overview(doc, state=None, width=100):
+    """Everything a first look needs: system, workers, usage, recent runs."""
     cfg = doc.get("config") or {}
     git = doc.get("git") or {}
     usage = doc.get("usage") or {}
     diag = doc.get("diagnostics") or {}
     workers = doc.get("workers") or []
-    installed = [w["name"] for w in workers if w.get("installed")]
-    dirty = [w for w in git.get("worktrees") or [] if w.get("dirty")]
+    groups = usage.get("groups") or []
+    totals = usage.get("totals") or {}
+    cost = usage.get("cost") or {}
+    stats = worker_stats(groups)
 
-    lines = ["", f"  handoff {doc.get('version', '?')}   {doc.get('repo') or '(not a git repository)'}", ""]
+    lines = [""]
+    lines.append(section("system", width))
     config_state = ("valid" if cfg.get("valid") else
-                    "INVALID" if cfg.get("exists") else "missing → handoff init")
-    lines.append(f"  config        {cfg.get('path') or '-'}")
-    lines.append(f"                {config_state}, default worker "
-                 f"{cfg.get('default_worker') or '-'}, "
-                 f"{cfg.get('forbidden_count', 0)} forbidden path(s)")
-    lines.append(f"  branch        {git.get('branch') or '-'} "
-                 f"{'(uncommitted work)' if git.get('dirty') else ''}")
-    lines.append(f"  worktrees     {len(git.get('worktrees') or [])}"
-                 f"{f', {len(dirty)} with uncommitted work' if dirty else ''}")
-    lines.append(f"  workers       {' '.join(installed) or 'none on PATH'}")
-    if usage:
-        t = usage.get("totals") or {}
-        cost = usage.get("cost") or {}
-        lines.append(f"  runs          {t.get('runs', 0)} total, "
-                     f"{t.get('pass_rate', 0)}% passed, "
-                     f"{t.get('failed', 0)} failed")
-        lines.append(f"  cost          {money(cost.get('total'), cost.get('known'))}"
-                     f"{'' if cost.get('known') else ' (not reported by the workers)'}")
-    else:
-        lines.append("  runs          no runs yet")
-    if diag:
-        state = "OK" if not diag.get("failed") else "FAILED"
-        lines.append(f"  doctor        {state}: {diag.get('passed', 0)} passed, "
-                     f"{diag.get('failed', 0)} failed, {diag.get('warnings', 0)} warning(s)")
-        for check in (diag.get("checks") or []):
-            if check.get("status") != "ok":
-                mark = "!" if check["status"] == "warn" else "✗"
-                lines.append(f"                {mark} {check['name']}: {check['detail']}")
-    else:
-        lines.append("  doctor        not run")
-    lines += ["", "  d runs doctor again · p prunes worktrees · r refreshes · ? help"]
-    return lines
+                    "invalid JSON" if cfg.get("exists") else "missing → handoff init")
+    default = next((w["name"] for w in workers if w.get("default")),
+                   cfg.get("default_worker") or "")
+    ready = [w["name"] for w in workers
+             if w.get("installed") and w.get("ready", True) and w.get("enabled", True)]
+    dirty = [w for w in git.get("worktrees") or [] if w.get("dirty")]
+    worktrees = len(git.get("worktrees") or [])
+    pairs = [
+        ("repo", doc.get("repo") or "(not a git repository)"),
+        ("config", config_state + (f" {glyphs()['dot']} default {default}" if default else "")),
+        ("branch", (git.get("branch") or "-")
+         + (" (uncommitted work)" if git.get("dirty") else "")),
+        ("worktrees", f"{worktrees}" + (f" ({len(dirty)} with uncommitted work)" if dirty else "")),
+        ("workers", " ".join(ready) or "none ready"),
+        ("doctor", doctor_summary(diag)),
+    ]
+    lines += facts(pairs, width)
+    for check in (diag.get("checks") or []) if diag else []:
+        if check.get("status") != "ok":
+            mark = S_WARN if check.get("status") == "warn" else S_BAD
+            note = "!" if check.get("status") == "warn" else "x"
+            lines.append(mark + f"      {note} {check.get('name')}: {check.get('detail')}")
 
-
-def view_workers(doc, state=None):
+    lines += ["", section("workers", width)]
     rows = []
-    for w in doc.get("workers") or []:
-        rows.append([
-            w["name"],
-            "yes" if w.get("installed") else "no",
-            w.get("provider") or "-",
-            (w.get("model") or "default")[:28],
-            w.get("resume") or "no resume",
-            "ok" if w.get("ready", True) else "TEMPLATE",
-            "yes" if w.get("configured") else "-",
-        ])
-    lines = ["", "  Workers are adapter files in share/workers/. Add one by copying",
-             "  templates/_template.sh; doctor checks that each CLI is really there.", ""]
-    lines += table(["worker", "on PATH", "provider", "model", "resumes with",
-                    "state", "in config"], rows)
-    if not any(w.get("installed") for w in doc.get("workers") or []):
-        lines += ["", "  no worker CLI is installed. `handoff init` scaffolds the config;",
-                  "  install one of the CLIs above and press r."]
+    for worker in workers:
+        stat = stats.get(worker.get("name")) or {}
+        name = ("* " if worker.get("default") else "  ") + worker.get("name", "?")
+        cells = [
+            name,
+            worker_state(worker),
+            worker.get("provider") or "-",
+            worker.get("model") or "default",
+            str(stat.get("runs", 0)) if stat else "-",
+            f"{stat.get('pass_rate', 0)}%" if stat else "-",
+            money(stat.get("cost"), stat.get("cost_known")) if stat else "-",
+        ]
+        mark = "" if worker_state(worker) == "ready" else S_DIM
+        rows.append((mark, cells))
+    lines += table(["worker", "state", "provider", "model", "runs", "pass", "cost"],
+                   rows, aligns="llllrrr", width=width)
+    lines += [S_DIM + "    * marks the default worker "
+                    f"{glyphs()['dot']} tab 2 manages them {glyphs()['dot']} "
+                    "tab 4 runs a brief"]
+
+    lines += ["", section("usage", width)]
+    if not groups:
+        lines += [S_DIM + "    no runs yet — press 4 to run a brief"]
+    else:
+        rows = []
+        for group in sorted(groups, key=lambda g: -int(g.get("runs") or 0))[:6]:
+            worker, _sep, model = (group.get("model") or "").partition(":")
+            rows.append([
+                worker or "-",
+                model or "-",
+                str(group.get("runs", 0)),
+                f"{group.get('pass_rate', 0)}%",
+                human(group.get("median_tokens")),
+                seconds(group.get("median_s")),
+                money(group.get("cost"), group.get("cost_known")),
+            ])
+        lines += table(["worker", "model", "runs", "pass", "median tok", "took", "cost"],
+                       rows, aligns="llrrrrr", width=width)
+        cost_text = money(cost.get("total"), cost.get("known"))
+        if not cost.get("known"):
+            cost_text += " (no worker reports a cost for these runs)"
+        lines += ["", f"    {totals.get('runs', 0)} run(s) {glyphs()['dot']} "
+                      f"{totals.get('passed', 0)} passed {glyphs()['dot']} "
+                      f"{totals.get('failed', 0)} failed {glyphs()['dot']} "
+                      f"{totals.get('pass_rate', 0)}% {glyphs()['dot']} cost {cost_text}"]
+
+    recent = usage.get("recent") or []
+    if recent:
+        lines += ["", section("recent", width)]
+        rows = []
+        for run in recent[:6]:
+            ok = (run.get("acceptance") or "").startswith("PASS")
+            rows.append((("" if ok else S_BAD), [
+                when(run.get("timestamp")),
+                branch_short(run.get("branch")),
+                (run.get("model") or "-"),
+                "PASS" if ok else "FAIL",
+                human(run.get("total_tokens")),
+                seconds(run.get("duration_s")),
+            ]))
+        lines += table(["when", "branch", "worker:model", "accept", "tokens", "took"],
+                       rows, aligns="lllrrr", width=width)
     return lines
 
 
-def view_usage(doc, state=None):
+def branch_short(branch, limit=28):
+    """The branch without its prefix; the caller clips, so no ellipsis here."""
+    name = branch or "-"
+    if name.startswith("handoff/"):
+        name = name[len("handoff/"):]
+    return name[:limit]
+
+
+def view_workers(doc, state=None, width=100):
+    """The worker list, the selected worker in full, and what can be done to it."""
+    cfg = doc.get("config") or {}
+    workers = doc.get("workers") or []
     usage = doc.get("usage") or {}
     groups = usage.get("groups") or []
-    lines = ["", "  Usage by worker:model, from .handoff/usage.csv.", ""]
-    if not groups:
-        return lines + ["  (no runs yet — run a brief, then press r)"]
+    stats = worker_stats(groups)
+    recent = usage.get("recent") or []
+
+    state = state or {}
+    index = state.get("worker", 0)
+    index = max(0, min(index, len(workers) - 1)) if workers else 0
+
+    lines = [""]
+    if not cfg.get("valid"):
+        lines += [S_WARN + "  the config is not readable yet; "
+                           "worker edits need it (handoff init writes one)", ""]
+    lines.append(section("workers", width))
     rows = []
-    for g in groups:
-        rows.append([
-            g.get("model", "?"),
-            str(g.get("runs", 0)),
-            str(g.get("passed", 0)),
-            f"{g.get('pass_rate', 0)}%",
-            human(g.get("median_tokens")),
-            human(g.get("cache_read")),
-            seconds(g.get("median_s")),
-            money(g.get("cost"), g.get("cost_known")),
-        ])
-    lines += table(["worker:model", "runs", "pass", "rate", "median tok",
-                    "cache", "median", "cost"], rows)
-    t = usage.get("totals") or {}
-    cost = usage.get("cost") or {}
-    lines += ["", f"  {t.get('runs', 0)} run(s), {t.get('passed', 0)} passed, "
-                  f"{t.get('failed', 0)} failed ({t.get('pass_rate', 0)}%)"]
-    if not cost.get("known"):
-        lines.append("  cost: not reported by any worker yet — shown as '-' rather "
-                     "than guessed")
-    lines += ["", "  Compare requested vs used before drawing conclusions: aliases "
-                  "resolve."]
+    for i, worker in enumerate(workers):
+        stat = stats.get(worker.get("name")) or {}
+        name = (glyphs()["tri"] if i == index else " ") + " " + worker.get("name", "?")
+        name += " *" if worker.get("default") else ""
+        cells = [
+            name,
+            worker_state(worker),
+            worker.get("provider") or "-",
+            worker.get("model") or "default",
+            str(stat.get("runs", 0)) if stat else "-",
+            f"{stat.get('pass_rate', 0)}%" if stat else "-",
+            money(stat.get("cost"), stat.get("cost_known")) if stat else "-",
+        ]
+        mark = "" if worker_state(worker) == "ready" else S_DIM
+        rows.append((mark, cells))
+    lines += table(["worker", "state", "provider", "model", "runs", "pass", "cost"],
+                   rows, aligns="llllrrr", width=width)
+
+    if not workers:
+        return lines + ["", S_DIM + "  no adapter files found; they live in share/workers/."]
+
+    worker = workers[index]
+    name = worker.get("name", "?")
+    stat = stats.get(name) or {}
+    lines += ["", section(name, width)]
+    pairs = [
+        ("command", worker.get("command") or "-"),
+        ("on PATH", "yes" if worker.get("installed") else "no — install the CLI"),
+        ("adapter", "ready" if worker.get("ready", True) else "still a template, will not run"),
+        ("provider", worker.get("provider") or "(the adapter's own answer)"),
+        ("model", worker.get("model") or "(adapter default)"),
+        ("resumes", worker.get("resume") or "no resume flag"),
+        ("in config", "yes" if worker.get("configured") else "no — press a to add it"),
+        ("enabled", "yes" if worker.get("enabled", True) else "no — a run refuses it"),
+        ("default", "yes" if worker.get("default") else "no"),
+    ]
+    if stat:
+        pairs += [
+            ("usage", f"{stat['runs']} run(s) {glyphs()['dot']} {stat['pass_rate']}% passed "
+                      f"{glyphs()['dot']} cost {money(stat.get('cost'), stat.get('cost_known'))}"),
+            ("models", ", ".join(sorted({(g.get('model') or '').partition(':')[2]
+                                         for g in groups
+                                         if (g.get('model') or '').startswith(name + ':')})) or "-"),
+        ]
+    else:
+        pairs += [("usage", "no runs yet")]
+    mine = [r for r in recent if (r.get("model") or "").startswith(name + ":")][:3]
+    if mine:
+        pairs += [("recent", "  ".join(
+            f"{branch_short(r.get('branch'), 18)} {'PASS' if (r.get('acceptance') or '').startswith('PASS') else 'FAIL'}"
+            for r in mine))]
+    lines += facts(pairs, width)
+    lines += ["", S_DIM + "    credentials stay in the worker's own CLI; "
+                          "handoff never stores them"]
+    lines += [S_DIM + "    d set default · e enable/disable · m set model · "
+                      "a add to config · x remove from config"]
     return lines
 
 
-def view_history(doc, state=None):
+def view_history(doc, state=None, width=100):
     usage = doc.get("usage") or {}
     recent = usage.get("recent") or []
-    lines = ["", "  The last 50 runs, newest first. Enter on a branch is a CLI job:",
-             "  git -C .handoff/worktrees/<branch> diff", ""]
+    lines = ["", section("history", width),
+             S_DIM + f"    the last {len(recent)} run(s), newest first {glyphs()['dot']} "
+                     "a branch is a run: the diff lives in its worktree"]
     if not recent:
-        return lines + ["  (no runs yet)"]
+        return lines + [S_DIM + "    no runs yet"]
     rows = []
-    for r in recent:
-        ok = (r.get("acceptance") or "").startswith("PASS")
-        rows.append([
-            (r.get("timestamp") or "")[:19].replace("T", " "),
-            (r.get("branch") or "")[len("handoff/"):][:34] if (r.get("branch") or "").startswith("handoff/") else (r.get("branch") or "")[:34],
-            (r.get("model") or "")[:26],
+    for run in recent:
+        ok = (run.get("acceptance") or "").startswith("PASS")
+        rows.append(("" if ok else S_BAD, [
+            when(run.get("timestamp")),
+            branch_short(run.get("branch"), 34),
+            clip(run.get("model") or "-", 26),
             "PASS" if ok else "FAIL",
-            human(r.get("total_tokens")),
-            seconds(r.get("duration_s")),
-            money(r.get("cost"), (r.get("cost") or 0) > 0),
-        ])
-    return lines + table(["when", "branch", "worker:model", "accept", "tokens",
-                          "took", "cost"], rows)
+            human(run.get("total_tokens")),
+            seconds(run.get("duration_s")),
+            money(run.get("cost"), (run.get("cost") or 0) > 0),
+        ]))
+    lines += table(["when", "branch", "worker:model", "accept", "tokens", "took", "cost"],
+                   rows, aligns="lllrrrr", width=width)
+    lines += ["", S_DIM + "    git -C .handoff/worktrees/<branch> diff shows what a run did"]
+    return lines
 
 
-def view_settings(doc, state=None):
+def view_settings(doc, state=None, width=100):
     cfg = doc.get("config") or {}
     git = doc.get("git") or {}
-    lines = ["", "  Read-only view of .handoff.json. Edit the file, then press r.",
-             "", f"  path              {cfg.get('path') or '-'}"]
+    lines = ["", section("settings", width),
+             S_DIM + "    read-only: edit with `handoff config set <key> <value>` "
+                     "or the file, then press r", ""]
+    pairs = [("path", cfg.get("path") or "-")]
     if cfg.get("valid"):
-        lines += [
-            f"  default_worker    {cfg.get('default_worker') or '-'}",
-            f"  branch_prefix     {cfg.get('branch_prefix') or '-'}",
-            f"  continue.rounds   {cfg.get('continue_rounds', 0)}",
-            f"  continue.budget   {cfg.get('continue_budget') or '(worker × (rounds+1))'}",
-            f"  timeouts          worker {((cfg.get('timeouts') or {}).get('worker'))}s, "
-            f"accept {((cfg.get('timeouts') or {}).get('accept'))}s",
-            f"  forbidden         {cfg.get('forbidden_count', 0)} path(s)",
+        timeouts = cfg.get("timeouts") or {}
+        pairs += [
+            ("default_worker", cfg.get("default_worker") or "-"),
+            ("branch_prefix", cfg.get("branch_prefix") or "-"),
+            ("continue", f"{cfg.get('continue_rounds', 0)} resume round(s), "
+                         f"budget {cfg.get('continue_budget') or '(worker x (rounds+1))'}"),
+            ("timeouts", f"worker {timeouts.get('worker')}s, acceptance {timeouts.get('accept')}s"),
+            ("forbidden", f"{cfg.get('forbidden_count', 0)} path(s)"),
         ]
         refuse = cfg.get("refuse_if_exists") or []
         if refuse:
-            lines.append(f"  refuse_if_exists  {' '.join(refuse)}")
+            pairs.append(("refuse", " ".join(refuse)))
     else:
-        lines.append("  (no valid config — `handoff init` writes one)")
-    lines += ["", f"  worktrees         {len(git.get('worktrees') or [])}"]
-    for wt in git.get("worktrees") or []:
-        lines.append(f"    {wt['path']}  {wt['branch']}"
-                     f"{'  (uncommitted work)' if wt.get('dirty') else ''}")
+        pairs.append(("state", "no valid config — handoff init writes one"))
+    lines += facts(pairs, width, label=15)
+    lines += ["", section("worktrees", width)]
+    worktrees = git.get("worktrees") or []
+    if not worktrees:
+        lines += [S_DIM + "    none"]
+    else:
+        rows = [[wt.get("path") or "-", wt.get("branch") or "-",
+                 "uncommitted work" if wt.get("dirty") else "clean"] for wt in worktrees]
+        lines += table(["path", "branch", "state"], rows, aligns="lll", width=width)
     return lines
 
 
-def view_planned(doc, state=None):
+def view_planned(doc, state=None, width=100):
     return [
         "",
-        "  Sections in the design that are not built yet — listed so the gap is",
-        "  visible instead of implied:",
+        section("not built yet", width),
+        S_DIM + "    listed so the gap is visible instead of implied",
         "",
-        "  Marketplace     discover and add workers. Today: add a file to",
-        "                  share/workers/ and run `handoff doctor`.",
+        "  Marketplace     discover and add workers. Today: drop a file in",
+        "                  share/workers/, then `handoff config add-worker`.",
         "  Benchmarks      run one brief across workers and compare. The data it",
         "                  needs already exists in usage.csv (worker, model,",
         "                  tokens, cost, acceptance); the runner does not.",
         "  Savings         compare worker cost against Claude-only execution.",
         "                  Needs the benchmark runner and a price table.",
-        "  Wizard          `handoff init` step-by-step, resumable and idempotent.",
+        "  Wizard          `handoff init` step by step, resumable and idempotent.",
         "                  Today init writes the config and doctor checks it.",
-        "  Quotas          per-worker quota and reset windows. No CLI reports it",
-        "                  yet, so this would be a guess until one does.",
+        "  Quotas          per-worker quota and reset windows. No CLI reports it,",
+        "                  so a number here would be invented.",
         "",
-        "  Order in the design: core interfaces (done: `handoff status --json`),",
-        "  then navigation and overview, then workers, then usage and history.",
-        "  The Run view is built; a run still goes through the core verbatim.",
-        "  Next is the benchmark runner, which needs its own core command.",
+        S_DIM + "    Next in the design: the benchmark runner, then its comparison",
+        S_DIM + "    view, then the wizard.",
     ]
 
 
-def view_run(doc, state=None):
+def view_run(doc, state=None, width=100):
     """The only view that acts. It shows the core's plan, then the core's output."""
     run = (state or {}).get("run") or new_run()
     stage = run["stage"]
@@ -439,53 +726,60 @@ def view_run(doc, state=None):
     lines = []
 
     if stage == "select":
-        lines += ["", "  One brief per run. Nothing is spent until you confirm the",
-                  "  plan on the next screen, and the plan is the core's own",
-                  "  `handoff <brief> --dry-run --json` — not a copy of it.", ""]
+        lines += ["", section("run a brief", width),
+                  S_DIM + "    one brief per run; nothing is spent until you confirm "
+                          "the plan on the next screen"]
+        lines += ["", S_DIM + "    the plan is the core's own `handoff <brief> "
+                              "--dry-run --json`, never a copy", ""]
         if not briefs:
-            lines += ["  no brief found. Put one in .handoff/ (or press f for a path)."]
+            lines += [S_WARN + "    no brief found. Put one in .handoff/ "
+                               "(or press f for a path)."]
         else:
-            lines.append("  briefs (newest first):")
+            lines.append("    briefs (newest first):")
             for i, path in enumerate(briefs):
-                mark = ">" if i == index else " "
-                lines.append(f"   {mark} {path}")
+                mark = glyphs()["tri"] if i == index else " "
+                lines.append(f"     {mark} {path}")
         if run.get("plan_error"):
-            lines += ["", f"  plan failed: {run['plan_error']}"]
-        lines += ["", "  ↑/↓ choose · enter resolve the plan · f type a path · "
-                       "r refresh · 1-7 other views"]
+            lines += ["", S_BAD + f"    plan failed: {run['plan_error']}"]
+        lines += ["", S_DIM + "    enter resolves the plan · f types a path · "
+                              "r rescans · 1-6 other views"]
 
     elif stage == "confirm":
-        lines += ["", f"  Confirm: handoff {selected}", "",
-                  "  This runs the worker for real and spends its quota."]
-        lines += [""] + plan_lines(selected, run["plan"])
+        lines += ["", section("confirm", width),
+                  f"    handoff {selected}", "",
+                  S_WARN + "    this runs the worker for real and spends its quota"]
+        lines += [""] + ["    " + line for line in plan_lines(selected, run["plan"])]
         if run.get("plan_error"):
-            lines += ["", f"  plan failed: {run['plan_error']}"]
-        lines += ["", "  y runs it · n or esc cancels (nothing has run yet)"]
+            lines += ["", S_BAD + f"    plan failed: {run['plan_error']}"]
+        lines += ["", S_OK + "    y runs it", "    n or esc cancels — nothing has run yet"]
 
     elif stage == "running":
         elapsed = seconds(time.time() - (run.get("started") or time.time()))
-        lines += ["", f"  running handoff {selected}   {elapsed} elapsed"
-                      f"{'   (streamed from the core)' if not run['log'] else ''}"]
+        lines += ["", section("running", width),
+                  f"    handoff {selected} {glyphs()['dot']} {elapsed} elapsed"]
         if run.get("abort_armed"):
-            lines += ["  press x again to terminate the worker"]
+            lines += [S_WARN + "    press x again to terminate the worker"]
         else:
-            lines += ["  ↑/↓ scroll the log · x terminate · q leaves the TUI (the run "
-                      "keeps going)"]
+            lines += [S_DIM + "    ↑/↓ scrolls the log · x terminates · "
+                              "q quits the TUI (the run keeps going)"]
         lines += [""] + run_log_lines(run, state)
 
     else:  # done
-        elapsed = seconds((run.get("ended") or time.time()) - (run.get("started") or time.time()))
+        elapsed = seconds((run.get("ended") or time.time())
+                          - (run.get("started") or time.time()))
         code = run.get("code")
-        verdict = ("PASS" if code == 0 else "FAIL")
-        lines += ["", f"  {verdict}: handoff {selected} exited {code} "
-                      f"after {elapsed}", "",
-                  "  The diff and the acceptance command are the truth, not the "
-                  "worker's summary.", ""]
+        passed = code == 0
+        lines += ["", section("finished", width),
+                  (S_OK if passed else S_BAD)
+                  + f"    {'PASS' if passed else 'FAIL'} {glyphs()['dot']} "
+                    f"handoff {selected} exited {code} after {elapsed}", "",
+                  S_DIM + "    the diff and the acceptance command are the truth, "
+                          "not the worker's summary", ""]
         lines += run_log_lines(run, state)
         if run.get("log_path"):
-            lines += ["", f"  log kept at {run['log_path']}"]
-        lines += ["", "  enter picks another brief · r reloads status · "
-                      "history has the run"]
+            lines += ["", S_DIM + f"    log kept at {run['log_path']}"]
+        lines += ["", S_DIM + "    enter picks another brief · r reloads status · "
+                              "2 has the worker"]
     return lines
 
 
@@ -493,18 +787,17 @@ def run_log_lines(run, state):
     """The tail of the log, unless the user scrolled up."""
     log = run.get("log") or []
     if not log:
-        return ["  (no output yet)"]
+        return ["    (no output yet)"]
     avail = max(1, (state or {}).get("rows", 20))
     offset = (state or {}).get("offset", 0)
     end = max(0, len(log) - offset)
     start = max(0, end - avail)
-    return ["  " + line for line in log[start:end]]
+    return ["    " + line for line in log[start:end]]
 
 
 RENDER = {
     "overview": view_overview,
     "workers": view_workers,
-    "usage": view_usage,
     "history": view_history,
     "run": view_run,
     "settings": view_settings,
@@ -515,8 +808,12 @@ RENDER = {
 def render(doc, view, width=100, state=None):
     if doc is None:
         return ["", "  handoff status failed. Is this a git repository with handoff?"]
-    body = RENDER[view](doc, state)
-    return [line[:width] for line in body]
+    body = RENDER[view](doc, state, width)
+    out = []
+    for line in body:
+        mark = line[0] if line[:1] in MARKS else ""
+        out.append(mark + clip(plain(line), width))
+    return out
 
 
 # --- interactive -------------------------------------------------------------
@@ -525,12 +822,43 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
     import curses
 
     state = {"doc": None, "error": None, "view": 0, "offset": 0, "message": "",
-             "rows": 20, "run": new_run(initial_brief)}
+             "rows": 20, "worker": 0, "run": new_run(initial_brief), "style": None,
+             "confirm_remove": ""}
 
     def load():
         state["doc"], state["error"] = status()
-        if VIEWS[state["view"]] != "Run":
+        if VIEWS[state["view"]] not in ("Run", "Workers"):
             state["offset"] = 0
+
+    def init_style():
+        """The terminal's own colours, on its own background.
+
+        Nothing here sets a background colour, so the theme shows through;
+        NO_COLOR turns the whole thing off and the layout still stands.
+        """
+        style = {}
+        try:
+            if not curses.has_colors():
+                return style
+            curses.start_color()
+            try:
+                curses.use_default_colors()
+            except curses.error:
+                pass
+            if os.environ.get("NO_COLOR"):
+                return style
+            slots = {"head": (1, curses.COLOR_CYAN), "ok": (2, curses.COLOR_GREEN),
+                     "bad": (3, curses.COLOR_RED), "warn": (4, curses.COLOR_YELLOW),
+                     "strong": (5, curses.COLOR_MAGENTA)}
+            for name, (slot, color) in slots.items():
+                try:
+                    curses.init_pair(slot, color, -1)
+                    style[name] = curses.color_pair(slot)
+                except curses.error:
+                    pass
+        except curses.error:
+            return {}
+        return style
 
     def put(screen, y, x, text, width, attr=0):
         """Write inside the window; the last cell raises ERR by design."""
@@ -545,8 +873,21 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
         except curses.error:
             pass
 
+    def put_raw(screen, y, x, text, attr=0):
+        """Write exactly these characters, no padding: for piecewise rows."""
+        height, cols = screen.getmaxyx()
+        if y < 0 or y >= height or not text:
+            return
+        room = cols - 1 - x
+        if room <= 0:
+            return
+        try:
+            screen.addnstr(y, x, text, min(room, len(text)), attr)
+        except curses.error:
+            pass
+
     def prompt(screen, label):
-        """A one-line editor. cursors is off, so the text is the cursor."""
+        """A one-line editor. The cursor is off, so the text is the cursor."""
         height, cols = screen.getmaxyx()
         text = ""
         screen.timeout(-1)
@@ -566,34 +907,74 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
     def frame(screen):
         height, cols = screen.getmaxyx()
         screen.erase()
-        run = state["run"]
         doc = state["doc"]
-        version = (doc or {}).get("version", "?")
-        title = f"handoff {version}"
+        run = state["run"]
+        if state.get("style") is None:
+            state["style"] = init_style()
+        style = state["style"]
+
+        def attr_for(mark):
+            if mark == S_HEAD:
+                return style.get("head", curses.A_BOLD)
+            if mark == S_OK:
+                return style.get("ok", 0)
+            if mark == S_BAD:
+                return style.get("bad", 0)
+            if mark == S_WARN:
+                return style.get("warn", 0)
+            if mark == S_DIM:
+                return curses.A_DIM
+            if mark == S_STRONG:
+                return style.get("strong", curses.A_BOLD)
+            return 0
+
+        # Title row: what this is on the left, where it is on the right.
+        title = f" handoff {(doc or {}).get('version', '?')} "
+        put_raw(screen, 0, 0, title, curses.A_BOLD)
+        where = (doc or {}).get("repo") or "(not a git repository)"
+        put_raw(screen, 0, max(len(title) + 2, cols - len(where) - 2), clip(where, cols // 2),
+                curses.A_DIM)
         if run_is_busy(state):
-            title += f"   running {run['briefs'][run['index']]}"
-        put(screen, 0, 0, title, cols, curses.A_REVERSE)
+            busy = f" running {run['briefs'][run['index']]} "
+            put_raw(screen, 0, len(title) + 1, busy, curses.A_REVERSE)
 
         view = VIEWS[state["view"]].lower()
-        # The Run view keeps its own fixed lines around the log window.
-        state["rows"] = max(4, height - 11)
+        state["rows"] = max(4, height - 9)
         if doc is None:
-            put(screen, 2, 2, f"handoff status failed: {state['error']}", cols)
+            put(screen, 2, 2, f"handoff status failed: {state['error']}", cols, attr_for(S_BAD))
         else:
             body = render(doc, view, cols, state)
             # Run scrolls its own log; every other view scrolls the whole body.
             offset = 0 if view == "run" else state["offset"]
-            visible = body[offset: offset + max(1, height - 4)]
-            for i, line in enumerate(visible):
-                put(screen, 1 + i, 0, line, cols)
+            for i, line in enumerate(body[offset: offset + max(1, height - 3)]):
+                mark = line[0] if line[:1] in MARKS else ""
+                put(screen, 1 + i, 0, plain(line), cols, attr_for(mark))
 
-        bar = "  ".join(f"[{v}]" if i == state["view"] else v
-                        for i, v in enumerate(VIEWS))
-        put(screen, height - 2, 0, bar, cols, curses.A_REVERSE)
-        keys = state["message"] or ("1-7/tabs views · ↑/↓ scroll · r refresh · "
+        # Navigation: the active view inverted, the rest dim.
+        x = 1
+        for i, name in enumerate(VIEWS):
+            label = f" {i + 1} {name} "
+            if i == state["view"]:
+                put_raw(screen, height - 2, x, label, curses.A_REVERSE | curses.A_BOLD)
+            else:
+                put_raw(screen, height - 2, x, label)
+            x += len(label) + 1
+            if x > cols - 14:
+                break
+        keys = state["message"] or ("←/→ views · ↑/↓ scroll · r refresh · "
                                     "d doctor · p prune · q quit")
-        put(screen, height - 1, 0, keys, cols, curses.A_REVERSE)
+        put(screen, height - 1, 0, keys, cols, curses.A_DIM)
         screen.refresh()
+
+    def config_action(*args):
+        code, out, err = handoff("config", *args)
+        load()
+        tail = [l for l in (out or err).strip().splitlines() if l.strip()]
+        text = tail[-1] if tail else f"handoff config exited {code}"
+        if text.startswith("/") and ": " in text:
+            text = text.split(": ", 1)[1]
+        state["message"] = text[:110]
+        return code
 
     def other_keys(key):
         """Keys that mean the same thing in every view."""
@@ -623,11 +1004,57 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
             code, out, _err = handoff("prune")
             load()
             tail = [l for l in out.strip().splitlines() if l.strip()]
-            state["message"] = (tail[-1] if tail else f"prune exited {code}")[:78]
+            state["message"] = (tail[-1] if tail else f"prune exited {code}")[:110]
             return True
         if key == ord("?"):
             state["view"] = VIEWS.index("Planned")
             state["offset"] = 0
+            return True
+        return False
+
+    def worker_keys(screen, key):
+        workers = (state["doc"] or {}).get("workers") or []
+        if not workers:
+            return False
+        index = max(0, min(state["worker"], len(workers) - 1))
+        worker = workers[index]
+        name = worker.get("name", "")
+
+        if key in (curses.KEY_DOWN, ord("j")):
+            state["worker"] = min(len(workers) - 1, index + 1)
+            return True
+        if key in (curses.KEY_UP, ord("k")):
+            state["worker"] = max(0, index - 1)
+            return True
+        if key == ord("d"):
+            config_action("set", "default_worker", name)
+            return True
+        if key == ord("e"):
+            if worker.get("enabled", True):
+                config_action("disable", name)
+            else:
+                config_action("enable", name)
+            return True
+        if key == ord("m"):
+            model = prompt(screen, f"model for {name} (empty clears): ")
+            if model is None:
+                return True
+            config_action("set", f"workers.{name}.model", model)
+            return True
+        if key == ord("a"):
+            if worker.get("configured"):
+                state["message"] = f"{name} is already in the config"
+            else:
+                config_action("add-worker", name)
+            return True
+        if key == ord("x"):
+            if state.get("confirm_remove") == name:
+                config_action("remove-worker", name)
+                state["confirm_remove"] = ""
+            else:
+                state["confirm_remove"] = name
+                state["message"] = (f"press x again to remove {name} from the config "
+                                    "(the adapter file stays)")
             return True
         return False
 
@@ -668,7 +1095,7 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
                     run["stage"] = "confirm"
                     state["offset"] = 0
                 else:
-                    state["message"] = f"plan failed: {err}"[:78]
+                    state["message"] = f"plan failed: {err}"[:110]
                 return True
             return False
 
@@ -735,7 +1162,10 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
             key = screen.getch()
             if key == -1:
                 continue
-            if VIEWS[state["view"]] == "Run" and run_keys(screen, key):
+            view = VIEWS[state["view"]]
+            if view == "Workers" and worker_keys(screen, key):
+                continue
+            if view == "Run" and run_keys(screen, key):
                 continue
             if other_keys(key):
                 continue
@@ -781,9 +1211,15 @@ def main(argv):
         if view not in RENDER:
             print("error: unknown view " + view, file=sys.stderr)
             return 2
+        width = 100
+        if "--width" in argv:
+            try:
+                width = max(40, int(argv[argv.index("--width") + 1]))
+            except (IndexError, ValueError):
+                print("error: --width needs a number", file=sys.stderr)
+                return 2
         doc, err = status()
-        lines = render(doc, view)
-        print("\n".join(lines))
+        print("\n".join(strip_marks(render(doc, view, width))))
         return 0 if doc is not None else 1
     if {"-h", "--help"} & set(argv):
         print(__doc__)

@@ -59,34 +59,64 @@ add `Bash(handoff:*)` and `Bash(handoff-report:*)` to the repo's
 ## Management interface
 
 ```bash
-handoff            # the TUI, on a terminal
-handoff status     # the same facts, as text or --json
+handoff                       # the TUI, on a terminal
+handoff status                # the same facts, as text or --json
 handoff-tui --dump overview   # one frame, no terminal (tests, pipes)
-handoff-tui --plan .handoff/task.md   # the plan Run would ask you to confirm
+handoff-tui --dump workers --width 60   # how it reflows on a narrow terminal
+handoff-tui --plan .handoff/task.md     # the plan Run would ask you to confirm
 ```
 
 ```text
- Overview  Workers  Usage  History  Run  Settings  Planned
- ──────────────────────────────────────────────────────────
- handoff 1.8.0   /home/you/app
+ 1 Overview   2 Workers   3 History   4 Run   5 Settings   6 Planned
 
- config        /home/you/app/.handoff.json
-               valid, default worker agy, 3 forbidden path(s)
- branch        master
- worktrees     2, 1 with uncommitted work
- workers       agy claude codex opencode vibe
- runs          23 total, 82% passed, 4 failed
- doctor        OK: 19 passed, 0 failed, 0 warning(s)
+  SYSTEM ──────────────────────────────────────────────────────────────
+    repo          /home/you/app                config        valid · default agy
+    branch        master (uncommitted work)    worktrees     2 (1 with uncommitted work)
+    workers       agy vibe opencode            doctor        OK: 19 passed, 0 failed
+
+  WORKERS ─────────────────────────────────────────────────────────────
+    worker      state          provider   model        runs  pass  cost
+    ──────────  ─────────────  ─────────  ───────────  ────  ────  ────
+    * agy       ready          google     gemini-4-h…    12   83%  $0.42
+      copilot   not on PATH    github     default         -     -     -
+      vibe      ready          mistral    default         3   67%  $0.00
+
+  USAGE ───────────────────────────────────────────────────────────────
+    worker  model             runs  pass  median tok  took  cost
+    ──────  ────────────────  ────  ────  ──────────  ────  ────
+    agy     gemini-4-hydro…     12   83%      420.1K    3m  $0.42
+    vibe    mistral-small        3   67%      118.4K    1m  $0.00
+
+    15 run(s) · 12 passed · 3 failed · 80% · cost $0.42
 ```
 
-The rule from the design document is that the interface owns no logic: every
-view renders `handoff status --json`, and every action (`d` doctor, `p` prune,
-`r` refresh) shells out to the CLI. Nothing can drift, and `handoff status` is
-useful on its own for scripts and CI.
+The rule from the design document is that the interface owns no logic. Every
+view renders `handoff status --json`; every action is a CLI call:
+`d` doctor, `p` prune, `r` refresh, and — for worker management —
+`handoff config`, which is the only thing that writes `.handoff.json`. Nothing
+can drift, and `handoff status` stays useful on its own for scripts and CI.
 
-**Run** is the one view that acts, and it acts in three steps:
+**Overview** is the landing screen and carries system, workers and usage
+together, because those are the three things a first look is for. A worker's
+row already merges its usage; a run's row is one line in *recent*, and the whole
+log is one keypress away in History.
 
-1. pick a brief (`.handoff/*.md`, or `f` to type a path);
+**Workers** is where a worker is configured, not just described. Pick a row and:
+
+| key | does | runs |
+| --- | --- | --- |
+| `d` | make it the default worker | `handoff config set default_worker <name>` |
+| `e` | enable / disable it (a disabled worker is refused by a run) | `handoff config enable\|disable <name>` |
+| `m` | set or clear its model | `handoff config set workers.<name>.model <value>` |
+| `a` | add it to the config | `handoff config add-worker <name>` |
+| `x` ×2 | remove it from the config (the adapter file stays) | `handoff config remove-worker <name>` |
+
+Credentials are never touched: authentication lives in the worker's own CLI, and
+handoff does not store it.
+
+**Run** is the view that spends anything, and it does so in three steps:
+
+1. pick a brief (`.handoff/*.md`, newest first, or `f` to type a path);
 2. see the plan — not a plan written here, but the core's own
    `handoff <brief> --dry-run --json`: branch, worktree, worker and model,
    limits, forbidden paths, and any preflight warnings;
@@ -94,14 +124,24 @@ useful on its own for scripts and CI.
 
 Then the core's output is streamed into the view while the worker runs, the
 verdict (`PASS`/`FAIL` plus the exit code) is shown when it ends, and status is
-reloaded so the run appears in Usage and History. The command is exactly
-`handoff <brief>`: the TUI adds no flag, and cannot commit, prune or force
-anything. Quitting mid-run does not kill the worker — its output goes to a log
-file, so the run finishes and the artifacts stay where the CLI would put them.
+reloaded so the run appears in Overview, History and Usage. The command is
+exactly `handoff <brief>`: the TUI adds no flag, and cannot commit, prune or
+force anything. Quitting mid-run does not kill the worker — its output goes to a
+log file, so the run finishes and the artifacts land where the CLI would put
+them.
 
 The setup wizard, the benchmark runner and the marketplace are listed in the
 **Planned** view with the manual workaround for each, so an unbuilt section
 cannot look finished.
+
+**Look and feel.** The layout is drawn for the width it is given: wide terminals
+get two facts per row and every column; narrow ones drop whole columns from the
+right rather than cutting a number in half. Colour is the terminal's own — the
+default background is never overridden, only the eight ANSI foreground colours
+the user's theme defines are used, `NO_COLOR=1` turns colour off, and
+`HANDOFF_ASCII=1` swaps the box-drawing characters for plain ASCII on a console
+that cannot show them. `--dump` output is always plain text, so tests and pipes
+see exactly what the screen shows minus the styling.
 
 **Stack note.** The design proposed Python + Textual; this uses python3 stdlib
 `curses`. Textual contradicts the design's own requirement that a plugin-only
@@ -198,7 +238,9 @@ Every repo needs a tracked `.handoff.json` at its root:
   any file in `share/workers/`). `command` overrides the executable name;
   `model` is passed to the worker; `provider` names who bills it, for the usage
   log, when the adapter cannot tell; `effort`, `max_turns` and `max_price` are
-  optional.
+  optional. `"enabled": false` keeps a worker configured but refuses to run it —
+  that is what the TUI's enable/disable toggle writes, and `doctor` warns about a
+  disabled default.
 - `warnings` — thresholds for the "heavy run" and "large change" warnings.
 - `continue` — `rounds` is how many times a capped worker may be resumed;
   `budget` is the total worker seconds across all rounds. Both can be overridden
@@ -211,6 +253,23 @@ Every repo needs a tracked `.handoff.json` at its root:
 Add `.handoff/` to `.gitignore`; it holds briefs, reports, `usage.csv`, the
 run artifacts under `runs/<branch>/` and the worktrees under `worktrees/`.
 `examples/.handoff.json` is a starting point.
+
+Edit the file by hand, or through the one command that writes it — the TUI's
+worker screen calls these, and nothing else writes the config:
+
+```bash
+handoff config                                  # show it
+handoff config set default_worker vibe          # one dotted key at a time
+handoff config set workers.vibe.model glm-5     # (an empty value clears it)
+handoff config add-worker opencode --model zai/glm-5-3#high
+handoff config enable vibe | handoff config disable vibe
+handoff config remove-worker codex              # the adapter file stays
+```
+
+A key is never interpolated into the jq program that does the edit, values are
+typed by key (a number key rejects a word), the result is parsed before it
+lands, and the file keeps its permissions. `add-worker` refuses a name with no
+adapter file, so a config entry cannot pretend to be an installed worker.
 
 For students you can get copilot, and agy integration for free using your student
 email. You can also pay 6 bucks a month for the student vibe subscription and get
@@ -477,4 +536,7 @@ The Run view is covered twice over: `handoff-tui --plan` must be the core's own
 dry run (a plan leaves no worktree and no usage row), and under a pty the
 confirmation gate is driven for real — answering `n` must spend nothing, and
 answering `y` must produce a `PASS` row in `usage.csv`. The screen is not the
-proof; the log is.
+proof; the log is. The Workers tab is driven the same way and its result is
+checked in `.handoff.json`, and the layout is pinned from both ends: a 40-column
+frame must not exceed 40 columns, and `HANDOFF_ASCII=1` must produce no box
+characters at all.
