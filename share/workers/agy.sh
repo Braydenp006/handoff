@@ -75,10 +75,10 @@ adapter_cap() {
 #
 # Only `--method local` (the IDE's own server) fills those in. On `google` - which
 # is what answers when the IDE is not running, and what this machine gets - the
-# snapshot carries `isExhausted` and `resetTime` and NO percentage at all. That is
-# still real published data, so the window keeps its reset and says
-# "no percentage published" instead of drawing a bar out of nothing. A field
-# declared in the package's source is not a field the endpoint promises.
+# snapshot carries `isExhausted` and `resetTime` and NO percentage at all. In this
+# tool n/a means no remaining usage - nothing spent - so the window reads 100% left
+# (never an invented figure in between), keeps its reset, and says so in the note.
+# A field declared in the package's source is not a field the endpoint promises.
 # Without the helper there is still nothing on disk to read, so the offline hook
 # states the gap - and names the one command that would close it.
 adapter_quota() {
@@ -159,10 +159,14 @@ adapter_quota_probe() {
            | {kind: "rolling",
               label: ($m.modelId // $m.label // "model"),
               window_s: null,
+              # A model with no percentage and no exhaustion is untouched:
+              # antigravity-usage prints n/a when there is no remaining usage,
+              # so that is 100% left, not an unknown. isExhausted is the only
+              # thing that means 0% left.
               used_percentage: (if $m.isExhausted then 100
                                 elif ($m.remainingPercentage | type) == "number"
                                 then pct(1 - $m.remainingPercentage)
-                                else null end),
+                                else 0 end),
               resets_at: ($m.resetTime // null),
               limit: null, used: null, remaining: null, unit: null,
               note: ("antigravity-usage \u00b7 "
@@ -170,7 +174,7 @@ adapter_quota_probe() {
                      + " \u00b7 " + ($models | length | tostring) + " model(s)"
                      + (if $m.isExhausted
                           or ($m.remainingPercentage | type) == "number" then ""
-                        else ", no percentage published" end)
+                        else ", n/a \u2192 untouched" end)
                      + (if $m.isExhausted then ", exhausted" else "" end))}
          end)
       ] | map(select(. != null)))}

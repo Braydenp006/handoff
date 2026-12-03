@@ -1205,8 +1205,11 @@ quota_text() {
               (if $w.stale then "stale" else "fresh" end),
               (if $win.unit == "usd" and $win.remaining != null
                  then "\($win.remaining) usd left" else empty end),
-              # A bar with no percentage must say why it has none.
-              (if $win.used_percentage == null and $win.note != null
+              # A bar with no percentage must say why it has none - and so must
+              # one standing in for an "n/a" the provider printed.
+              (if $win.note != null
+                  and ($win.used_percentage == null
+                       or (($win.note | ascii_downcase) | test("n/a")))
                  then $win.note else empty end)]
              | join(" \u00b7 "))] | join("\u001f"))
       else
