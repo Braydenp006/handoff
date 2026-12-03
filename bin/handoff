@@ -68,7 +68,9 @@ Each run gets its own git worktree under .handoff/worktrees/, so your working
 tree is never switched and two handoffs can run at once.
 
 Subcommands:
-  tui                   the management interface (also plain `handoff`)
+  tui                   the management interface (also plain `handoff`). Run is
+                        its one action: it shows this command's --dry-run plan
+                        for a brief and runs it only if you confirm.
   status                one object describing this repo: config, workers, git,
                         worktrees, usage and diagnostics. The TUI reads it.
   report                use the run log (handoff-report): pass rate, tokens, cost.

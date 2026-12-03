@@ -8,8 +8,15 @@ git on its own, so the TUI cannot drift from the CLI (design doc, principle 2).
 Stack is the stdlib only (curses). A plugin-only user never needs this file, and
 a TUI user needs no pip install — the design requires both.
 
+The one action is Run: it asks the core for the resolved plan (`--dry-run
+--json`), shows it, waits for an explicit `y`, then streams the core's own
+output while the worker runs. The plan is never re-derived here, and no flag is
+added behind your back — the command is exactly `handoff <brief>`.
+
 Usage:
     handoff-tui              interactive
+    handoff-tui <brief>      interactive, with that brief preselected in Run
+    handoff-tui --plan BRIEF print the plan Run would ask you to confirm
     handoff-tui --dump VIEW  print one frame as text (tests, pipes, no TTY)
     handoff-tui --json       print the status object it would render
 """
@@ -18,10 +25,17 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import threading
+import time
 
-VIEWS = ["Overview", "Workers", "Usage", "History", "Settings", "Planned"]
+VIEWS = ["Overview", "Workers", "Usage", "History", "Run", "Settings", "Planned"]
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+
+# A run streams into memory; keep the tail only, so a chatty worker cannot grow
+# this process without bound.
+LOG_LINES = 4000
 
 
 def handoff(*args, timeout=180):
@@ -47,6 +61,145 @@ def status():
         return json.loads(out), None
     except json.JSONDecodeError as exc:
         return None, f"status is not JSON: {exc}"
+
+
+# --- the one action: run a brief ---------------------------------------------
+
+def plan(brief):
+    """The core's own resolution. Re-deriving a plan here is how numbers drift."""
+    code, out, err = handoff(brief, "--dry-run", "--json")
+    if code != 0:
+        return None, (err.strip() or out.strip() or f"handoff exited {code}")
+    try:
+        return json.loads(out), None
+    except json.JSONDecodeError as exc:
+        return None, f"plan is not JSON: {exc}"
+
+
+def brief_candidates(extra=""):
+    """A brief the caller named, plus the ones this repo keeps in .handoff/.
+
+    Newest first, because the brief you just wrote is the one you mean to run.
+    Nothing here decides whether a file *is* a brief: the core does that, and
+    `--dry-run` says so in one line ("no Scope: line" and friends).
+    """
+    out = [extra] if extra else []
+    try:
+        names = os.listdir(".handoff")
+    except OSError:
+        names = []
+    found = []
+    for name in names:
+        path = os.path.join(".handoff", name)
+        if name.endswith(".md") and os.path.isfile(path):
+            try:
+                found.append((os.path.getmtime(path), path))
+            except OSError:
+                found.append((0.0, path))
+    found.sort(key=lambda item: (-item[0], item[1]))
+    return out + [path for _mtime, path in found]
+
+
+def plan_lines(brief, doc):
+    """What the confirmation screen shows: the resolved plan, in the plan's words."""
+    if doc is None:
+        return []
+    limits = doc.get("limits") or {}
+    cont = doc.get("continue") or {}
+    if doc.get("revision"):
+        branch_state = "revision of an existing branch"
+    elif doc.get("branch_exists"):
+        branch_state = "existing branch, new run"
+    else:
+        branch_state = "new branch"
+    limits_text = f"{limits.get('worker_s', '?')}s worker, {limits.get('accept_s', '?')}s acceptance"
+    if doc.get("worker") == "vibe":
+        limits_text += f", {limits.get('max_turns', '?')} turns, ${limits.get('max_price', 0):.2f}"
+    warnings = doc.get("preflight_warnings") or []
+    lines = [
+        f"  repo          {doc.get('repo') or '-'}",
+        f"  brief         {brief}",
+        f"  branch        {doc.get('branch') or '-'}  ({branch_state})",
+        f"  worktree      {doc.get('worktree') or '-'}",
+        f"  worker        {doc.get('worker') or '-'} ({doc.get('model') or 'default model'})"
+        + (f"  effort {doc['effort']}" if doc.get("effort") else ""),
+        f"  limits        {limits_text}",
+        f"  continue      {cont.get('rounds', 0)} resume round(s), {cont.get('budget_s', '?')}s total",
+        f"  forbidden     {doc.get('forbidden_paths', 0)} path(s)",
+        f"  commit        {'yes, on the handoff branch' if doc.get('commit') else 'no, left for you to review'}",
+        f"  acceptance    {doc.get('acceptance') or '-'}",
+        ("  preflight     " + (f"{len(warnings)} warning(s): " + "; ".join(warnings)
+                              if warnings else "no warnings")),
+    ]
+    return lines
+
+
+def new_run(initial=""):
+    return {
+        "stage": "select", "briefs": brief_candidates(initial), "index": 0,
+        "plan": None, "plan_error": "", "log": [], "code": None,
+        "proc": None, "log_path": "", "started": 0.0, "ended": 0.0,
+        "abort_armed": False, "reloaded": True,
+    }
+
+
+def run_brief(state, tmpdir=None):
+    """Start the core exactly as a user would type it, and follow its output.
+
+    The child writes to a file rather than a pipe on purpose: quitting the TUI
+    must not kill a worker halfway through a worktree, and a pipe would start
+    failing the moment the reader goes away. No flag is added here — the command
+    is `handoff <brief>`, which is what `--dry-run` was asked to resolve.
+    """
+    run = state["run"]
+    brief = run["briefs"][run["index"]]
+    run.update({"stage": "running", "log": [], "code": None, "started": time.time(),
+                "ended": 0.0, "abort_armed": False, "reloaded": False})
+
+    handle, log_path = tempfile.mkstemp(prefix="handoff-tui-", suffix=".log",
+                                        dir=tmpdir)
+    run["log_path"] = log_path
+    exe = os.path.join(HERE, "handoff")
+    try:
+        sink = os.fdopen(handle, "w")
+        proc = subprocess.Popen([exe, brief], stdout=sink,
+                                stderr=subprocess.STDOUT, text=True,
+                                cwd=os.getcwd(), start_new_session=True)
+    except OSError as exc:
+        run.update({"stage": "done", "code": 127, "ended": time.time(),
+                    "log": [f"could not start {exe}: {exc}"]})
+        return
+    run["proc"] = proc
+
+    def reader():
+        pending = ""
+        try:
+            with open(log_path, "r", errors="replace") as fh:
+                while True:
+                    chunk = fh.read()
+                    if chunk:
+                        pending += chunk
+                        parts = pending.split("\n")
+                        pending = parts.pop()
+                        run["log"].extend(parts)
+                        if len(run["log"]) > LOG_LINES:
+                            del run["log"][: len(run["log"]) - LOG_LINES]
+                        continue
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.15)
+        finally:
+            run["code"] = proc.wait()
+            run["ended"] = time.time()
+            run["stage"] = "done"
+
+    run["thread"] = threading.Thread(target=reader, daemon=True)
+    run["thread"].start()
+
+
+def run_is_busy(state):
+    run = state.get("run") or {}
+    return run.get("stage") == "running"
 
 
 # --- formatting helpers ------------------------------------------------------
@@ -100,13 +253,9 @@ def table(headers, rows, widths=None):
     return out
 
 
-def wrap(text, width=96):
-    return "  " + text if len(text) <= width else "  " + text[: width - 1] + "…"
-
-
 # --- views -------------------------------------------------------------------
 
-def view_overview(doc):
+def view_overview(doc, state=None):
     cfg = doc.get("config") or {}
     git = doc.get("git") or {}
     usage = doc.get("usage") or {}
@@ -151,7 +300,7 @@ def view_overview(doc):
     return lines
 
 
-def view_workers(doc):
+def view_workers(doc, state=None):
     rows = []
     for w in doc.get("workers") or []:
         rows.append([
@@ -173,7 +322,7 @@ def view_workers(doc):
     return lines
 
 
-def view_usage(doc):
+def view_usage(doc, state=None):
     usage = doc.get("usage") or {}
     groups = usage.get("groups") or []
     lines = ["", "  Usage by worker:model, from .handoff/usage.csv.", ""]
@@ -205,7 +354,7 @@ def view_usage(doc):
     return lines
 
 
-def view_history(doc):
+def view_history(doc, state=None):
     usage = doc.get("usage") or {}
     recent = usage.get("recent") or []
     lines = ["", "  The last 50 runs, newest first. Enter on a branch is a CLI job:",
@@ -228,7 +377,7 @@ def view_history(doc):
                           "took", "cost"], rows)
 
 
-def view_settings(doc):
+def view_settings(doc, state=None):
     cfg = doc.get("config") or {}
     git = doc.get("git") or {}
     lines = ["", "  Read-only view of .handoff.json. Edit the file, then press r.",
@@ -255,7 +404,7 @@ def view_settings(doc):
     return lines
 
 
-def view_planned(doc):
+def view_planned(doc, state=None):
     return [
         "",
         "  Sections in the design that are not built yet — listed so the gap is",
@@ -274,9 +423,82 @@ def view_planned(doc):
         "                  yet, so this would be a guess until one does.",
         "",
         "  Order in the design: core interfaces (done: `handoff status --json`),",
-        "  then navigation and overview (this), then workers, wizard, usage,",
-        "  benchmarks, comparison, marketplace.",
+        "  then navigation and overview, then workers, then usage and history.",
+        "  The Run view is built; a run still goes through the core verbatim.",
+        "  Next is the benchmark runner, which needs its own core command.",
     ]
+
+
+def view_run(doc, state=None):
+    """The only view that acts. It shows the core's plan, then the core's output."""
+    run = (state or {}).get("run") or new_run()
+    stage = run["stage"]
+    briefs = run["briefs"]
+    index = min(run["index"], len(briefs) - 1) if briefs else 0
+    selected = briefs[index] if briefs else ""
+    lines = []
+
+    if stage == "select":
+        lines += ["", "  One brief per run. Nothing is spent until you confirm the",
+                  "  plan on the next screen, and the plan is the core's own",
+                  "  `handoff <brief> --dry-run --json` — not a copy of it.", ""]
+        if not briefs:
+            lines += ["  no brief found. Put one in .handoff/ (or press f for a path)."]
+        else:
+            lines.append("  briefs (newest first):")
+            for i, path in enumerate(briefs):
+                mark = ">" if i == index else " "
+                lines.append(f"   {mark} {path}")
+        if run.get("plan_error"):
+            lines += ["", f"  plan failed: {run['plan_error']}"]
+        lines += ["", "  ↑/↓ choose · enter resolve the plan · f type a path · "
+                       "r refresh · 1-7 other views"]
+
+    elif stage == "confirm":
+        lines += ["", f"  Confirm: handoff {selected}", "",
+                  "  This runs the worker for real and spends its quota."]
+        lines += [""] + plan_lines(selected, run["plan"])
+        if run.get("plan_error"):
+            lines += ["", f"  plan failed: {run['plan_error']}"]
+        lines += ["", "  y runs it · n or esc cancels (nothing has run yet)"]
+
+    elif stage == "running":
+        elapsed = seconds(time.time() - (run.get("started") or time.time()))
+        lines += ["", f"  running handoff {selected}   {elapsed} elapsed"
+                      f"{'   (streamed from the core)' if not run['log'] else ''}"]
+        if run.get("abort_armed"):
+            lines += ["  press x again to terminate the worker"]
+        else:
+            lines += ["  ↑/↓ scroll the log · x terminate · q leaves the TUI (the run "
+                      "keeps going)"]
+        lines += [""] + run_log_lines(run, state)
+
+    else:  # done
+        elapsed = seconds((run.get("ended") or time.time()) - (run.get("started") or time.time()))
+        code = run.get("code")
+        verdict = ("PASS" if code == 0 else "FAIL")
+        lines += ["", f"  {verdict}: handoff {selected} exited {code} "
+                      f"after {elapsed}", "",
+                  "  The diff and the acceptance command are the truth, not the "
+                  "worker's summary.", ""]
+        lines += run_log_lines(run, state)
+        if run.get("log_path"):
+            lines += ["", f"  log kept at {run['log_path']}"]
+        lines += ["", "  enter picks another brief · r reloads status · "
+                      "history has the run"]
+    return lines
+
+
+def run_log_lines(run, state):
+    """The tail of the log, unless the user scrolled up."""
+    log = run.get("log") or []
+    if not log:
+        return ["  (no output yet)"]
+    avail = max(1, (state or {}).get("rows", 20))
+    offset = (state or {}).get("offset", 0)
+    end = max(0, len(log) - offset)
+    start = max(0, end - avail)
+    return ["  " + line for line in log[start:end]]
 
 
 RENDER = {
@@ -284,28 +506,31 @@ RENDER = {
     "workers": view_workers,
     "usage": view_usage,
     "history": view_history,
+    "run": view_run,
     "settings": view_settings,
     "planned": view_planned,
 }
 
 
-def render(doc, view, width=100):
+def render(doc, view, width=100, state=None):
     if doc is None:
         return ["", "  handoff status failed. Is this a git repository with handoff?"]
-    body = RENDER[view](doc)
+    body = RENDER[view](doc, state)
     return [line[:width] for line in body]
 
 
 # --- interactive -------------------------------------------------------------
 
-def interactive():  # pragma: no cover - needs a terminal
+def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
     import curses
 
-    state = {"doc": None, "error": None, "view": 0, "offset": 0, "message": ""}
+    state = {"doc": None, "error": None, "view": 0, "offset": 0, "message": "",
+             "rows": 20, "run": new_run(initial_brief)}
 
     def load():
         state["doc"], state["error"] = status()
-        state["offset"] = 0
+        if VIEWS[state["view"]] != "Run":
+            state["offset"] = 0
 
     def put(screen, y, x, text, width, attr=0):
         """Write inside the window; the last cell raises ERR by design."""
@@ -320,63 +545,206 @@ def interactive():  # pragma: no cover - needs a terminal
         except curses.error:
             pass
 
+    def prompt(screen, label):
+        """A one-line editor. cursors is off, so the text is the cursor."""
+        height, cols = screen.getmaxyx()
+        text = ""
+        screen.timeout(-1)
+        while True:
+            put(screen, height - 1, 0, f"  {label}{text}", cols, curses.A_REVERSE)
+            screen.refresh()
+            key = screen.getch()
+            if key in (10, 13, curses.KEY_ENTER):
+                return text.strip()
+            if key == 27:
+                return ""
+            if key in (curses.KEY_BACKSPACE, 127, 8):
+                text = text[:-1]
+            elif 32 <= key < 127:
+                text += chr(key)
+
     def frame(screen):
         height, cols = screen.getmaxyx()
         screen.erase()
+        run = state["run"]
         doc = state["doc"]
         version = (doc or {}).get("version", "?")
-        put(screen, 0, 0, f"handoff {version}", cols, curses.A_REVERSE)
+        title = f"handoff {version}"
+        if run_is_busy(state):
+            title += f"   running {run['briefs'][run['index']]}"
+        put(screen, 0, 0, title, cols, curses.A_REVERSE)
 
+        view = VIEWS[state["view"]].lower()
+        # The Run view keeps its own fixed lines around the log window.
+        state["rows"] = max(4, height - 11)
         if doc is None:
             put(screen, 2, 2, f"handoff status failed: {state['error']}", cols)
         else:
-            body = render(doc, VIEWS[state["view"]].lower(), cols)
-            visible = body[state["offset"]: state["offset"] + max(1, height - 4)]
+            body = render(doc, view, cols, state)
+            # Run scrolls its own log; every other view scrolls the whole body.
+            offset = 0 if view == "run" else state["offset"]
+            visible = body[offset: offset + max(1, height - 4)]
             for i, line in enumerate(visible):
                 put(screen, 1 + i, 0, line, cols)
 
         bar = "  ".join(f"[{v}]" if i == state["view"] else v
                         for i, v in enumerate(VIEWS))
         put(screen, height - 2, 0, bar, cols, curses.A_REVERSE)
-        keys = state["message"] or ("tabs ←/→ · scroll ↑/↓ · r refresh · "
+        keys = state["message"] or ("1-7/tabs views · ↑/↓ scroll · r refresh · "
                                     "d doctor · p prune · q quit")
         put(screen, height - 1, 0, keys, cols, curses.A_REVERSE)
         screen.refresh()
+
+    def other_keys(key):
+        """Keys that mean the same thing in every view."""
+        if ord("1") <= key <= ord(str(len(VIEWS))):
+            state["view"] = key - ord("1")
+            state["offset"] = 0
+            return True
+        if key in (curses.KEY_RIGHT, ord("\t")):
+            state["view"] = (state["view"] + 1) % len(VIEWS)
+            state["offset"] = 0
+            return True
+        if key == curses.KEY_LEFT:
+            state["view"] = (state["view"] - 1) % len(VIEWS)
+            state["offset"] = 0
+            return True
+        if key == ord("r"):
+            load()
+            state["message"] = "refreshed"
+            return True
+        if key == ord("d"):
+            # The same command the user would type: the TUI owns no checks.
+            code, _out, _err = handoff("doctor")
+            load()
+            state["message"] = f"doctor exited {code}"
+            return True
+        if key == ord("p"):
+            code, out, _err = handoff("prune")
+            load()
+            tail = [l for l in out.strip().splitlines() if l.strip()]
+            state["message"] = (tail[-1] if tail else f"prune exited {code}")[:78]
+            return True
+        if key == ord("?"):
+            state["view"] = VIEWS.index("Planned")
+            state["offset"] = 0
+            return True
+        return False
+
+    def run_keys(screen, key):
+        run = state["run"]
+        stage = run["stage"]
+
+        if stage == "select":
+            if key in (curses.KEY_DOWN, ord("j")) and run["briefs"]:
+                run["index"] = min(len(run["briefs"]) - 1, run["index"] + 1)
+                run.update({"plan": None, "plan_error": ""})
+                return True
+            if key in (curses.KEY_UP, ord("k")) and run["briefs"]:
+                run["index"] = max(0, run["index"] - 1)
+                run.update({"plan": None, "plan_error": ""})
+                return True
+            if key == ord("r"):
+                current = run["briefs"][run["index"]] if run["briefs"] else ""
+                found = brief_candidates()
+                run["briefs"] = found
+                run["index"] = found.index(current) if current in found else 0
+                run.update({"plan": None, "plan_error": ""})
+                return False  # let the global r reload status too
+            if key == ord("f"):
+                path = prompt(screen, "brief path: ")
+                if path:
+                    if path not in run["briefs"]:
+                        run["briefs"].insert(0, path)
+                    run["index"] = run["briefs"].index(path)
+                    run.update({"plan": None, "plan_error": ""})
+                state["message"] = ""
+                return True
+            if key in (10, 13, curses.KEY_ENTER) and run["briefs"]:
+                brief = run["briefs"][run["index"]]
+                resolved, err = plan(brief)
+                run.update({"plan": resolved, "plan_error": err or ""})
+                if resolved is not None:
+                    run["stage"] = "confirm"
+                    state["offset"] = 0
+                else:
+                    state["message"] = f"plan failed: {err}"[:78]
+                return True
+            return False
+
+        if stage == "confirm":
+            if key == ord("y"):
+                run_brief(state)
+                state["offset"] = 0
+                state["message"] = "run started"
+                return True
+            if key in (ord("n"), ord("q"), 27):
+                run.update({"stage": "select", "plan": None, "plan_error": ""})
+                state["message"] = "cancelled — nothing ran"
+                return True
+            return False
+
+        if stage == "running":
+            if key in (curses.KEY_DOWN, ord("j")):
+                state["offset"] = min(max(0, len(run["log"]) - 1), state["offset"] + 1)
+                return True
+            if key in (curses.KEY_UP, ord("k")):
+                state["offset"] = max(0, state["offset"] - 1)
+                return True
+            if key == ord("x"):
+                if run["abort_armed"]:
+                    try:
+                        run["proc"].terminate()
+                        state["message"] = "sent SIGTERM to the worker"
+                    except (AttributeError, OSError) as exc:
+                        state["message"] = f"could not terminate: {exc}"
+                    run["abort_armed"] = False
+                else:
+                    run["abort_armed"] = True
+                    state["message"] = "press x again to terminate the worker"
+                return True
+            return False
+
+        # done
+        if key in (10, 13, curses.KEY_ENTER):
+            run.update({"stage": "select", "plan": None, "plan_error": "",
+                        "log": [], "code": None})
+            state["offset"] = 0
+            return True
+        if key in (curses.KEY_DOWN, ord("j")):
+            state["offset"] = min(max(0, len(run["log"]) - 1), state["offset"] + 1)
+            return True
+        if key in (curses.KEY_UP, ord("k")):
+            state["offset"] = max(0, state["offset"] - 1)
+            return True
+        return False
 
     def loop(screen):
         curses.curs_set(0)
         screen.keypad(True)
         load()
         while True:
+            # While a worker runs, wake up every 200ms so the log keeps moving.
+            screen.timeout(200 if run_is_busy(state) else -1)
+            run = state["run"]
+            if run["stage"] == "done" and not run["reloaded"]:
+                run["reloaded"] = True
+                load()
+                state["message"] = f"run exited {run['code']} — status reloaded"
             frame(screen)
             key = screen.getch()
-            if key in (ord("q"), 27):
-                return
-            if key in (curses.KEY_RIGHT, ord("\t")):
-                state["view"] = (state["view"] + 1) % len(VIEWS)
-                state["offset"] = 0
-            elif key == curses.KEY_LEFT:
-                state["view"] = (state["view"] - 1) % len(VIEWS)
-                state["offset"] = 0
-            elif key in (curses.KEY_DOWN, ord("j")):
+            if key == -1:
+                continue
+            if VIEWS[state["view"]] == "Run" and run_keys(screen, key):
+                continue
+            if other_keys(key):
+                continue
+            if key in (curses.KEY_DOWN, ord("j")):
                 state["offset"] += 1
             elif key in (curses.KEY_UP, ord("k")):
                 state["offset"] = max(0, state["offset"] - 1)
-            elif key == ord("r"):
-                load()
-                state["message"] = "refreshed"
-            elif key == ord("d"):
-                # The same command the user would type: the TUI owns no checks.
-                code, _out, _err = handoff("doctor")
-                load()
-                state["message"] = f"doctor exited {code}"
-            elif key == ord("p"):
-                code, out, _err = handoff("prune")
-                load()
-                tail = [l for l in out.strip().splitlines() if l.strip()]
-                state["message"] = (tail[-1] if tail else f"prune exited {code}")[:78]
-            elif key == ord("?"):
-                state["view"] = VIEWS.index("Planned")
+            elif key in (ord("q"), 27):
+                return
 
     curses.wrapper(loop)
 
@@ -388,6 +756,21 @@ def main(argv):
             print(json.dumps({"error": err}))
             return 1
         print(json.dumps(doc, indent=2))
+        return 0
+    if "--plan" in argv:
+        try:
+            brief = argv[argv.index("--plan") + 1]
+        except IndexError:
+            print("error: --plan needs a brief", file=sys.stderr)
+            return 2
+        if not os.path.isfile(brief):
+            print(f"error: no such brief: {brief}", file=sys.stderr)
+            return 2
+        resolved, err = plan(brief)
+        if resolved is None:
+            print(err, file=sys.stderr)
+            return 1
+        print("\n".join(plan_lines(brief, resolved)))
         return 0
     if "--dump" in argv:
         try:
@@ -405,11 +788,21 @@ def main(argv):
     if {"-h", "--help"} & set(argv):
         print(__doc__)
         return 0
+
+    # A bare path is the brief Run starts on; nothing else is accepted, because
+    # every other flag would duplicate core behaviour here.
+    loose = [a for a in argv if not a.startswith("-")]
+    brief = ""
+    if loose:
+        if not os.path.isfile(loose[0]):
+            print(f"error: no such brief: {loose[0]}", file=sys.stderr)
+            return 2
+        brief = loose[0]
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        print("handoff-tui needs a terminal. Try: handoff-tui --dump overview",
-              file=sys.stderr)
+        print("handoff-tui needs a terminal. Try: handoff-tui --dump overview, "
+              "or handoff-tui --plan BRIEF", file=sys.stderr)
         return 2
-    interactive()
+    interactive(brief)
     return 0
 
 

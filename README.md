@@ -62,12 +62,13 @@ add `Bash(handoff:*)` and `Bash(handoff-report:*)` to the repo's
 handoff            # the TUI, on a terminal
 handoff status     # the same facts, as text or --json
 handoff-tui --dump overview   # one frame, no terminal (tests, pipes)
+handoff-tui --plan .handoff/task.md   # the plan Run would ask you to confirm
 ```
 
 ```text
- Overview  Workers  Usage  History  Settings  Planned
- ────────────────────────────────────────────────────
- handoff 1.7.0   /home/you/app
+ Overview  Workers  Usage  History  Run  Settings  Planned
+ ──────────────────────────────────────────────────────────
+ handoff 1.8.0   /home/you/app
 
  config        /home/you/app/.handoff.json
                valid, default worker agy, 3 forbidden path(s)
@@ -83,9 +84,24 @@ view renders `handoff status --json`, and every action (`d` doctor, `p` prune,
 `r` refresh) shells out to the CLI. Nothing can drift, and `handoff status` is
 useful on its own for scripts and CI.
 
-It is read-only on purpose in this pass. Running a brief, the setup wizard, the
-benchmark runner and the marketplace are listed in the **Planned** view with the
-manual workaround for each, so an unbuilt section cannot look finished.
+**Run** is the one view that acts, and it acts in three steps:
+
+1. pick a brief (`.handoff/*.md`, or `f` to type a path);
+2. see the plan — not a plan written here, but the core's own
+   `handoff <brief> --dry-run --json`: branch, worktree, worker and model,
+   limits, forbidden paths, and any preflight warnings;
+3. press `y`. Anything else cancels and spends nothing.
+
+Then the core's output is streamed into the view while the worker runs, the
+verdict (`PASS`/`FAIL` plus the exit code) is shown when it ends, and status is
+reloaded so the run appears in Usage and History. The command is exactly
+`handoff <brief>`: the TUI adds no flag, and cannot commit, prune or force
+anything. Quitting mid-run does not kill the worker — its output goes to a log
+file, so the run finishes and the artifacts stay where the CLI would put them.
+
+The setup wizard, the benchmark runner and the marketplace are listed in the
+**Planned** view with the manual workaround for each, so an unbuilt section
+cannot look finished.
 
 **Stack note.** The design proposed Python + Textual; this uses python3 stdlib
 `curses`. Textual contradicts the design's own requirement that a plugin-only
@@ -456,3 +472,9 @@ templates that refuse to run until finished, a provider preset delegating to
 opencode, codex dropping `--json` on a resumed round, the `status` object (with
 and without a config, and with usage), every TUI view rendered through `--dump`,
 and that `handoff-report --json` agrees with its own prose table.
+
+The Run view is covered twice over: `handoff-tui --plan` must be the core's own
+dry run (a plan leaves no worktree and no usage row), and under a pty the
+confirmation gate is driven for real — answering `n` must spend nothing, and
+answering `y` must produce a `PASS` row in `usage.csv`. The screen is not the
+proof; the log is.

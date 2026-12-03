@@ -12,11 +12,12 @@ status table is added by the implementation.
 | §7 `handoff status` | **built** — one JSON object: config, workers, git, worktrees, usage, diagnostics. |
 | §3 Shared interfaces | **built** for usage (`handoff-report --json`) and diagnostics (`handoff doctor --json`). |
 | §4 Overview / Workers / Usage & quotas / History / Settings | **built** as read-only views (`handoff`, `handoff-tui --dump <view>`). |
+| §4 / §7 Run (the one action) | **built** — pick a brief, see the core's own `--dry-run` plan, confirm with `y`, then stream `handoff <brief>`. The UI adds no flag, so it cannot commit, prune or force; quitting mid-run does not kill the worker. `handoff-tui --plan BRIEF` prints that plan without a terminal. |
 | §7 `handoff report` | **built** — delegates to `handoff-report`. |
 | §4 Marketplace / Benchmarks / Savings | **not built** — the Planned view lists each one and its current manual workaround, so the gap is visible in the app. |
 | §5 Init wizard | **not built** — `handoff init` writes the config; `handoff doctor` verifies it. |
 | §8 Python + Textual | **deviated**: python3 stdlib `curses`. Textual would break §10's "a plugin-only user should not need Textual installed" and add a pip step; curses needs nothing beyond python3. |
-| §9 Priorities 1–3 | done. Priority 4 (wizard) and 6 (benchmark engine) are next. |
+| §9 Priorities 1–3 | done, plus the Run view (the surface priority 7 needs). Priority 6 (benchmark engine) is next, then 4 (wizard), then 7's comparison UI and 8. |
 
 ## Original design document
 

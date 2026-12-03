@@ -1055,7 +1055,7 @@ fi
 
 # Every view renders without a terminal, which is how a TUI stays testable.
 bad=""
-for view in overview workers usage history settings planned; do
+for view in overview workers usage history run settings planned; do
   out="$(cd "$dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump "$view" 2>&1)" || bad+=" $view"
   [[ -n "$out" ]] || bad+=" $view(empty)"
 done
@@ -1093,6 +1093,51 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# --- the Run view: the only TUI action ---------------------------------------
+# `--plan` must be the core's own --dry-run --json, and asking for a plan must
+# spend nothing: no worktree, no usage row.
+run_dir="$(new_repo)"
+run_brief="$(write_brief 'test -f hello.txt')"
+mkdir -p "$run_dir/.handoff"
+cp "$run_brief" "$run_dir/.handoff/task.md"
+out="$(cd "$run_dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --plan .handoff/task.md 2>&1)"
+if grep -qF "worker        agy (fake)" <<<"$out" &&
+  grep -qF "acceptance    test -f hello.txt" <<<"$out" &&
+  grep -qF "handoff/" <<<"$out" &&
+  [[ ! -d "$run_dir/.handoff/worktrees" && ! -f "$run_dir/.handoff/usage.csv" ]]; then
+  printf 'ok   %s\n' "tui plan resolves and spends nothing"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui plan resolves and spends nothing\n'
+  printf '%s\n' "$out" | sed 's/^/    /'
+  ls "$run_dir/.handoff" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+set +e
+(cd "$run_dir" && "$HANDOFF" tui --plan "$run_dir/nope.md" >"$run_dir/plan.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 2 ]] && grep -qF "no such brief" "$run_dir/plan.txt"; then
+  printf 'ok   %s\n' "tui plan refuses a missing brief"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui plan refuses a missing brief: exit %s\n' "$rc"
+  sed 's/^/    /' "$run_dir/plan.txt"
+  FAIL=$((FAIL + 1))
+fi
+
+# The view has to find the briefs the repo already keeps in .handoff/.
+out="$(cd "$run_dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump run 2>&1)"
+if grep -qF ".handoff/task.md" <<<"$out" && grep -qF "confirm" <<<"$out"; then
+  printf 'ok   %s\n' "tui run view lists briefs"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui run view lists briefs\n'
+  printf '%s\n' "$out" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
 # The interactive path needs a terminal, so drive it through one. This is how the
 # addnwstr() bottom-right crash was found: --dump never touches curses.
 if command -v script >/dev/null 2>&1; then
@@ -1115,6 +1160,42 @@ if command -v script >/dev/null 2>&1; then
   else
     printf 'FAIL tui actions do not crash\n'
     printf '%s\n' "$out" | tail -20 | sed 's/^/    /'
+    FAIL=$((FAIL + 1))
+  fi
+
+  # The Run view's gate: reaching the confirmation screen and answering n must
+  # leave no worktree and no usage row. This is the test that proves a run
+  # cannot start by accident from the UI.
+  rm -rf "$run_dir/.handoff/worktrees" "$run_dir/.handoff/usage.csv"
+  out="$(printf '5\rnq' | PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 40 \
+    script -qec "cd '$run_dir' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
+    | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
+  if grep -qF "Confirm: handoff .handoff/task.md" <<<"$out" &&
+    grep -qF "cancelled" <<<"$out" &&
+    [[ ! -f "$run_dir/.handoff/usage.csv" && ! -d "$run_dir/.handoff/worktrees" ]]; then
+    printf 'ok   %s\n' "tui run confirm gate refuses to spend"
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL tui run confirm gate refuses to spend\n'
+    printf '%s\n' "$out" | tail -30 | sed 's/^/    /'
+    ls "$run_dir/.handoff" | sed 's/^/    /'
+    FAIL=$((FAIL + 1))
+  fi
+
+  # And y must run the real core to completion, streaming its report and then
+  # reloading status (the usage row is the proof, not the word PASS on screen).
+  out="$( (printf '5\ry'; sleep 8; printf 'q') | PATH="$FAKE_BIN:$PATH" \
+    TERM=xterm-256color timeout 90 \
+    script -qec "cd '$run_dir' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
+    | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
+  if grep -qF "PASS" <<<"$out" && ! grep -q "Traceback" <<<"$out" &&
+    grep -q ",PASS," "$run_dir/.handoff/usage.csv"; then
+    printf 'ok   %s\n' "tui run goes through the core"
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL tui run goes through the core\n'
+    printf '%s\n' "$out" | tail -30 | sed 's/^/    /'
+    sed 's/^/    /' "$run_dir/.handoff/usage.csv" 2>/dev/null
     FAIL=$((FAIL + 1))
   fi
 else
