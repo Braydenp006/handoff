@@ -136,6 +136,31 @@ cmd_status() {
     config_json="$(jq -nc --arg p "${cfg:-}" '{path: $p, exists: false, valid: false}')"
   fi
 
+  # Setup: whether the wizard has been through this machine once, and what is
+  # still missing. The interface reads it and says what is absent instead of
+  # implying a finished setup (§5: resumable, and it must be visible).
+  local setup_at="" setup_needs=""
+  if [[ -f "$USER_CONFIG" ]]; then
+    setup_at="$(jq -r '.setup.completed_at // empty' "$USER_CONFIG" 2>/dev/null || true)"
+    if [[ "$(jq -r '((.credits // {}) | length) > 0' "$USER_CONFIG" 2>/dev/null || true)" != "true" ]]; then
+      setup_needs+="no allowance typed yet (credits.*)"$'\n'
+    fi
+  else
+    setup_needs+="this machine has no config yet: handoff init"$'\n'
+  fi
+  if [[ -n "$repo" && "$cfg_exists" != true ]]; then
+    setup_needs+="this repo has no .handoff.json: handoff init"$'\n'
+  fi
+  local installed_n=0
+  installed_n="$(printf '%s' "$workers_tsv" |
+    awk -F$'\x1f' '$4 == "true" { n++ } END { print n + 0 }')"
+  [[ "${installed_n:-0}" -gt 0 ]] || setup_needs+="no worker CLI on PATH"$'\n'
+  local setup_json
+  setup_json="$(jq -nc --arg at "$setup_at" --arg needs "$setup_needs" '{
+    completed_at: (if $at == "" then null else $at end),
+    completed: ($at != ""),
+    needs: ($needs | split("\n") | map(select(length > 0)))}')"
+
   local version
   version="$(jq -r '.version // "unknown"' "$SHARE_DIR/../.claude-plugin/plugin.json" 2>/dev/null || true)"
   [[ -n "$version" && "$version" != "null" ]] || version="unknown"
@@ -145,7 +170,7 @@ cmd_status() {
     --arg version "$version" --arg repo "$repo" \
     --argjson config "$config_json" --argjson git "$git_json" \
     --argjson usage "$usage" --argjson diagnostics "$diagnostics" \
-    --argjson quota "$quota" \
+    --argjson quota "$quota" --argjson setup "$setup_json" \
     --argjson workers "$(printf '%s' "$workers_tsv" | jq -Rn '
       [inputs | select(length > 0) | split("\u001f")
        | {name: .[0], provider: (.[1] // ""), command: .[2], installed: (.[3] == "true"),
@@ -155,7 +180,7 @@ cmd_status() {
     '{version: $version,
       repo: (if $repo == "" then null else $repo end),
       config: $config, workers: $workers, git: $git,
-      usage: $usage, quota: $quota, diagnostics: $diagnostics}')"
+      usage: $usage, quota: $quota, diagnostics: $diagnostics, setup: $setup}')"
 
   if [[ "$json" -eq 1 ]]; then
     printf '%s\n' "$doc"
@@ -173,6 +198,8 @@ cmd_status() {
     (if .usage == null then "usage:   no runs yet"
      else "usage:   \(.usage.totals.runs) run(s), \(.usage.totals.pass_rate)% passed\(if .usage.cost.known then ", cost " + (.usage.cost.total | tostring) else ", cost not reported" end)" end),
     (if .diagnostics == null then "doctor:  not run"
-     else "doctor:  \(.diagnostics.passed) passed, \(.diagnostics.failed) failed, \(.diagnostics.warnings) warning(s)" end)
+     else "doctor:  \(.diagnostics.passed) passed, \(.diagnostics.failed) failed, \(.diagnostics.warnings) warning(s)" end),
+    "setup:   \(if .setup.completed then "done \(.setup.completed_at)" else "not finished (handoff init)" end)",
+    (.setup.needs[]? | "         - \(.)")
   ' <<<"$doc"
 }

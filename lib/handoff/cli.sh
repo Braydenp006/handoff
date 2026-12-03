@@ -105,8 +105,25 @@ Subcommands:
   doctor                check git, jq, the config, the worker CLI, the hooks
                         and the .gitignore rule in one pass, before spending
                         quota. Exits 1 if a required check fails.
-  init                  write a starter .handoff.json and the .handoff/
-                        .gitignore line. Never overwrites without --force.
+  init                  set this machine and this repo up: the wizard asks about
+                        the workers on PATH, each one's default model, the
+                        default worker, the monthly allowance no CLI publishes,
+                        and the paths a worker may never write. Every answer is
+                        written through `handoff config` as you give it, so a
+                        second run asks only what is still unanswered and an
+                        interrupted one loses nothing. It never asks for a
+                        credential: each worker keeps its own login.
+                          --wizard     ask the questions even without a terminal
+                                       (the answers come from stdin)
+                          --yes        skip the questions: the one-shot starter
+                                       .handoff.json and .gitignore line, which
+                                       is what a pipe or a script gets anyway
+                          --force      replace the config instead of keeping it
+                          --json       the result as one object
+                        On a terminal, `handoff` with no arguments runs this
+                        first when this machine has never been set up.
+                        Never overwrites an existing .handoff.json without
+                        --force.
   prune                 remove the handoff worktrees whose work is committed.
                         A worktree with uncommitted changes is kept unless
                         --force says otherwise.
@@ -204,6 +221,12 @@ if [[ $# -gt 0 ]]; then
       echo "error: handoff-tui is missing or not executable next to handoff" >&2
       exit 3
     fi
+    # A machine that has never been set up meets the wizard before the
+    # interface (§5). A dump, a plan or --json is an interface answer, not a
+    # setup moment, so anything with a flag goes straight through.
+    if [[ $# -eq 0 ]]; then
+      first_run_setup
+    fi
     exec "$BIN_DIR/handoff-tui" "$@"
     ;;
   status)
@@ -231,8 +254,10 @@ if [[ $# -gt 0 ]]; then
   init)
     SUBCOMMAND=init
     shift
+    # The wizard writes what it can and reports what a person stopped at, so its
+    # exit code is a fact: 0 done or stopped, 3 a missing requirement.
     cmd_init "$@"
-    exit 0
+    exit $?
     ;;
   help | --help | -h)
     usage
@@ -344,6 +369,7 @@ startup() {
 # stays a usage error, so automation never accidentally opens a curses app.
 if [[ -z "$TASK_FILE" ]]; then
   if [[ -x "$BIN_DIR/handoff-tui" && -t 0 && -t 1 ]]; then
+    first_run_setup
     exec "$BIN_DIR/handoff-tui"
   fi
   usage >&2

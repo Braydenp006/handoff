@@ -114,9 +114,10 @@ handoff-tui --dump benchmarks           # the sweeps this repo has run
 
 The rule from the design document is that the interface owns no logic. Every
 view renders `handoff status --json`; every action is a CLI call:
-`d` doctor, `p` prune, `r` refresh, and — for worker management —
-`handoff config`, which is the only thing that writes `.handoff.json`. Nothing
-can drift, and `handoff status` stays useful on its own for scripts and CI.
+`w` the setup wizard (`handoff init`), `d` doctor, `p` prune, `r` refresh, and —
+for worker management — `handoff config`, which is the only thing that writes
+`.handoff.json`. Nothing can drift, and `handoff status` stays useful on its own
+for scripts and CI.
 
 **Overview** is the landing screen and carries system, workers, quota and usage
 together, because those are the four things a first look is for. The quota rows
@@ -188,9 +189,9 @@ sweeps are the installed, ready and enabled ones — a fact from `status`, not a
 choice made here — each with the model it is configured with. `esc` cancels and
 spends nothing.
 
-The setup wizard, savings, worker recommendations and the marketplace are listed
-in the **Planned** view with the manual workaround for each, so an unbuilt
-section cannot look finished.
+Savings, worker recommendations and the marketplace are listed in the **Planned**
+view with the manual workaround for each, so an unbuilt section cannot look
+finished. Setup is not there any more: it is `handoff init`.
 
 **Look and feel.** The layout is drawn for the width it is given: wide terminals
 get two facts per row and every column; narrow ones drop whole columns from the
@@ -217,19 +218,58 @@ user must not need it installed, and adds a pip step; `curses` needs nothing
 beyond the python3 already on the machine. The whole design, with a status table
 of what is built, is in [`docs/TUI-DESIGN.md`](docs/TUI-DESIGN.md).
 
-## Set up a repo
+## Set up a machine and a repo
 
-Two subcommands cover the setup, and neither spends quota:
+The first run of `handoff` on a terminal asks a few questions before it opens
+the interface; after that the same wizard is `handoff init`, or `w` in Settings
+when a worker is installed later. Neither path spends quota.
 
 ```bash
-handoff init     # starter .handoff.json + the .handoff/ ignore rule
+handoff init     # the wizard: workers, models, allowances, protected paths
 handoff doctor   # check everything a run assumes, in one pass
 ```
 
-`handoff init` writes `.handoff.json` (never over an existing one without
-`--force`), appends `.handoff/` to `.gitignore`, and creates `.handoff/`. It
-cannot know which files are protected, so the starter protects only the config
-itself — add your own paths to `forbidden[]` before the first run.
+The seven steps are what this machine has, where claude code is, which worker
+CLIs to use (and each one's model), how a run behaves, what each allowance is,
+which paths a worker may never write, and a check of the result:
+
+```text
+ 3/7  workers
+  a worker is a CLI that does the edit. One adapter ships per provider;
+  only the ones on PATH are offered here.
+
+  use agy? [Y/n]:   model for agy (empty = the CLI's own default): [pro]
+
+  agy keeps its allowance in its own /usage and writes no number down.
+  antigravity-usage (npm, MIT) reads the same account; without it agy's
+  quota row says why it has no figure.
+  install antigravity-usage now (npm install -g)? [y/N]: n
+  use claude? [Y/n]:
+```
+
+Three rules hold it together. **Every answer is written as you give it**, through
+`handoff config` — the only writer of either config file — so stopping at `q`
+keeps what is already written and a second run asks only what is still
+unanswered (an all-enter re-run leaves `/.handoff.json` byte for byte the same).
+**It never asks for a credential**: each worker keeps its own login, and the
+optional `antigravity-usage` helper is installed only after a `y`, with its own
+`login` left to you. **It does not spend quota**: step 7 is `handoff doctor`,
+which is local checks and a cached reading.
+
+Two config keys exist because the wizard needed them:
+
+```bash
+handoff config set forbidden "src/legacy/, vendor/"   # prefixes, repo-relative
+handoff config set refuse_if_exists ".env, data/"     # must not exist before a run
+```
+
+An answer with no terminal keeps the old behaviour exactly — `handoff init` on a
+pipe, in a script or in CI writes the starter `.handoff.json` and the
+`.handoff/` ignore rule and asks nothing. `--yes` asks for that on a terminal,
+`--wizard` asks for the questions on a pipe (the answers come from stdin, which
+is how the tests drive it), `--force` replaces an existing config, and `--json`
+puts one object on stdout with the interview on stderr. `HANDOFF_SKIP_WIZARD=1`
+turns the first-run gate off for a scripted terminal.
 
 `handoff doctor` prints one line per check and exits 1 if a required one fails:
 
@@ -798,11 +838,16 @@ exist. With no `monthly_usd` there is no bar, only what has been spent. The
 whole block is machine-level, so `handoff config set credits...` in a repo is
 refused — an allowance is a fact about your account, not about a project.
 
-Setting it up by hand is fine for now; a wizard step that asks which plan you are
-on, its allowance and its reset day is planned (see the Planned view and
-`docs/HANDOFF.md` §8) — and that step is also where the optional
+`handoff init` asks for it: which allowance each worker's plan carries, what has
+been spent, and the reset day. That step is also where the optional
 `antigravity-usage` helper gets offered, since it is the one quota source that
-needs a second install.
+needs a second install. By hand it is the same command:
+
+```bash
+handoff config --user set credits.vibe.monthly_usd 25
+handoff config --user set credits.vibe.used_usd 7      # stamped with today
+handoff config --user set credits.vibe.reset_day 1
+```
 
 A repo may still override either key in its own `.handoff.json` — useful for a
 shared checkout that must never probe — but that is the exception, not where the

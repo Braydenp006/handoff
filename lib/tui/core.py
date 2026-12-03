@@ -22,6 +22,20 @@ def handoff(*args, timeout=180):
         return 124, "", f"{' '.join(args)} timed out after {timeout}s"
 
 
+def handoff_live(*args):
+    """Run the CLI with the terminal attached, and wait for it.
+
+    Only the setup wizard needs this: it asks questions and reads the answers
+    from the same terminal the interface is using, so the core must own stdout,
+    stderr and stdin while it runs. Everything else stays captured and parsed.
+    """
+    exe = os.path.join(paths.bin_dir(), "handoff")
+    try:
+        return subprocess.call([exe, *args], cwd=os.getcwd())
+    except FileNotFoundError:
+        return 127
+
+
 def status():
     code, out, err = handoff("status", "--json")
     if code != 0 or not out.strip():

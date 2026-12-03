@@ -905,6 +905,242 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# --- Batch: the setup wizard -------------------------------------------------
+# §5: one question at a time, every answer written through `handoff config` as it
+# is given. The wizard runs here through --wizard, which is the same code path a
+# terminal takes; stdin is a pipe, so the answers below are the only input.
+wiz_repo="$(mktemp -d)"
+TMPDIRS+=("$wiz_repo")
+git -C "$wiz_repo" init -q
+git -C "$wiz_repo" config user.email test@example.com
+git -C "$wiz_repo" config user.name Test
+printf 'hello\n' >"$wiz_repo/hello.txt"
+printf '.handoff/\n' >"$wiz_repo/.gitignore"
+git -C "$wiz_repo" add .
+git -C "$wiz_repo" commit -qm init
+wiz_home="$wiz_repo/.home"
+mkdir -p "$wiz_home/bin"
+# agy's allowance is only readable through this helper, and its absence is a
+# question about installing it — which needs npm. A fake that answers keeps this
+# case about the wizard, not about what this machine happens to have installed.
+cat >"$wiz_home/bin/antigravity-usage" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' '{"timestamp":"2026-12-03T00:00:00Z","method":"local","email":"a@b.c",
+"promptCredits":{"available":true,"monthly":100,"usedPercentage":0.4,"remainingPercentage":0.6},
+"models":[]}'
+SH
+chmod +x "$wiz_home/bin/antigravity-usage"
+wiz_path="$wiz_home/bin:$FAKE_BIN:/usr/bin:/bin"
+wiz_env() {
+  printf '%s\n' "XDG_CONFIG_HOME=$wiz_home/config" "XDG_CACHE_HOME=$wiz_home/cache" \
+    "XDG_STATE_HOME=$wiz_home/state" "HANDOFF_QUOTA_MODE=local" \
+    "HANDOFF_ANTIGRAVITY_USAGE=$wiz_home/bin/antigravity-usage" "PATH=$wiz_path"
+}
+# The answers, in the order the questions come: every adapter on PATH (agy,
+# claude, codex, copilot, opencode, vibe), each model, then the defaults, then
+# the allowance copilot is on, then the paths a run may not touch.
+wiz_answers="$(printf '%s\n' \
+  y fake-agy \
+  y '' \
+  n \
+  y copilot-1 \
+  n \
+  y '' \
+  copilot 200 0 \
+  '' '' 25 5 10 \
+  '' \
+  'secret/, vendor' .env 'wf/')"
+set +e
+(cd "$wiz_repo" && env $(wiz_env) "$HANDOFF" init --wizard <<<"$wiz_answers" >"$wiz_repo/out.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 0 ]] &&
+  jq -e '.default_worker == "copilot"
+    and .forbidden == ["secret/", "vendor"] and .refuse_if_exists == [".env"]
+    and .branch_prefix == "wf/"
+    and .workers.agy.model == "fake-agy" and .workers.copilot.model == "copilot-1"
+    and .workers.codex.enabled == false and .workers.opencode.enabled == false
+    and .timeouts.worker == 200' "$wiz_repo/.handoff.json" >/dev/null 2>&1 &&
+  jq -e '.credits.copilot.monthly_usd == 25 and .credits.copilot.used_usd == 5
+    and .credits.copilot.reset_day == 10
+    and (.setup.completed_at | length) > 0' \
+    "$wiz_home/config/handoff/config.json" >/dev/null 2>&1 &&
+  grep -qF '7/7  checking it' "$wiz_repo/out.txt" &&
+  grep -qF 'wrote    config --user set setup.completed_at' "$wiz_repo/out.txt"; then
+  printf 'ok   %s\n' "the wizard writes what it asks"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL the wizard writes what it asks: exit %s\n' "$rc"
+  sed 's/^/    /' "$wiz_repo/out.txt" | tail -25
+  jq -c . "$wiz_repo/.handoff.json" 2>/dev/null | sed 's/^/    /'
+  jq -c . "$wiz_home/config/handoff/config.json" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# The same wizard again, keeping every answer: nothing in the config moves, and
+# the run says so instead of rewriting it.
+wiz_before="$(sha256sum "$wiz_repo/.handoff.json" | awk '{print $1}')"
+# Forty empty lines: every question keeps its current value. A file, not `yes |
+# head` (pipefail would report the killed `yes`) and not a here-string (a command
+# substitution strips the newlines).
+wiz_keep="$wiz_repo/keep.txt"
+printf '\n%.0s' {1..40} >"$wiz_keep"
+set +e
+(cd "$wiz_repo" && env $(wiz_env) "$HANDOFF" init --wizard <"$wiz_keep" \
+  >"$wiz_repo/again.txt" 2>&1)
+rc=$?
+set -e
+wiz_after="$(sha256sum "$wiz_repo/.handoff.json" | awk '{print $1}')"
+if [[ "$rc" -eq 0 && "$wiz_before" == "$wiz_after" ]] &&
+  grep -qF 'kept     default_worker = copilot' "$wiz_repo/again.txt" &&
+  grep -qF 'kept     forbidden = secret/, vendor' "$wiz_repo/again.txt" &&
+  ! grep -qE 'wrote    config set (default_worker|forbidden|timeouts)' "$wiz_repo/again.txt"; then
+  printf 'ok   %s\n' "the wizard keeps every answer on a second run"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL the wizard keeps every answer on a second run: exit %s\n' "$rc"
+  grep -E '^(  wrote|  kept|  skipped|  failed)' "$wiz_repo/again.txt" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# `q` stops where it was asked: what is already written stays, and the machine
+# is not marked as set up.
+wiz_q="$(mktemp -d)"
+TMPDIRS+=("$wiz_q")
+git -C "$wiz_q" init -q
+git -C "$wiz_q" config user.email test@example.com
+git -C "$wiz_q" config user.name Test
+printf 'hello\n' >"$wiz_q/hello.txt"
+git -C "$wiz_q" add .
+git -C "$wiz_q" commit -qm init
+set +e
+(cd "$wiz_q" && printf '%s\n' y fake-agy q | \
+  XDG_CONFIG_HOME="$wiz_q/config" XDG_CACHE_HOME="$wiz_q/cache" \
+  XDG_STATE_HOME="$wiz_q/state" HANDOFF_QUOTA_MODE=local PATH="$wiz_path" \
+  "$HANDOFF" init --wizard >"$wiz_q/out.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 0 ]] &&
+  grep -qF 'stopped: what is written stays written' "$wiz_q/out.txt" &&
+  [[ -f "$wiz_q/.handoff.json" ]] &&
+  [[ "$(jq -r '.workers.agy.model // ""' "$wiz_q/.handoff.json")" == "fake-agy" ]] &&
+  { [[ ! -f "$wiz_q/config/handoff/config.json" ]] ||
+    [[ -z "$(jq -r '.setup.completed_at // ""' "$wiz_q/config/handoff/config.json")" ]]; }; then
+  printf 'ok   %s\n' "the wizard stops at q and keeps what it wrote"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL the wizard stops at q and keeps what it wrote: exit %s\n' "$rc"
+  sed 's/^/    /' "$wiz_q/out.txt" | tail -20
+  FAIL=$((FAIL + 1))
+fi
+
+# --json puts one object on stdout and the questions on stderr, so a caller can
+# read the result without reading the interview.
+set +e
+(cd "$wiz_repo" && env $(wiz_env) "$HANDOFF" init --wizard --json <"$wiz_keep" \
+  >"$wiz_repo/json.txt" 2>/dev/null)
+rc=$?
+set -e
+if [[ "$rc" -eq 0 ]] &&
+  jq -e '.setup.state == "done" and (.setup.completed_at | length) > 0
+    and (.wrote | map(select(startswith("config --user set setup.completed_at"))) | length) == 1
+    and .repo == "'"$wiz_repo"'"' "$wiz_repo/json.txt" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "the wizard reports itself as one object"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL the wizard reports itself as one object: exit %s\n' "$rc"
+  sed 's/^/    /' "$wiz_repo/json.txt" | tail -10
+  FAIL=$((FAIL + 1))
+fi
+
+# Outside a repository there is no per-repo file to write, so the answers land in
+# the machine file and the repo half is skipped rather than invented.
+wiz_nr="$(mktemp -d)"
+TMPDIRS+=("$wiz_nr")
+set +e
+(cd "$wiz_nr" && printf '%s\n' n n n n n y '' vibe '' '' '' | \
+  XDG_CONFIG_HOME="$wiz_nr/config" XDG_CACHE_HOME="$wiz_nr/cache" \
+  XDG_STATE_HOME="$wiz_nr/state" HANDOFF_QUOTA_MODE=local PATH="$wiz_path" \
+  "$HANDOFF" init --wizard >"$wiz_nr/out.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 0 ]] &&
+  jq -e '.default_worker == "vibe" and (.workers | has("vibe"))
+    and .workers.claude.enabled == false
+    and (.setup.completed_at | length) > 0' \
+    "$wiz_nr/config/handoff/config.json" >/dev/null 2>&1 &&
+  grep -qF 'not in a git repository' "$wiz_nr/out.txt" &&
+  [[ ! -f "$wiz_nr/.handoff.json" ]]; then
+  printf 'ok   %s\n' "without a repository the wizard writes the machine file"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL without a repository the wizard writes the machine file: exit %s\n' "$rc"
+  sed 's/^/    /' "$wiz_nr/out.txt" | tail -20
+  FAIL=$((FAIL + 1))
+fi
+
+# The two keys the wizard needs and the config never had: a list of paths, and a
+# refusal of an absolute one (a prefix match against repo-relative writes could
+# never match it, so writing it would be a lie).
+if (cd "$wiz_repo" && "$HANDOFF" config set forbidden "a/, b c" >/dev/null 2>&1) &&
+  jq -e '.forbidden == ["a/", "b", "c"]' "$wiz_repo/.handoff.json" >/dev/null 2>&1 &&
+  (cd "$wiz_repo" && "$HANDOFF" config set refuse_if_exists "data/" >/dev/null 2>&1) &&
+  jq -e '.refuse_if_exists == ["data/"]' "$wiz_repo/.handoff.json" >/dev/null 2>&1 &&
+  (cd "$wiz_repo" && "$HANDOFF" config set forbidden "" >/dev/null 2>&1) &&
+  jq -e '.forbidden == [".handoff.json"]' "$wiz_repo/.handoff.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "config writes forbidden and refuse_if_exists"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL config writes forbidden and refuse_if_exists\n'
+  jq -c '{forbidden, refuse_if_exists}' "$wiz_repo/.handoff.json" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+set +e
+(cd "$wiz_repo" && "$HANDOFF" config set forbidden "/etc" >"$wiz_repo/abs.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 3 ]] && grep -qF 'paths relative to the repo root' "$wiz_repo/abs.txt"; then
+  printf 'ok   %s\n' "config refuses an absolute forbidden path"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL config refuses an absolute forbidden path: exit %s\n' "$rc"
+  sed 's/^/    /' "$wiz_repo/abs.txt"
+  FAIL=$((FAIL + 1))
+fi
+
+# status carries the setup state, so a screen never has to guess it.
+if (cd "$wiz_repo" && env $(wiz_env) "$HANDOFF" status --json) |
+  jq -e '.setup.completed == true and (.setup.completed_at | length) > 0' >/dev/null 2>&1 &&
+  (cd "$wiz_nr" && XDG_CONFIG_HOME="$wiz_nr/none" PATH="$wiz_path" "$HANDOFF" status --json) |
+  jq -e '.setup.completed == false
+    and (.setup.needs | map(select(startswith("this machine has no config"))) | length) == 1' \
+  >/dev/null 2>&1; then
+  printf 'ok   %s\n' "status reports whether setup is finished"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL status reports whether setup is finished\n'
+  (cd "$wiz_repo" && env $(wiz_env) "$HANDOFF" status --json) | jq -c .setup | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# The two screens that point at it: an unfinished machine says so on Overview,
+# and Settings names the key that opens the wizard.
+wiz_over="$(cd "$wiz_nr" && XDG_CONFIG_HOME="$wiz_nr/none" PATH="$wiz_path" \
+  "$HANDOFF" tui --dump overview 2>&1)"
+wiz_set="$(cd "$wiz_repo" && env $(wiz_env) "$HANDOFF" tui --dump settings 2>&1)"
+if grep -qF 'setup is not finished' <<<"$wiz_over" &&
+  grep -qF 'run handoff init' <<<"$wiz_over" &&
+  grep -qF 'w runs the setup wizard again' <<<"$wiz_set" &&
+  grep -qF 'setup' <<<"$wiz_set"; then
+  printf 'ok   %s\n' "the interface says which part of setup is missing"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL the interface says which part of setup is missing\n'
+  sed 's/^/    /' <<<"$wiz_over" | head -12
+  sed 's/^/    /' <<<"$wiz_set" | head -12
+  FAIL=$((FAIL + 1))
+fi
+
 # --- Templates ---------------------------------------------------------------
 # A template is documentation that runs: it must parse, and while unfinished it
 # must refuse rather than write a plausible-but-wrong report.
@@ -2481,6 +2717,53 @@ if command -v script >/dev/null 2>&1; then
     printf 'FAIL tui sweep goes through the core\n'
     printf '%s\n' "$out" | tail -30 | sed 's/^/    /'
     ls "$pty_bench/.handoff" | sed 's/^/    /'
+    FAIL=$((FAIL + 1))
+  fi
+
+  # The first run of `handoff` on a terminal: a machine that has never been set
+  # up meets the wizard before the interface (§5), and the interface follows.
+  pty_first="$(new_repo)"
+  pty_first_home="$pty_first/.home"
+  # The wizard reads a line, so its answer needs the Enter: the interface is in
+  # raw mode and takes a bare key.
+  out="$( (printf 'q\r'; sleep 3; printf 'q') | \
+    XDG_CONFIG_HOME="$pty_first_home/config" XDG_CACHE_HOME="$pty_first_home/cache" \
+    XDG_STATE_HOME="$pty_first_home/state" HANDOFF_QUOTA_MODE=local \
+    PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 60 \
+    script -qec "cd '$pty_first' && '$ROOT/bin/handoff'" /dev/null 2>&1 \
+    | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
+  if grep -qF 'this machine has not been set up yet' <<<"$out" &&
+    grep -qF '1/7  what this machine has' <<<"$out" &&
+    grep -qF 'stop' <<<"$out" &&
+    grep -qF 'SYSTEM' <<<"$out" &&
+    [[ -f "$pty_first/.handoff.json" ]] &&
+    ! grep -q "Traceback" <<<"$out"; then
+    printf 'ok   %s\n' "the first run meets the wizard before the interface"
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL the first run meets the wizard before the interface\n'
+    printf '%s\n' "$out" | tail -30 | sed 's/^/    /'
+    FAIL=$((FAIL + 1))
+  fi
+
+  # `w` hands the terminal over: the wizard asks in the same window, and the
+  # interface comes back afterwards.
+  pty_wiz="$(new_repo)"
+  pty_wiz_home="$pty_wiz/.home"
+  out="$( (printf '6'; sleep 1; printf 'w'; sleep 2; printf 'q\r'; sleep 2; printf 'q') | \
+    XDG_CONFIG_HOME="$pty_wiz_home/config" XDG_CACHE_HOME="$pty_wiz_home/cache" \
+    XDG_STATE_HOME="$pty_wiz_home/state" HANDOFF_QUOTA_MODE=local \
+    PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 90 \
+    script -qec "cd '$pty_wiz' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
+    | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
+  if grep -qF 'w runs the setup wizard again' <<<"$out" &&
+    grep -qF '1/7  what this machine has' <<<"$out" &&
+    ! grep -q "Traceback" <<<"$out"; then
+    printf 'ok   %s\n' "w hands the terminal to the wizard and takes it back"
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL w hands the terminal to the wizard and takes it back\n'
+    printf '%s\n' "$out" | tail -40 | sed 's/^/    /'
     FAIL=$((FAIL + 1))
   fi
 else

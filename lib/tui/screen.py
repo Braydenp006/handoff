@@ -7,7 +7,7 @@ import threading
 import time
 
 from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_ON, S_OVER, S_STRONG, S_TIGHT, S_WARN, S_WORSE, clip, plain
-from .core import brief_candidates, handoff, plan, status
+from .core import brief_candidates, handoff, handoff_live, plan, status
 from .quota import QUOTA_REFRESH_S
 from .run import busy_label, new_run, run_brief, run_is_busy, start_core
 from .bench import BENCH_REFRESH_S, bench_fetch, new_bench, sweep_argv, sweep_plan, sweep_workers
@@ -298,7 +298,7 @@ class Screen:
             if x > cols - 14:
                 break
         keys = self.state["message"] or ("←/→ views · ↑/↓ scroll · r refresh · "
-                                    "d doctor · p prune · q quit")
+                                    "w setup · d doctor · p prune · q quit")
         self.put(height - 1, 0, keys, cols, curses.A_DIM)
         screen.refresh()
 
@@ -313,6 +313,37 @@ class Screen:
             text = text.split(": ", 1)[1]
         self.state["message"] = text[:110]
         return code
+
+    def setup_wizard(self):
+        """Run `handoff init --wizard` here, in this terminal.
+
+        The wizard asks its own questions on stdin and writes its own stdout, so
+        curses steps out of the way for the whole of it: leaving the screen up
+        would swallow the answers. Nothing in the interface decides what to ask
+        or what to write — this hands over the terminal and takes it back.
+        """
+        if run_is_busy(self.state):
+            self.state["message"] = "a run is in flight; finish it before setup"
+            return True
+        curses.def_prog_mode()
+        curses.endwin()
+        try:
+            code = handoff_live("init", "--wizard")
+        finally:
+            curses.reset_prog_mode()
+            self.stdscr.keypad(True)
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
+            # Re-init the palette: the pairs were lost with the screen.
+            self.state["style"] = None
+            self.stdscr.erase()
+            self.stdscr.refresh()
+            self.request_load()
+        self.state["message"] = ("setup finished — status reloaded" if code == 0
+                                 else f"setup exited {code}")
+        return True
 
     def other_keys(self, key):
         screen = self.stdscr
@@ -345,6 +376,8 @@ class Screen:
 
             threading.Thread(target=check, daemon=True).start()
             return True
+        if key == ord("w"):
+            return self.setup_wizard()
         if key == ord("p"):
             code, out, _err = handoff("prune")
             self.request_load()

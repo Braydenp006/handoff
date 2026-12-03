@@ -209,6 +209,35 @@ cmd_config() {
     branch_prefix)
       write_cfg --arg v "$value" '.branch_prefix = $v'
       ;;
+    forbidden | refuse_if_exists)
+      # A list of paths, comma or space separated. It describes one repository
+      # (a prefix match against the worker's writes), so it never travels in the
+      # machine file. An empty value restores the shipped default instead of
+      # leaving nothing protected.
+      [[ "$user" -eq 1 ]] && {
+        echo "error: $key describes one repo; set it in <repo>/.handoff.json" >&2
+        exit 3
+      }
+      case "$value" in
+      /*)
+        echo "error: $key takes paths relative to the repo root, got: $value" >&2
+        exit 3
+        ;;
+      esac
+      if [[ -z "$value" ]]; then
+        if [[ "$key" == "forbidden" ]]; then
+          write_cfg '.forbidden = [".handoff.json"]'
+        else
+          write_cfg '.refuse_if_exists = []'
+        fi
+      else
+        write_cfg --arg k "$key" --arg v "$value" '
+          ($v | gsub("[;,]" ; " ") | split(" ")
+           | map(gsub("^ +| +$"; ""))
+           | map(select(length > 0))) as $paths
+          | .[$k] = $paths'
+      fi
+      ;;
     timeouts.worker)
       write_cfg --argjson v "$(number "$value" timeouts.worker)" '.timeouts.worker = $v'
       ;;
@@ -275,6 +304,15 @@ cmd_config() {
           '.credits = ((.credits // {}) + {($k): ((.credits[$k] // {}) + {($f): $v})})'
       fi
       ;;
+    setup.completed_at)
+      # The one mark the wizard leaves: this machine has been through it once,
+      # so the first run of `handoff` opens the interface instead of the wizard.
+      [[ "$user" -eq 1 ]] || {
+        echo "error: setup is a fact about this machine; add --user" >&2
+        exit 3
+      }
+      write_cfg --arg v "$value" '.setup = ((.setup // {}) + {completed_at: $v})'
+      ;;
     quota.mode)
       case "$value" in
       local | live) write_cfg --arg v "$value" '.quota.mode = $v' ;;
@@ -329,10 +367,12 @@ cmd_config() {
       ;;
     *)
       echo "error: unknown key: $key" >&2
-      echo "       keys: default_worker, branch_prefix, timeouts.worker, timeouts.accept," >&2
+      echo "       keys: default_worker, branch_prefix, forbidden, refuse_if_exists," >&2
+      echo "             timeouts.worker, timeouts.accept," >&2
       echo "             continue.rounds, continue.budget, warnings.files," >&2
       echo "             warnings.cache_read_tokens, preflight.max_lines," >&2
       echo "             preflight.max_read_only, quota.mode, quota.ttl," >&2
+      echo "             setup.completed_at (--user)," >&2
       echo "             credits.<worker|provider>.{monthly_usd,used_usd,reset_day,note}" >&2
       echo "             workers.<name>.{model,command,provider,effort,max_turns,max_price,enabled}" >&2
       exit 3

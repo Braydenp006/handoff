@@ -238,6 +238,14 @@ def view_overview(doc, state=None, width=100):
         ("doctor", doctor_summary(diag)),
     ]
     lines += facts(pairs, width)
+    # Setup is the one thing a run cannot work around, so it is said before the
+    # checks that merely warn (§5: the wizard is resumable, and visible).
+    setup = doc.get("setup") or {}
+    if not setup.get("completed"):
+        lines.append(S_WARN + "      setup is not finished: press 6 then w, "
+                              "or run handoff init")
+        for need in setup.get("needs") or []:
+            lines.append(S_DIM + f"        - {need}")
     for check in (diag.get("checks") or []) if diag else []:
         if check.get("status") != "ok":
             mark = S_WARN if check.get("status") == "warn" else S_BAD
@@ -421,9 +429,12 @@ def view_history(doc, state=None, width=100):
 def view_settings(doc, state=None, width=100):
     cfg = doc.get("config") or {}
     git = doc.get("git") or {}
+    setup = doc.get("setup") or {}
     lines = ["", section("settings", width),
              S_DIM + "    read-only: edit with `handoff config set <key> <value>` "
-                     "or the file, then press r", ""]
+                     "or the file, then press r",
+             S_DIM + "    w runs the setup wizard again (handoff init): workers, "
+                     "models, allowances, paths", ""]
     pairs = [("path", cfg.get("path") or "-")]
     if cfg.get("valid"):
         timeouts = cfg.get("timeouts") or {}
@@ -440,7 +451,15 @@ def view_settings(doc, state=None, width=100):
             pairs.append(("refuse", " ".join(refuse)))
     else:
         pairs.append(("state", "no valid config — handoff init writes one"))
+    if setup.get("completed"):
+        pairs.append(("setup", f"done {setup.get('completed_at') or ''}".strip()))
+    else:
+        needs = setup.get("needs") or []
+        pairs.append(("setup", "not finished — press w"
+                               + (f", {len(needs)} left" if needs else "")))
     lines += facts(pairs, width, label=15)
+    for need in ([] if setup.get("completed") else setup.get("needs") or []):
+        lines.append(S_DIM + f"                  - {need}")
     lines += ["", section("worktrees", width)]
     worktrees = git.get("worktrees") or []
     if not worktrees:
@@ -468,13 +487,6 @@ def view_planned(doc, state=None, width=100):
         "  Recommend       pick a worker for a task by what it has measured. The",
         "                  benchmark data exists (tab 5); nothing reads it back into",
         "                  default_worker yet, and one sweep is not evidence.",
-        "  Wizard          `handoff init` step by step, resumable and idempotent.",
-        "                  Today init writes the config and doctor checks it. It",
-        "                  should also ask which plan each worker is on, the",
-        "                  monthly allowance and its reset day (credits.<key>.*),",
-        "                  since that figure can only come from you - and offer",
-        "                  the optional helper for agy: antigravity-usage",
-        "                  (npm install -g antigravity-usage, then its login).",
         "",
         "  Quotas are built: see the quota section of tab 1 (and tab 2 for the",
         "  selected worker). It shows only what a CLI actually reports. vibe and",
@@ -482,8 +494,9 @@ def view_planned(doc, state=None, width=100):
         "  OpenRouter credits), claude with its usage endpoint. agy needs the",
         "  antigravity-usage helper installed and logged in; copilot is the one",
         "  stated gap, and a typed credits.* figure covers it.",
-        S_DIM + "    Next in the design: the wizard, then savings and",
-        S_DIM + "    recommendations.",
+        S_DIM + "    The layout is the design's; what is left of the content is",
+        S_DIM + "    above. `handoff init` (or w in Settings) is the wizard, and",
+        S_DIM + "    tab 5 is the benchmark view.",
     ]
 
 
