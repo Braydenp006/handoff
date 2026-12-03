@@ -149,7 +149,8 @@ Every repo needs a tracked `.handoff.json` at its root:
   names more than `max_read_only` entries. `Scope:` is required, and any
   `Requires:` command is checked before branching.
 
-Add `.handoff/` to `.gitignore`; it holds briefs, reports and `usage.csv`.
+Add `.handoff/` to `.gitignore`; it holds briefs, reports, `usage.csv`, the
+run artifacts under `runs/<branch>/` and the worktrees under `worktrees/`.
 `examples/.handoff.json` is a starting point.
 
 For students you can get copilot, and agy integration for free using your student
@@ -188,7 +189,10 @@ Options:
 - `--timeout <seconds>`, `--accept-timeout <seconds>`
 - `--continue-rounds <n>`, `--continue-budget <seconds>` — resume a capped
   worker (agy and vibe only)
-- `--sandbox` (agy), `--dirty-ok`, `--dry-run`
+- `--commit` (commit on the handoff branch after a passing acceptance),
+  `--dry-run`
+- `--sandbox` (agy), `--dirty-ok` (accepted and ignored; a run no longer needs a
+  clean tree)
 - `--json` — one JSON object instead of the prose report
 
 `--dry-run` resolves the config and prints the plan without spending quota.
@@ -208,19 +212,63 @@ only once, after the last round. The report gains a `rounds:` line and a
    present, every `Requires:` command exists, the brief is within the lint
    limits, and `Scope:` names no forbidden path.
 2. Refuses to run while any `refuse_if_exists` path is present.
-3. Creates `handoff/<slug>` (or reuses the current handoff branch) and records
-   a tree snapshot in `.handoff/base-<branch>`.
+3. Creates `handoff/<slug>` in its own git worktree under
+   `.handoff/worktrees/` (or reuses that worktree for a revision). Your working
+   tree is never switched, so two handoffs can run at once.
 4. Runs the worker with `share/worker-card.md` in front of the brief and git
    hooks that refuse commit and push. With `--continue-rounds`, a worker that
    stops at a turn or time cap is resumed in the same session, up to the round
    and total-time budget; quota, auth and hard worker errors are never resumed.
-5. Diffs the tree against the snapshot, checks for forbidden paths, checks that
-   `share/` was not changed during the run, compares the worker's
-   `files_changed` with the diff, then runs the `Acceptance:` command once.
+5. Diffs the worktree against the snapshot, checks for forbidden paths, checks
+   that `share/` was not changed during the run, compares the worker's
+   `files_changed` with the diff, then runs the `Acceptance:` command once, in
+   the worktree.
 6. Appends a row to `.handoff/usage.csv` and prints a compact report ending in
    `HANDOFF: OK` or `HANDOFF: FAILED <code> <reason>`.
 
-It never commits, merges or pushes. The user does that after reviewing.
+It never commits, merges or pushes unless `--commit` is passed. The user does
+that after reviewing.
+
+## Worktrees
+
+Each handoff branch lives in its own checkout:
+
+```text
+your tree            .handoff/worktrees/handoff_change-hello/
+  master (untouched)   handoff/change-hello
+  your uncommitted     the worker's edits, uncommitted
+  work                 acceptance log, report, last-run.json
+```
+
+Because of that:
+
+- your branch, index and uncommitted work are never touched — the worker starts
+  from the commit, not from your scratch edits;
+- two handoffs in one repo no longer collide, and `--continue-rounds` stays
+  inside the same directory;
+- a revision (same `--branch`, or `--conversation`) reuses that worktree, so it
+  still sees the previous round's uncommitted changes.
+
+Review and finish in the worktree:
+
+```bash
+git -C .handoff/worktrees/handoff_change-hello diff
+git -C .handoff/worktrees/handoff_change-hello add -A
+git -C .handoff/worktrees/handoff_change-hello commit -m "restyle conflict screen"
+git merge handoff/change-hello
+```
+
+Or pass `--commit` and the harness commits for you on the handoff branch after a
+passing acceptance, leaving only `git merge handoff/<slug>`. Without
+`--commit`, the report's `next:` line prints the exact commands.
+
+Worktrees pile up, one per brief. `handoff prune` removes the ones whose work is
+committed and keeps the ones with uncommitted changes (it refuses to throw work
+away unless you pass `--force`); the branches themselves are always kept.
+
+A branch created before worktree isolation has no worktree and cannot be
+reopened in place — the harness says so and prints the `git worktree add` command
+instead of silently reusing it.
 
 ## Report
 
@@ -246,9 +294,9 @@ HANDOFF: FAILED 1 acceptance
 ```
 
 `--json` replaces the prose with one object: `verdict`, `exit_code`, `reason`,
-`branch`, `worker`, `model`, `acceptance`, `changed` (paths), `files_changed`
-(count), `tokens`, `duration_s`, `steps`, `cost_usd`, `rounds`, `warnings`,
-`summary` and `conversation`. Setup failures print a smaller object with
+`branch`, `worktree`, `commit`, `worker`, `model`, `acceptance`, `changed`
+(paths), `files_changed` (count), `tokens`, `duration_s`, `steps`, `cost_usd`,
+`rounds`, `warnings`, `summary` and `conversation`. Setup failures print a smaller object with
 `verdict`, `exit_code` and `reason`; the diagnostic stays on stderr.
 
 ## Exit codes
@@ -266,7 +314,8 @@ HANDOFF: FAILED 1 acceptance
 This is a workflow gate, not a sandbox. Workers run with their non-interactive
 permission flags on a branch, with a clean tree and protected paths refused.
 The harness hashes `share/` before and after each run, so a worker that edits
-the worker card, hooks or schema is caught. The git hooks are a speed bump, not
+the worker card, hooks or schema is caught. A worktree isolates the checkout,
+not the disk: a worker can still write outside it through an absolute path. The git hooks are a speed bump, not
 a security boundary: a determined worker could unset them. Use a container or
 VM if the code is untrusted, and never put real user data in a repo that is
 handed to an outside model.
@@ -301,4 +350,6 @@ writes, no-op runs, worker failure, report-vs-diff warnings,
 `refuse_if_exists`, missing `Requires:` commands, preflight lint, `--json`
 (including early failures), `--dry-run`, shared-harness tampering, auto-continue
 (the round cap, hard errors, a missing conversation id, and vibe's resume), the
-`handoff-report` summary, and `doctor`/`init`.
+`handoff-report` summary, `doctor`/`init`, and worktree isolation (the user's
+tree untouched, revision reuse, `--commit`, two runs in parallel, a legacy
+branch, and `prune`).

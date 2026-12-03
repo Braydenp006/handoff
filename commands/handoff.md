@@ -99,32 +99,53 @@ after a run: over a million means the worker explored far more than it needed.
 `handoff-report` ranks runs by token use and lists recent failures, which is
 the quickest way to see whether a worker is getting cheaper over time.
 
-The wrapper runs workers with their non-interactive permission flags. Only use
-it in a trusted repo, on a handoff branch, with a clean tree. It refuses to run
-while a path listed in `refuse_if_exists` exists, unless the matching
-`allow_refuse_env` variable is set for sample data only.
+The wrapper runs workers with their non-interactive permission flags, in a git
+worktree of its own under `.handoff/worktrees/`, so your working tree is never
+switched and two handoffs can run at once. Only use it in a trusted repo: a
+worktree isolates the checkout, not the disk.
+
+The wrapper refuses to run while a path listed in `refuse_if_exists` exists,
+unless the matching `allow_refuse_env` variable is set for sample data only.
 
 ## 3. Review before accepting
 
-Do not trust the summary; the diff and the tests are the truth.
+Do not trust the summary; the diff and the tests are the truth. The edits are
+uncommitted in the run's own worktree, so review there:
 
-- `git diff` the branch and check every changed file against the brief.
+```bash
+git -C .handoff/worktrees/handoff_<slug> diff
+```
+
+- Check every changed file against the brief.
 - Read the warnings: the harness cross-checks the worker's `files_changed` list
   against the tree diff and flags reported-but-unchanged and changed-but-
   unreported files.
-- Run the acceptance command yourself, even if the report says PASS.
+- Run the acceptance command yourself, in that worktree, even if the report says
+  PASS.
 - Look for out-of-scope edits, debug leftovers, missing error handling and weak
   tests. A test that only asserts what the code already does is not a test.
-- Check `git status` for untracked files and `git log` for commits; the worker
-  must not commit.
+- Check `git status` and `git log` in the worktree; the worker must not commit.
 - Stop if anything under a protected path was touched.
+
+To finish, commit in the worktree and merge, or pass `--commit` on a run you
+trust and the harness makes that commit itself after a passing acceptance:
+
+```bash
+git -C .handoff/worktrees/handoff_<slug> add -A
+git -C .handoff/worktrees/handoff_<slug> commit -m "<what changed>"
+git merge handoff/<slug>
+```
+
+`handoff prune` removes the worktrees whose work is already committed and keeps
+the rest, so the directory does not grow one checkout per brief forever.
 
 ## 4. Accept or revise
 
 If it passes, stop and tell the user the branch name, what changed and the
 commands to commit and merge. **Do not commit, merge, push or delete the branch:
 the user does that when they choose.** The worker cannot commit either (git
-hooks refuse it).
+hooks refuse it); the only exception is `--commit`, which the user has to ask
+for, and which commits on the handoff branch after a passing acceptance.
 
 If it fails: one revision round, using the conversation id from the report:
 
