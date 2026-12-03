@@ -1078,14 +1078,92 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# Savings is measured, not tabled: the baseline is what claude reported for the
+# same brief in the same sweep, and a figure is claimed only where both sides
+# reported a cost and both passed. The fake claude makes this the one test that
+# runs the claude adapter end to end — which is how its parse was found broken
+# (`$subtype` instead of `.subtype`, so every run was a worker failure with no
+# tokens and no cost).
+savings_repo="$(new_repo)"
+savings_brief="$(write_brief 'grep -qx done hello.txt')"
+set +e
+(cd "$savings_repo" && FAKE_MODE=ok FAKE_COST=0.02 FAKE_CLAUDE_COST=0.50 \
+  PATH="$FAKE_BIN:$PATH" "$HANDOFF" benchmark --workers agy,vibe,claude "$savings_brief" \
+  >"$savings_repo/out.txt" 2>&1)
+rc=$?
+set -e
+savings_json="$(cd "$savings_repo" && "$HANDOFF" benchmark show --json 2>/dev/null)"
+if [[ "$rc" -eq 0 ]] &&
+  jq -e '.baseline.worker == "claude" and .baseline.samples == 1
+    and (.baseline.cost_usd > 0.49 and .baseline.cost_usd < 0.51)
+    and ([.combos[] | select(.worker == "vibe") | .savings.usd][0] | . > 0.47 and . < 0.49)
+    and ([.combos[] | select(.worker == "vibe") | .savings.percent] == [96])
+    and ([.combos[] | select(.worker == "claude") | .savings.reason] == ["claude is the baseline"])
+    and ([.combos[] | select(.worker == "agy") | .savings.usd] == [null])
+    and ([.combos[] | select(.worker == "claude") | .cost.usd][0] | . > 0.49)' \
+    <<<"$savings_json" >/dev/null 2>&1 &&
+  grep -qE 'vibe +default +1 +1/1 .* \$0\.02 +\+\$0\.48' "$savings_repo/out.txt" &&
+  grep -qE 'claude +default +1 +1/1 .* \$0\.50 +base' "$savings_repo/out.txt" &&
+  grep -qF 'baseline: claude reported $0.50 per sample' "$savings_repo/out.txt" &&
+  grep -qF 'n/a because: this worker reported no cost' "$savings_repo/out.txt"; then
+  printf 'ok   %s\n' "benchmark savings against a measured claude baseline"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL benchmark savings against a measured claude baseline: exit %s\n' "$rc"
+  printf '%s\n' "$savings_json" | jq -c '{baseline, combos: [.combos[] | {worker, cost, savings}]}' 2>/dev/null | sed 's/^/    /'
+  sed 's/^/    /' "$savings_repo/out.txt"
+  FAIL=$((FAIL + 1))
+fi
+
+# The tab shows the same column, and the baseline it was measured against.
+savings_view="$(cd "$savings_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump benchmarks 2>&1)"
+if grep -qE 'vibe +default +1 +1/1 .* +\$0\.02 +\+\$0\.48' <<<"$savings_view" &&
+  grep -qE 'claude +default +1 +1/1 .* +\$0\.50 +base' <<<"$savings_view" &&
+  grep -qF '$0.50/sample' <<<"$savings_view" &&
+  grep -qF "saved" <<<"$savings_view"; then
+  printf 'ok   %s\n' "tui benchmarks view shows the saving"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui benchmarks view shows the saving\n'
+  printf '%s\n' "$savings_view" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A cheaper failure is not a saving: claude reports a cost, does nothing and fails
+# acceptance, so nothing is claimed for the worker that passed.
+set +e
+(cd "$savings_repo" && FAKE_MODE=ok FAKE_COST=0.02 FAKE_CLAUDE_COST=0.50 FAKE_CLAUDE_NOOP=1 \
+  PATH="$FAKE_BIN:$PATH" "$HANDOFF" benchmark --workers vibe,claude "$savings_brief" \
+  >"$savings_repo/worse.txt" 2>&1)
+rc=$?
+set -e
+worse_json="$(cd "$savings_repo" && "$HANDOFF" benchmark show --json 2>/dev/null)"
+if [[ "$rc" -eq 1 ]] &&
+  jq -e '([.combos[] | select(.worker == "vibe") | .savings.usd] == [null])
+    and (([.combos[] | select(.worker == "vibe") | .savings.reason][0])
+         | startswith("quality differs"))' <<<"$worse_json" >/dev/null 2>&1 &&
+  grep -qF 'n/a because: quality differs: 1/1 passed here, 0/1 with claude' \
+    "$savings_repo/worse.txt" &&
+  (cd "$savings_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump benchmarks 2>/dev/null) \
+    | grep -qF 'quality differs'; then
+  printf 'ok   %s\n' "benchmark claims no saving for cheaper work that failed"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL benchmark claims no saving for cheaper work that failed: exit %s\n' "$rc"
+  printf '%s\n' "$worse_json" | jq -c '{combos: [.combos[] | {worker, passed, savings}]}' 2>/dev/null | sed 's/^/    /'
+  sed 's/^/    /' "$savings_repo/worse.txt"
+  FAIL=$((FAIL + 1))
+fi
+
 # The Benchmarks tab is a view over two core calls: the list, and the selected
 # sweep's own aggregation. These dumps prove it renders those numbers instead of
 # recomputing them — including the ledger verdict and a cost nobody reported.
 bench_view_out="$(cd "$bench_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump benchmarks 2>&1)"
 if grep -qF "$bench_id" <<<"$bench_view_out" &&
   grep -qF "4/4" <<<"$bench_view_out" &&
+  grep -qF "no claude sample with a reported cost in this sweep" <<<"$bench_view_out" &&
   grep -qE 'agy +m1 +1 +1/1 .* - +DIFFERS' <<<"$bench_view_out" &&
-  grep -qE 'vibe +m1 +1 +1/1 .* \$0\.00 +DIFFERS' <<<"$bench_view_out" &&
+  grep -qE 'vibe +m1 +1 +1/1 .* \$0\.00 +- +DIFFERS' <<<"$bench_view_out" &&
   grep -qF "ledger is the usage.csv row for the same branch" <<<"$bench_view_out"; then
   printf 'ok   %s\n' "tui benchmarks view renders the core's table"
   PASS=$((PASS + 1))

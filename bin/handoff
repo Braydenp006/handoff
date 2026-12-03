@@ -145,8 +145,11 @@ Subcommands:
                         adds .handoff/benchmarks/<id>/ and one table (pass rate,
                         median time, tokens, cost). Cost says n/a unless the
                         worker reported one, and every sample is cross-checked
-                        against its usage.csv row. Exits 0 when every sample
-                        passed, else the worst code a run can return.
+                        against its usage.csv row. Include claude in --workers
+                        and each row also says what it saved against claude on
+                        the same brief: measured on both sides, and only where
+                        both reported a cost and both passed. Exits 0 when every
+                        sample passed, else the worst code a run can return.
                           --workers a,b     who runs (default: the config's
                                             default_worker)
                           --models x,y      one column per model, same list for
@@ -1883,6 +1886,18 @@ bench_update_run() { # <benchmark dir> <index> <patch object>
 
 # bench_doc <repo> <benchmark dir> -> the whole benchmark as one object.
 #
+# Savings is what the same brief cost claude in this same sweep, minus what a
+# worker reported for it. Three conditions, and all three are the point:
+#
+#   1. Measured, never tabled. The baseline is claude's own reported cost (the
+#      median across its samples); there is no price list in this project, so a
+#      worker with no reported cost has no saving, and neither does a sweep with
+#      no claude sample.
+#   2. Only where the work compares. A worker that passed nothing is cheaper than
+#      claude for the wrong reason, so a saving is claimed only when both sides
+#      passed every sample they finished ($clean and $base_clean).
+#   3. Never a projection. The figure is per sample, not "this month".
+#
 # The manifest says what was asked; every number is recomputed here from the
 # stored run objects, so a hand-edited manifest cannot inflate a result. Each
 # sample is joined to its `usage.csv` row (by branch, which is unique per sample)
@@ -1939,13 +1954,6 @@ bench_doc() {
         elif ($n % 2) == 1 then $s[(($n - 1) / 2) | floor]
         else (($s[$n / 2 - 1] + $s[$n / 2]) / 2) end;
     def round1: if . == null then null else (((. * 10) | round) / 10) end;
-    def pad($n): . as $s | if ($s | length) >= $n then $s[0:$n] else $s + (" " * ($n - ($s | length))) end;
-    def lpad($n): . as $s | if ($s | length) >= $n then $s[0:$n] else (" " * ($n - ($s | length))) + $s end;
-    def line($w; $m; $n; $pass; $med; $tok; $cost; $csv):
-      "  " + ($w | pad(9)) + ($m | pad(24)) + ($n | lpad(3)) + ($pass | lpad(7))
-      + ($med | lpad(9)) + ($tok | lpad(9)) + ($cost | lpad(10)) + "  " + $csv;
-    def money: if . == null then "n/a" else (.*100|round) as $c
-        | "$\(($c/100)|floor).\(($c%100) as $f | if $f < 10 then "0\($f)" else "\($f)" end)" end;
 
     ($ledger | split("\n") | map(select(length > 0) | split("\t")
       | {branch: .[0], acceptance: (.[1] // "")})) as $csv
@@ -1971,6 +1979,12 @@ bench_doc() {
                                    == (($r.acceptance.result // "") | startswith("PASS")) end)}
           })) as $runs
     | ($runs | map(select(.cost_reported == true and .cost_usd != null) | .cost_usd)) as $costs
+    | ($runs | map(select(.worker == "claude" and .cost_reported == true
+                          and .cost_usd != null))) as $baseline_runs
+    | ($baseline_runs | map(.cost_usd) | median) as $base_cost
+    | ($baseline_runs | map(select(.verdict != null)) | length) as $base_done
+    | ($baseline_runs | map(select(.verdict == "OK")) | length) as $base_ok
+    | ($base_done > 0 and $base_ok == $base_done) as $base_clean
     | {
         id: $man.id, brief: $man.brief, title: ($man.brief_title // ""),
         base: $man.base, started_at: $man.started_at, finished_at: $man.finished_at,
@@ -1992,10 +2006,33 @@ bench_doc() {
                 median_rounds: ($g | map(select(.rounds != null) | .rounds) | median),
                 median_files: ($g | map(select(.files_changed != null) | .files_changed) | median),
                 cost: (if ($c | length) == 0 then {known: false, usd: null, reported: 0}
-                       else {known: true, usd: (($c | median) | round1), reported: ($c | length)} end),
+                       else {known: true, usd: ($c | median), reported: ($c | length)} end),
                 branches: ($g | map(.branch)),
                 ledger_rows: ($g | map(.ledger.rows) | add),
-                ledger_disagrees: ($g | map(select(.ledger.agrees == false)) | length)
+                ledger_disagrees: ($g | map(select(.ledger.agrees == false)) | length),
+                savings: (
+                  ($g | map(select(.cost_reported == true and .cost_usd != null))
+                     | map(.cost_usd) | median) as $my_cost
+                  | (($done | length) > 0 and ($ok | length) == ($done | length)) as $clean
+                  | {
+                      baseline_usd: $base_cost,
+                      usd: (if $base_cost == null or $my_cost == null
+                               or (($clean and $base_clean) | not) then null
+                            else ($base_cost - $my_cost) end),
+                      percent: (if $base_cost == null or $my_cost == null
+                                   or $base_cost <= 0
+                                   or (($clean and $base_clean) | not) then null
+                                else (((($base_cost - $my_cost) / $base_cost) * 100)
+                                      | round) end),
+                      reason: (if $g[0].worker == "claude" then "claude is the baseline"
+                               elif $base_cost == null
+                                 then "no claude sample with a reported cost in this sweep"
+                               elif $my_cost == null then "this worker reported no cost"
+                               elif (($clean and $base_clean) | not)
+                                 then "quality differs: \(($ok | length))/\(($done | length)) passed here, \($base_ok)/\($base_done) with claude"
+                               else "" end)
+                    }
+                )
               })),
         totals: {
           runs: ($runs | length),
@@ -2005,9 +2042,19 @@ bench_doc() {
           errors: ($runs | map(select(.verdict != null and .verdict != "OK"
                                      and (.exit_code // 0) != 1)) | length),
           cost: (if ($costs | length) == 0 then {known: false, usd: null}
-                 else {known: true, usd: (($costs | add) | round1)} end),
+                 else {known: true, usd: ($costs | add)} end),
           ledger_rows: ($runs | map(.ledger.rows) | add),
           ledger_disagrees: ($runs | map(select(.ledger.agrees == false)) | length)
+        },
+        baseline: {
+          worker: "claude",
+          samples: ($baseline_runs | length),
+          cost_usd: $base_cost,
+          quality_ok: $base_clean,
+          reason: (if ($baseline_runs | length) == 0 then
+                     "no claude sample in this sweep: add claude to --workers"
+                   elif $base_cost == null then "claude reported no cost"
+                   else "" end)
         }
       }
   ' "$tmp/pairs.jsonl" || rc=$?
@@ -2022,11 +2069,21 @@ bench_render() { # <doc>
   printf '%s' "$1" | jq -r '
     def pad($n): . as $s | if ($s | length) >= $n then $s[0:$n] else $s + (" " * ($n - ($s | length))) end;
     def lpad($n): . as $s | if ($s | length) >= $n then $s[0:$n] else (" " * ($n - ($s | length))) + $s end;
-    def line($w; $m; $n; $pass; $med; $tok; $cost; $csv):
+    def line($w; $m; $n; $pass; $med; $tok; $cost; $saved; $csv):
       "  " + ($w | pad(9)) + ($m | pad(24)) + ($n | lpad(3)) + ($pass | lpad(7))
-      + ($med | lpad(9)) + ($tok | lpad(9)) + ($cost | lpad(10)) + "  " + $csv;
+      + ($med | lpad(9)) + ($tok | lpad(9)) + ($cost | lpad(10)) + ($saved | lpad(7))
+      + "  " + $csv;
     def money: if . == null then "n/a" else (.*100|round) as $c
         | "$\(($c/100)|floor).\(($c%100) as $f | if $f < 10 then "0\($f)" else "\($f)" end)" end;
+    # A saving keeps its sign and its unavailability: cheaper is +, dearer is -,
+    # and a number nobody published stays n/a rather than becoming 0.
+    def signed:
+      if . == null then "n/a"
+      else (.*100|round) as $c
+        | (if $c < 0 then -$c else $c end) as $a
+        | (if $c > 0 then "+$" elif $c < 0 then "-$" else "$" end)
+          + "\((($a/100)|floor)).\(($a%100) as $f | if $f < 10 then "0\($f)" else "\($f)" end)"
+      end;
 
     "benchmark \(.id)",
     "  brief:   \(.brief)",
@@ -2034,17 +2091,30 @@ bench_render() { # <doc>
     "  ran:     \(.totals.finished)/\(.totals.runs) samples, \(.totals.passed) passed, "
       + "\(.totals.acceptance_failed) acceptance failed, \(.totals.errors) error(s)",
     "",
-    line("worker"; "model"; "n"; "pass"; "median"; "tokens"; "cost"; "ledger"),
+    line("worker"; "model"; "n"; "pass"; "median"; "tokens"; "cost"; "saved"; "ledger"),
     (.combos[] | line(.worker; .model; (.samples | tostring);
       "\(.passed)/\(.finished)\(if .finished < .samples then "*" else "" end)";
       (if .median_duration_s == null then "-" else "\(.median_duration_s)s" end);
       (if .median_total_tokens == null then "-" else "\(.median_total_tokens | floor)" end);
       (if .cost.known then (.cost.usd | money) else "n/a" end);
+      (if .savings.reason == "claude is the baseline" then "base"
+       else (.savings.usd | signed) end);
       (if .ledger_rows == 0 then "no row" elif .ledger_disagrees > 0 then "DIFFERS" else "agrees" end))),
     "",
     "  tokens: median total per sample; cost: what the worker reported (n/a when",
     "  it reported none); ledger: the usage.csv row for the same branch, which must",
     "  agree with the stored result.",
+    (if .baseline.cost_usd == null
+     then "  baseline: n/a - " + (.baseline.reason // "no claude baseline")
+     else "  baseline: claude reported " + (.baseline.cost_usd | money)
+          + " per sample (" + (.baseline.samples | tostring) + " sample(s))"
+     end),
+    "  saved:   that baseline minus this row, claimed only where both sides",
+    "  reported a cost and both passed every sample they finished.",
+    (([.combos[] | .savings.reason
+       | select(. != "" and . != "claude is the baseline")] | unique) as $why
+     | if ($why | length) == 0 then empty
+       else "  n/a because: " + ($why | join("; ")) end),
     (if (.combos | map(select(.finished < .samples)) | length) > 0
      then "  * an unfinished sample: the sweep stopped before it ran" else empty end),
     (if .totals.ledger_disagrees > 0

@@ -68,9 +68,9 @@ S_HEAD, S_OK, S_BAD, S_WARN, S_DIM, S_STRONG = "\x01\x02\x03\x04\x05\x06"
 MARKS = (S_HEAD, S_OK, S_BAD, S_WARN, S_DIM, S_STRONG)
 
 UNICODE = {"rule": "─", "sep": "│", "dot": "·", "ell": "…", "tri": "▸",
-           "full": "█", "empty": "░"}
+           "full": "█", "empty": "░", "times": "×"}
 ASCII = {"rule": "-", "sep": "|", "dot": "-", "ell": "...", "tri": ">",
-         "full": "#", "empty": "."}
+         "full": "#", "empty": ".", "times": "x"}
 
 
 _ASCII_ONLY = None
@@ -321,6 +321,23 @@ def money(value, known=True):
         return f"${float(value):.2f}"
     except (TypeError, ValueError):
         return "-"
+
+
+def delta_money(value):
+    """A saving keeps its sign: cheaper is +, dearer is -, unknown is -.
+
+    Deliberately not `money()`: a figure nobody published must not become $0.00,
+    and a negative saving is information, not an error.
+    """
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return "-"
+    if value > 0:
+        return f"+${value:.2f}"
+    if value < 0:
+        return f"-${abs(value):.2f}"
+    return "$0.00"
 
 
 def seconds(value):
@@ -811,6 +828,23 @@ def sweep_plan(brief, workers):
         return None, f"plan is not JSON: {exc}"
 
 
+def baseline_fact(detail, g):
+    """What the savings were measured against, in one short phrase.
+
+    The long reason lives in the `n/a because:` line: a fact cell is clipped to
+    its column, and half a sentence is worse than a short one.
+    """
+    base = detail.get("baseline") or {}
+    if base.get("cost_usd") is not None:
+        text = money(base.get("cost_usd"), True) + f"/sample {g['dot']} claude"
+        if (base.get("samples") or 0) > 1:
+            text += f" {g['times']}{base.get('samples')}"
+        return text
+    if not base.get("samples"):
+        return "n/a " + f"{g['dot']} no claude sample"
+    return "n/a " + f"{g['dot']} claude reported no cost"
+
+
 def view_benchmarks(doc, state=None, width=100):
     """The list of sweeps, then the selected one: pass rate, time, cost, ledger."""
     state = state or {}
@@ -938,6 +972,7 @@ def view_benchmarks(doc, state=None, width=100):
         ("failed", f"{failed}" + (" (see the table)" if failed else "")),
         ("cost", money(cost.get("usd"), cost.get("known"))
          + ("" if cost.get("known") else " (unreported)")),
+        ("baseline", baseline_fact(detail, g)),
     ]
     if int(totals.get("acceptance_failed") or 0):
         pairs.append(("acceptance", f"{totals.get('acceptance_failed')} failed"))
@@ -971,13 +1006,23 @@ def view_benchmarks(doc, state=None, width=100):
             seconds(combo.get("median_duration_s")),
             human(combo.get("median_total_tokens")),
             money(c.get("usd"), c.get("known")),
+            ("base" if (combo.get("savings") or {}).get("reason") == "claude is the baseline"
+             else delta_money((combo.get("savings") or {}).get("usd"))),
             "DIFFERS" if disagrees else ("no row" if not rows_total else "agrees"),
         ]))
     lines += [""] + table(
-        ["worker", "model", "n", "pass", "median", "tokens", "cost", "ledger"],
-        rows, aligns="llrrrrl", width=width)
+        ["worker", "model", "n", "pass", "median", "tokens", "cost", "saved", "ledger"],
+        rows, aligns="llrrrrrl", width=width)
+    reasons = sorted({(combo.get("savings") or {}).get("reason") or ""
+                      for combo in detail.get("combos") or []}
+                     - {"", "claude is the baseline"})
+    if reasons:
+        lines.append(S_DIM + "    n/a because: "
+                     + clip("; ".join(reasons), max(20, width - 20)))
     lines += ["", S_DIM + "    cost is what the worker reported: '-' means it "
                           "reported none, $0.00 means it ran free",
+              S_DIM + "    saved is claude's reported cost for the same brief minus this "
+                      "row, where both reported one and both passed",
               S_DIM + "    ledger is the usage.csv row for the same branch, a second "
                       "opinion on the stored result"]
     if unfinished:
@@ -1256,9 +1301,11 @@ def view_planned(doc, state=None, width=100):
         "",
         "  Marketplace     discover and add workers. Today: drop a file in",
         "                  share/workers/, then `handoff config add-worker`.",
-        "  Savings         compare worker cost against Claude-only execution.",
-        "                  Needs a price table and a recommendation: today cost is",
-        "                  only what a worker reported, never an estimate.",
+        "  Savings         the measured half is built: with claude in a sweep,",
+        "                  tab 5 shows what each row saved against claude's own",
+        "                  reported cost for the same brief. The estimated half",
+        "                  needs a dated price table, since a worker that reports",
+        "                  no cost (agy) cannot be compared at all today.",
         "  Recommend       pick a worker for a task by what it has measured. The",
         "                  benchmark data exists (tab 5); nothing reads it back into",
         "                  default_worker yet, and one sweep is not evidence.",

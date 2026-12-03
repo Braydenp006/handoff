@@ -39,7 +39,7 @@ adapter_parse() {
   if [[ -s "$f" ]] && jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
     jq --arg st "$ok" '
       {
-        status: (if (.is_error // false) or (($subtype // "success") != "success")
+        status: (if (.is_error // false) or ((.subtype // "success") != "success")
                  then "ERROR" else $st end),
         response: (.result // ""),
         usage: {
@@ -54,7 +54,7 @@ adapter_parse() {
         cost_usd: (.total_cost_usd // 0),
         model_used: (.model // ""),
         provider: "",
-        outcome: ($subtype // "")
+        outcome: (.subtype // "")
       }' "$f" >"$f.out" 2>/dev/null && mv "$f.out" "$RUN_DIR/last-run.json"
   else
     jq -n --arg st "$ok" --rawfile err "$RUN_DIR/last-run.stderr" \

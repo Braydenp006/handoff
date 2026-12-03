@@ -550,17 +550,23 @@ object per sample — and one table:
 ```text
 benchmark 20261203T052802Z-restyle-conflict-screen
   brief:   .handoff/task.md
-  base:    6d6de49...   repeat: 1   workers: agy, vibe
-  ran:     4/4 samples, 4 passed, 0 acceptance failed, 0 error(s)
+  base:    6d6de49...   repeat: 1   workers: agy, vibe, claude
+  ran:     5/5 samples, 5 passed, 0 acceptance failed, 0 error(s)
 
-  worker   model                     n   pass   median   tokens      cost  ledger
-  agy      gemini-3-pro              1    1/1      41s    18204       n/a  agrees
-  agy      gemini-3-flash            1    1/1      19s     9110       n/a  agrees
-  vibe     mistral-medium            1    1/1      22s    11002     $0.04  agrees
-  vibe     mistral-small             1    1/1      17s     7830     $0.01  agrees
+  worker   model           n   pass   median   tokens      cost  saved  ledger
+  agy      gemini-3-pro    1    1/1      41s    18204       n/a    n/a  agrees
+  agy      gemini-3-flash  1    1/1      19s     9110       n/a    n/a  agrees
+  claude   sonnet-4-5      1    1/1      38s    22871     $0.61   base  agrees
+  vibe     mistral-medium  1    1/1      22s    11002     $0.04 +$0.57  agrees
+  vibe     mistral-small   1    1/1      17s     7830     $0.01 +$0.60  agrees
 ```
 
-Three rules, and they are why this lives in the core rather than in a script
+Include `claude` in `--workers` and the table answers the other question —
+*what would this have cost me if I had not delegated it?* — as a `saved` column:
+claude's own reported cost for the same brief, minus this row's. `base` marks the
+row the others are measured against.
+
+Four rules, and they are why this lives in the core rather than in a script
 beside it:
 
 - **Cost is `n/a` unless the worker reported one.** The core writes `0` into its
@@ -572,6 +578,13 @@ beside it:
 - **`--repeat N` reports medians, not one lucky run.** Pass rate, median time and
   median tokens are computed per worker:model; a sample that never ran is marked
   `*` and counted as unfinished, never as a failure.
+- **A saving is measured, never tabled, and only where the work compares.** The
+  baseline is claude's reported cost in the same sweep — there is no price list
+  in this project, so a worker that reported no cost has no saving, and neither
+  does a sweep without claude. And a worker that is merely cheaper *because it
+  failed* gets `n/a`: a figure is claimed only where both sides reported a cost
+  and both passed every sample they finished, with the reason printed when they
+  did not (`n/a because: quality differs: 1/1 passed here, 0/1 with claude`).
 
 A sweep exits `0` when every sample passed, otherwise with the worst code a run
 can return (`1` acceptance, `2` worker, `4` forbidden). Nothing is spent until
@@ -585,9 +598,15 @@ A sweep leaves one worktree per sample, so the diffs stay reviewable with
 still holds uncommitted work; branches are never deleted for you.
 
 The same table is the management interface's fifth tab (`handoff-tui`, which
-reads `handoff benchmark show --json` rather than recomputing anything). Not
-built yet: savings estimates and worker recommendations, which need this data
-plus a price table and a definition of "better" — the Planned tab says so.
+reads `handoff benchmark show --json` rather than recomputing anything), `saved`
+column included.
+
+What that is not: an estimate for a worker that reports nothing. Comparing agy
+against claude needs a dated price table, and that would turn the first measured
+number in this project into an inferred one, so it is a decision rather than a
+missing feature. Recommendations ("use vibe for UI restyles") need several
+sweeps of the same kind of task plus a definition of *better* than pass/fail.
+The Planned tab says both.
 
 ## Quota
 
@@ -842,10 +861,17 @@ the same object, the cache falling back to the user cache dir outside a repo,
 CLI table and the TUI's Overview and Workers panel.
 
 The Benchmarks tab is covered the same way: `--dump benchmarks` must render the
-core's own table (including a cost nobody reported and a ledger row that
-disagrees), an empty list must say what is missing, and under a pty the `b` →
-brief → plan gate must spend nothing until `y`, after which the sweep's two
-samples and two usage rows exist.
+core's own table (including a cost nobody reported, a ledger row that disagrees
+and the `saved` column), an empty list must say what is missing, and under a pty
+the `b` → brief → plan gate must spend nothing until `y`, after which the sweep's
+two samples and two usage rows exist.
+
+Savings has its own cases, run against a fake `claude`: a baseline of `$0.50`
+gives a `+$0.48` saving for a `$0.02` worker and `base` on claude's own row, a
+sweep without claude says so, a worker that reports no cost is `n/a`, and a
+claude sample that fails acceptance while a cheaper worker passes produces no
+figure at all — only the reason. That fake is also the only test that runs the
+claude adapter end to end, which is how its parser was found broken.
 
 The Run view is covered twice over: `handoff-tui --plan` must be the core's own
 dry run (a plan leaves no worktree and no usage row), and under a pty the

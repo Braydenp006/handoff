@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Minimal fake of `claude -p` for the handoff tests: one JSON result object in the
+# shape share/workers/claude.sh parses, so the cost column — and the savings
+# comparison that is measured against it — can be tested without spending a real
+# subscription.
+set -euo pipefail
+
+if [[ -n "${FAKE_ARGS_FILE:-}" ]]; then
+  printf '%s\n' "${*//$'\n'/ }" >>"$FAKE_ARGS_FILE"
+fi
+
+mode="${FAKE_MODE:-ok}"
+if [[ -n "${FAKE_SLEEP:-}" ]]; then sleep "$FAKE_SLEEP"; fi
+
+case "$mode" in
+fail)
+  echo "fake claude failed" >&2
+  exit 1
+  ;;
+esac
+
+# A no-op claude is how the "cheaper but worse" rule is tested: it reports a cost
+# and does no work, so acceptance fails and no saving may be claimed.
+if [[ -z "${FAKE_CLAUDE_NOOP:-}" ]]; then
+  printf 'done\n' >hello.txt
+fi
+response='{"status":"done","summary":"created hello.txt","files_changed":["hello.txt"],"tests_run":"test -f hello.txt","uncertainties":[]}'
+
+jq -n --arg response "$response" \
+  --argjson cost "${FAKE_CLAUDE_COST:-0.42}" \
+  --arg model "${FAKE_MODEL_USED:-claude-sonnet-4-5}" '{
+    subtype: "success",
+    is_error: false,
+    result: $response,
+    session_id: "fake-claude-1",
+    num_turns: 3,
+    usage: { input_tokens: 9000, cache_read_input_tokens: 2000, output_tokens: 1200 },
+    total_cost_usd: $cost,
+    model: $model
+  }'
