@@ -313,6 +313,61 @@ cmd_config() {
       }
       write_cfg --arg v "$value" '.setup = ((.setup // {}) + {completed_at: $v})'
       ;;
+    prices.*.in | prices.*.out | prices.*.cache_read)
+      # A price is a fact about a model, typed once by the person paying: nothing
+      # here fetches or ships one, so the day it was typed travels with it and the
+      # table shows its age.
+      [[ "$user" -eq 1 ]] || {
+        echo "error: $key is a price for this machine; add --user" >&2
+        exit 3
+      }
+      local prest="${key#prices.}"
+      local pfield="${key##*.}"
+      local pname="${prest%.*}"
+      [[ "$pname" =~ ^[A-Za-z0-9._:/-]+$ ]] || {
+        echo "error: invalid model name in a prices key: ${pname:-<empty>}" >&2
+        exit 3
+      }
+      if [[ -z "$value" ]]; then
+        write_cfg --arg k "$pname" --arg f "$pfield" 'del(.prices[$k][$f])'
+      else
+        write_cfg --arg k "$pname" --arg f "$pfield" \
+          --argjson v "$(number "$value" "$key")" --arg at "$(date -u +%Y-%m-%d)" \
+          '.prices = ((.prices // {}) + {($k): ((.prices[$k] // {})
+             + {($f): $v, unit: "usd_per_mtok", as_of: $at})})'
+      fi
+      ;;
+    currency.code)
+      [[ "$user" -eq 1 ]] || {
+        echo "error: currency is a display setting for this machine; add --user" >&2
+        exit 3
+      }
+      local ccode="${value^^}"
+      [[ "$ccode" =~ ^[A-Z]{3}$ ]] || {
+        echo "error: currency.code takes a three-letter code, got: $value" >&2
+        exit 3
+      }
+      if [[ "$ccode" == "USD" ]]; then
+        # USD is the unit prices are in, so it needs no rate.
+        write_cfg '.currency = (((.currency // {}) + {code: "USD"}) | del(.currency.per_usd, .currency.rate_at))'
+      else
+        write_cfg --arg c "$ccode" '.currency = ((.currency // {}) + {code: $c})'
+      fi
+      ;;
+    currency.per_usd)
+      [[ "$user" -eq 1 ]] || {
+        echo "error: currency is a display setting for this machine; add --user" >&2
+        exit 3
+      }
+      local crate
+      crate="$(number "$value" currency.per_usd)"
+      [[ "$crate" =~ ^[1-9][0-9]*([.][0-9]+)?$ || "$crate" =~ ^0[.][0-9]*[1-9][0-9]*$ ]] || {
+        echo "error: currency.per_usd must be greater than zero, got: $value" >&2
+        exit 3
+      }
+      write_cfg --argjson v "$crate" --arg at "$(date -u +%Y-%m-%d)" \
+        '.currency = ((.currency // {}) + {per_usd: $v, rate_at: $at})'
+      ;;
     quota.mode)
       case "$value" in
       local | live) write_cfg --arg v "$value" '.quota.mode = $v' ;;
@@ -373,6 +428,8 @@ cmd_config() {
       echo "             warnings.cache_read_tokens, preflight.max_lines," >&2
       echo "             preflight.max_read_only, quota.mode, quota.ttl," >&2
       echo "             setup.completed_at (--user)," >&2
+      echo "             prices.<model>.{in,out,cache_read} (--user, usd per Mtok)," >&2
+      echo "             currency.code, currency.per_usd (--user)," >&2
       echo "             credits.<worker|provider>.{monthly_usd,used_usd,reset_day,note}" >&2
       echo "             workers.<name>.{model,command,provider,effort,max_turns,max_price,enabled}" >&2
       exit 3

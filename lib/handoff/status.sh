@@ -161,6 +161,18 @@ cmd_status() {
     completed: ($at != ""),
     needs: ($needs | split("\n") | map(select(length > 0)))}')"
 
+  # The display currency and the models that have a typed price: the two facts a
+  # screen needs to say what a figure is in, and what still has no price at all.
+  local currency_json='{"code":"USD","per_usd":null,"rate_at":null}'
+  local prices_json='{"priced":0,"used":[]}'
+  if [[ -f "$USER_CONFIG" ]]; then
+    currency_json="$(jq -c '{code: (.currency.code // "USD"),
+      per_usd: (.currency.per_usd // null), rate_at: (.currency.rate_at // null)}' \
+      "$USER_CONFIG" 2>/dev/null || printf '%s' "$currency_json")"
+    prices_json="$(jq -c '{priced: ((.prices // {}) | length),
+      used: [(.prices // {}) | keys[]]}' "$USER_CONFIG" 2>/dev/null || printf '%s' "$prices_json")"
+  fi
+
   local version
   version="$(jq -r '.version // "unknown"' "$SHARE_DIR/../.claude-plugin/plugin.json" 2>/dev/null || true)"
   [[ -n "$version" && "$version" != "null" ]] || version="unknown"
@@ -171,6 +183,7 @@ cmd_status() {
     --argjson config "$config_json" --argjson git "$git_json" \
     --argjson usage "$usage" --argjson diagnostics "$diagnostics" \
     --argjson quota "$quota" --argjson setup "$setup_json" \
+    --argjson currency "$currency_json" --argjson prices "$prices_json" \
     --argjson workers "$(printf '%s' "$workers_tsv" | jq -Rn '
       [inputs | select(length > 0) | split("\u001f")
        | {name: .[0], provider: (.[1] // ""), command: .[2], installed: (.[3] == "true"),
@@ -180,7 +193,8 @@ cmd_status() {
     '{version: $version,
       repo: (if $repo == "" then null else $repo end),
       config: $config, workers: $workers, git: $git,
-      usage: $usage, quota: $quota, diagnostics: $diagnostics, setup: $setup}')"
+      usage: $usage, quota: $quota, diagnostics: $diagnostics, setup: $setup,
+      currency: $currency, prices: $prices}')"
 
   if [[ "$json" -eq 1 ]]; then
     printf '%s\n' "$doc"

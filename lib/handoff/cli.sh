@@ -43,6 +43,8 @@ Usage: handoff [tui]                 open the management interface (a terminal)
        handoff <task-file> [options]  run one brief
        handoff status [--json]
        handoff quota [--json] [--live] [--local] [--cached] [--refresh] [--worker NAME]
+       handoff prices [--json] [--model NAME] [--tokens IN,OUT] [--cache-read N]
+                      [--stale-days N] [--usd]
        handoff benchmark <task-file> [--workers a,b] [--models x,y] [--repeat N]
        handoff benchmark list [--json]
        handoff benchmark show [<id>] [--json]
@@ -76,6 +78,19 @@ Subcommands:
                         ignores a cached reading. A worker with no published
                         source says so rather than showing a number. The settings
                         are per machine, not per repo: see `handoff config --user`.
+  prices                what a model costs per million tokens, typed by you and
+                        stamped with the day you typed it (no vendor page is
+                        fetched, and no catalogue is shipped, because nothing
+                        here can verify one). Shown in your own currency:
+                        currency.code and currency.per_usd are typed the same way,
+                        and with no rate typed the amounts stay in USD. A model a
+                        configured worker asks for but nobody priced is listed as
+                        "not priced" - that row is what needs filling in.
+                          --model NAME      one model (with --tokens, an estimate)
+                          --tokens IN,OUT   price that many tokens on that model
+                          --cache-read N    cache-read tokens, priced separately
+                          --stale-days N    flag a price older than N days (90)
+                          --usd             ignore the display currency
   report                use the run log (handoff-report): pass rate, tokens, cost.
   benchmark             run ONE brief across several workers and models and
                         compare them. Each combination is an ordinary run on its
@@ -239,6 +254,12 @@ if [[ $# -gt 0 ]]; then
     SUBCOMMAND=quota
     shift
     cmd_quota "$@"
+    exit $?
+    ;;
+  prices)
+    SUBCOMMAND=prices
+    shift
+    cmd_prices "$@"
     exit $?
     ;;
   report)

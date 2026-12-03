@@ -599,6 +599,43 @@ wiz_allowances() {
   wiz_say "  honest answer for a plan you have not priced, and a typed figure is"
   wiz_say "  stamped with today's date."
   wiz_say ""
+  # The display currency for prices and estimates. A USD price rendered in your
+  # own money is presentation, not a fact: the rate is typed here or nowhere, and
+  # nothing fetches one.
+  local cur_code cur_rate want
+  cur_code="$(wiz_user_get '.currency.code')"
+  cur_rate="$(wiz_user_get '.currency.per_usd')"
+  if wiz_ask "display currency for prices and estimates (3-letter code, empty = USD)" \
+    "${cur_code:-USD}"; then
+    want="${REPLY^^}"
+    if [[ ! "$want" =~ ^[A-Z]{3}$ ]]; then
+      wiz_say "  ! a currency code is three letters; kept ${cur_code:-USD}"
+      wiz_skip "currency.code: '$REPLY' is not a code"
+    elif [[ "$want" == "${cur_code:-USD}" ]]; then
+      wiz_kept "currency = ${cur_code:-USD}${cur_rate:+ at $cur_rate per USD}"
+    else
+      wiz_user_cfg set currency.code "$want" || true
+      if [[ "$want" != "USD" ]] && wiz_ask \
+        "how many $want per USD (empty = leave it out, so amounts stay in USD)" \
+        "$cur_rate"; then
+        if [[ -z "$REPLY" ]]; then
+          wiz_say "  no rate typed: prices and estimates stay in USD until you set one"
+          wiz_skip "currency.per_usd: no rate typed"
+        elif [[ "$REPLY" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+          if [[ "$REPLY" =~ ^0*([.]0*)?$ ]]; then
+            wiz_say "  ! a rate is above zero; left unset, so amounts stay in USD"
+            wiz_fail "currency.per_usd: '$REPLY' is not above zero"
+          else
+            wiz_user_cfg set currency.per_usd "$REPLY" || true
+          fi
+        else
+          wiz_say "  ! a rate is a number; left unset, so amounts stay in USD"
+          wiz_fail "currency.per_usd: '$REPLY' is not a number"
+        fi
+      fi
+    fi
+  fi
+
   local name monthly reset at
   local -a names=()
   mapfile -t names < <(wiz_usable)

@@ -189,9 +189,10 @@ sweeps are the installed, ready and enabled ones — a fact from `status`, not a
 choice made here — each with the model it is configured with. `esc` cancels and
 spends nothing.
 
-Savings, worker recommendations and the marketplace are listed in the **Planned**
-view with the manual workaround for each, so an unbuilt section cannot look
-finished. Setup is not there any more: it is `handoff init`.
+The estimate half of savings, worker recommendations and the marketplace are
+listed in the **Planned** view with the manual workaround for each, so an unbuilt
+section cannot look finished. Setup is not there any more: it is `handoff init`,
+and prices are `handoff prices`.
 
 **Look and feel.** The layout is drawn for the width it is given: wide terminals
 get two facts per row and every column; narrow ones drop whole columns from the
@@ -426,9 +427,10 @@ Options:
 - `--json` — one JSON object instead of the prose report
 
 `handoff status [--json]` prints one object describing the repo (config,
-workers, git, worktrees, usage, diagnostics). `handoff report [--json]` is the
-run log. `--dry-run` resolves the config and prints the plan without spending
-quota.
+workers, git, worktrees, usage, diagnostics, setup, currency and how many models
+are priced). `handoff report [--json]` is the run log, `handoff prices [--json]`
+the typed price table. `--dry-run` resolves the config and prints the plan
+without spending quota.
 `--json` works with `--dry-run` too.
 
 `--continue-rounds 2` resumes a worker that stopped at a turn or time cap, in
@@ -654,12 +656,56 @@ The same table is the management interface's fifth tab (`handoff-tui`, which
 reads `handoff benchmark show --json` rather than recomputing anything), `saved`
 column included.
 
-What that is not: an estimate for a worker that reports nothing. Comparing agy
-against claude needs a dated price table, and that would turn the first measured
-number in this project into an inferred one, so it is a decision rather than a
-missing feature. Recommendations ("use vibe for UI restyles") need several
-sweeps of the same kind of task plus a definition of *better* than pass/fail.
-The Planned tab says both.
+What that is not yet: an estimate for a worker that reports nothing. Comparing
+agy against claude needs a price for the model, and `handoff prices` (below) is
+where you type one. The estimate itself — what claude *would* have cost, and a
+running tally in money and claude tokens — is specified in
+[`docs/savingsnext.md`](docs/savingsnext.md), together with recommendations and
+the marketplace. The Planned tab says the same in the app.
+
+## Prices, and the money you read them in
+
+A price is the one number a vendor will not let you derive, and nothing here
+fetches or ships one: `handoff prices` shows what *you* typed, when you typed it,
+and refuses to invent the rest.
+
+```bash
+handoff config --user set prices.claude-sonnet-4-5.in 3        # USD per Mtok
+handoff config --user set prices.claude-sonnet-4-5.out 15
+handoff config --user set prices.claude-sonnet-4-5.cache_read 0.3
+
+handoff prices                                  # the table, with each row's age
+handoff prices --model claude-sonnet-4-5 --tokens 40000,3000
+```
+
+```text
+handoff prices
+
+  model                             in/Mtok   out/Mtok  cache/Mtok  as of       age
+  claude-sonnet-4-5                 CA$4.11   CA$20.55     CA$0.41  2026-12-03  today
+  fake-model-1                   not priced          -           -  -           -
+
+  USD per million tokens, typed by you: no vendor price is fetched or
+  shipped, and every row carries the day it was typed.
+  amounts in CAD at 1.37000 per USD (rate typed 2026-12-03)
+```
+
+Three details carry the honesty of it:
+
+- **`not priced` is a row worth seeing.** The table lists every model a
+  configured worker asks for, priced or not. That row is the one to fill in.
+- **The date is part of the price.** A row older than 90 days is flagged, and
+  `--stale-days N` moves the line. Prices move; a bare number would not say so.
+- **Your currency is a presentation, not a fact.** Vendors publish USD, so that
+  is what is stored; `currency.code` and `currency.per_usd` are typed and stamped
+  like a price, and no rate is ever fetched. With a code but no rate, the amounts
+  stay in USD — with the `$` still on them — and the table says why. `--usd`
+  ignores the conversion for one look. `handoff init` asks for it in step 5.
+
+`--tokens IN,OUT` prices one token count on one model, in and out and cache read
+separately, and prints the price it used and the day it was typed. That is the
+primitive the estimate and the tally will call, so there is one implementation of
+"what did these tokens cost" rather than four.
 
 ## Quota
 

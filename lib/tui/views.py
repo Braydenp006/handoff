@@ -451,6 +451,18 @@ def view_settings(doc, state=None, width=100):
             pairs.append(("refuse", " ".join(refuse)))
     else:
         pairs.append(("state", "no valid config — handoff init writes one"))
+    cur = doc.get("currency") or {}
+    code = cur.get("code") or "USD"
+    prices = doc.get("prices") or {}
+    if code == "USD":
+        pairs.append(("currency", "USD (as vendors report it)"))
+    elif cur.get("per_usd"):
+        pairs.append(("currency", f"{code} at {cur.get('per_usd')} per USD "
+                                 f"(typed {cur.get('rate_at') or '?'})"))
+    else:
+        pairs.append(("currency", f"{code}, no rate typed: amounts stay in USD"))
+    pairs.append(("prices", f"{prices.get('priced', 0)} model(s) priced"
+                            f" {glyphs()['dot']} handoff prices"))
     if setup.get("completed"):
         pairs.append(("setup", f"done {setup.get('completed_at') or ''}".strip()))
     else:
@@ -481,9 +493,12 @@ def view_planned(doc, state=None, width=100):
         "                  share/workers/, then `handoff config add-worker`.",
         "  Savings         the measured half is built: with claude in a sweep,",
         "                  tab 5 shows what each row saved against claude's own",
-        "                  reported cost for the same brief. The estimated half",
-        "                  needs a dated price table, since a worker that reports",
-        "                  no cost (agy) cannot be compared at all today.",
+        "                  reported cost for the same brief. The price table is",
+        "                  built too (`handoff prices`: typed USD per Mtok, stamped",
+        "                  with its date, in your own currency). What is left is",
+        "                  the estimate that table enables - what claude would",
+        "                  have cost - and the running tally in money and claude",
+        "                  tokens. Both are specified in docs/savingsnext.md.",
         "  Recommend       pick a worker for a task by what it has measured. The",
         "                  benchmark data exists (tab 5); nothing reads it back into",
         "                  default_worker yet, and one sweep is not evidence.",
