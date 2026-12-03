@@ -1414,6 +1414,32 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# A throttled probe backs off instead of retrying on the next repaint: a 429 is
+# the provider asking for quiet, and a TUI disarm-and-redraw must not hammer it.
+cbad2="$(mktemp)"
+TMPDIRS+=("$cbad2")
+printf '{"error":"rate limited"}\n' >"$cbad2"
+qcache2="$(mktemp -d)"
+TMPDIRS+=("$qcache2")
+: >"$clog"
+(cd "$dir" && XDG_CACHE_HOME="$qcache2" CLAUDE_CONFIG_DIR="$cfg_home" \
+  FAKE_CURL_BODY="$cbad2" FAKE_CURL_CODE=429 FAKE_CURL_LOG="$clog" PATH="$qbin:$PATH" \
+  "$HANDOFF" quota --json --live --refresh --worker claude >/dev/null 2>&1) || true
+n1="$(wc -l <"$clog")"
+(cd "$dir" && XDG_CACHE_HOME="$qcache2" CLAUDE_CONFIG_DIR="$cfg_home" \
+  FAKE_CURL_BODY="$cbad2" FAKE_CURL_CODE=429 FAKE_CURL_LOG="$clog" PATH="$qbin:$PATH" \
+  "$HANDOFF" quota --json --live --worker claude >/dev/null 2>&1) || true
+n2="$(wc -l <"$clog")"
+if [[ "$n1" -eq 1 && "$n2" -eq 1 ]] &&
+  jq -e '.workers.claude.cache_ttl_s == 300' "$qcache2/handoff/quota.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "a throttled probe backs off for five minutes"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL a throttled probe backs off for five minutes (requests %s then %s)\n' "$n1" "$n2"
+  jq -c '.workers.claude | {reason, cache_ttl_s}' "$qcache2/handoff/quota.json" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
 # status carries the same object, because the TUI reads nothing else.
 if (cd "$dir" && XDG_CACHE_HOME="$qcache" CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" \
   "$HANDOFF" status --json 2>/dev/null |

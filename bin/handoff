@@ -769,8 +769,8 @@ quota_worker() { # <name> <adapter file> <out file>
     entry="$(jq -c --arg w "$name" --argjson now "$QuotaNow" --argjson ttl "$QuotaTtl" \
       '.workers[$w] // empty
        | select((.observed_epoch // 0) +
-                (if ((.windows // []) | length) > 0 then $ttl else 15 end) > $now)' \
-      "$QuotaCache" 2>/dev/null || true)"
+                (.cache_ttl_s // (if ((.windows // []) | length) > 0 then $ttl else 15 end))
+                > $now)' "$QuotaCache" 2>/dev/null || true)"
     if [[ -n "$entry" ]]; then
       printf '%s' "$entry" | jq -c '. + {cached: true}' >"$out"
       return 0
@@ -778,10 +778,18 @@ quota_worker() { # <name> <adapter file> <out file>
   fi
 
   if [[ "$QuotaLive" -eq 1 ]]; then
-    # The assignment is guarded: a hook that exits 4 (no such hook) or 124
-    # (timeout) is a normal answer, not an error that should end the subshell.
+    # One call, both streams. Asking a second time only for the message would send
+    # two requests per failure - the hammering this command exists to avoid.
+    local pout perr
+    pout="$(mktemp 2>/dev/null)" || pout=""
+    perr="$(mktemp 2>/dev/null)" || perr=""
     rc=0
-    raw="$(quota_hook "$file" adapter_quota_probe 20 2>/dev/null)" || rc=$?
+    quota_hook "$file" adapter_quota_probe 20 >"${pout:-/dev/null}" 2>"${perr:-/dev/null}" || rc=$?
+    raw=""
+    [[ -s "$pout" ]] && raw="$(cat "$pout")"
+    note=""
+    [[ -s "$perr" ]] && note="$(head -1 "$perr" | cut -c1-160)"
+    rm -f "$pout" "$perr"
     if [[ "$rc" -eq 0 && -n "$raw" ]]; then
       source="probe"
     else
@@ -791,11 +799,7 @@ quota_worker() { # <name> <adapter file> <out file>
         # its own reason (if it has one) is the better sentence.
         note=""
       else
-        # Keep what the probe said, so a 401 reads as a 401, not as "unknown".
-        # pipefail makes the pipeline inherit the hook's failure, so it needs
-        # its own guard: the message is the point, not the exit code.
-        note="$(quota_hook "$file" adapter_quota_probe 20 2>&1 >/dev/null |
-          head -1 | cut -c1-160)" || true
+        # Keep what the probe said, so a 401 reads as a 401 and a 429 as a 429.
         [[ -n "$note" ]] || note="the live probe failed"
       fi
     fi
@@ -834,8 +838,15 @@ quota_worker() { # <name> <adapter file> <out file>
   at="$(printf '%s' "$entry" | jq -r '.observed_at // empty')"
   epoch=""
   [[ -n "$at" ]] && epoch="$(date -u -d "$at" +%s 2>/dev/null || true)"
-  printf '%s' "$entry" | jq -c --argjson e "${epoch:-$QuotaNow}" \
-    '. + {observed_epoch: $e}' >"$out"
+  # A 429 (or any refusal) is the provider asking for quiet: remember it for five
+  # minutes, so a repaint cannot turn a throttle into a hammer.
+  local cool=""
+  if [[ -n "$note" ]] && grep -qiE '429|rate.?limit|too many requests' <<<"$note"; then
+    cool="300"
+  fi
+  printf '%s' "$entry" | jq -c --argjson e "${epoch:-$QuotaNow}" --arg cool "$cool" \
+    '. + {observed_epoch: $e} + (if $cool == "" then {} else {cache_ttl_s: ($cool | tonumber)} end)' \
+    >"$out"
   return 0
 }
 
