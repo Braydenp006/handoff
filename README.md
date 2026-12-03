@@ -94,12 +94,14 @@ handoff-tui --dump benchmarks           # the sweeps this repo has run
       vibe      ready          mistral    default         3   67%  $0.00
 
   QUOTA ───────────────────────────────────────────────────────────────
-    worker    left                  %   window  resets in    reading
-    ────────  ────────────────────  ───  ──────  ───────────  ───────────
-    claude    ────────────────────  n/a  weekly  rolled over  5d ago
-    codex     █████████████░░░░░░░  63%      5h  12h 35m      live
-    codex     ██░░░░░░░░░░░░░░░░░░  12%  weekly  5d 0h        live
-    agy       ────────────────────  -         -  -            no quota source
+    worker    left                  %   window  resets in    pace   reading
+    ────────  ────────────────────  ───  ──────  ───────────  ─────  ───────────
+    claude    ────────────────────  n/a  weekly  rolled over  -      5d ago
+    codex     █████████████░░░░░░░  63%      5h  12h 35m      34%    live
+    codex     ██░░░░░░░░░░░░░░░░░░  12%  weekly  5d 0h        117%   live
+    agy       ────────────────────  -         -  -            -      no quota source
+    pace = the used% this window is heading for at its reset, at the rate of the reading above
+    · green comfortable (under 85%) · yellow tight to on time (85-105%) · red over 105%
 
   USAGE ───────────────────────────────────────────────────────────────
     worker  model             runs  pass  median tok  took  cost
@@ -118,8 +120,9 @@ can drift, and `handoff status` stays useful on its own for scripts and CI.
 
 **Overview** is the landing screen and carries system, workers, quota and usage
 together, because those are the four things a first look is for. The quota rows
-draw `handoff quota`'s own numbers — a bar, the percentage left and the reset
-countdown — and refresh themselves while the screen is open. A worker's
+draw `handoff quota`'s own numbers — a bar, the percentage left, the reset
+countdown and the pace (where this reading lands at the reset, coloured by band
+rather than by what is left) — and refresh themselves while the screen is open. A worker's
 row already merges its usage; a run's row is one line in *recent*, and the whole
 log is one keypress away in History.
 
@@ -624,16 +627,20 @@ handoff quota --worker claude      # one worker
 ```
 
 ```text
-WORKER   PROVIDER   ALLOWANCE                                RESET                READING
-claude   anthropic  #################### 100% left 5h        no reset time given  just now · fresh
-claude   anthropic  #-------------------    9% left weekly  resets in 1d15h      just now · fresh
-codex    openai     ############--------   63% left 5h      resets in 12h35m     just now · fresh
-agy      google     -- no quota source                       antigravity-usage is not installed; npm install -g …
-vibe     mistral    ###################-  95% left vibe budget  resets in 28d19h     just now · fresh · 143.12 usd left
-copilot  github     -- no quota source                       copilot reports no quota
+WORKER   PROVIDER   ALLOWANCE                                  RESET             PACE             READING
+claude   anthropic  #################### 100% left 5h          no reset time     -                just now · fresh
+claude   anthropic  #-------------------    9% left weekly    resets in 1d15h   117% over        just now · fresh
+codex    openai     ############--------   63% left 5h        resets in 12h35m  34% comfortable  just now · fresh
+agy      google     -- no quota source                                            -                antigravity-usage is not installed; npm install -g …
+vibe     mistral    ###################-  95% left vibe budget resets in 28d19h  -                just now · fresh · 143.12 usd left
+copilot  github     -- no quota source                                            -                copilot reports no quota
+
+PACE is the percentage of the window you would have used when it resets,
+if the average rate of that reading held to the end. Linear, measured from
+the reading itself: a projection, not a forecast.
 ```
 
-Two rules make the numbers trustworthy:
+Three rules make the numbers trustworthy:
 
 1. **A reading comes from a source that published it.** Each adapter either reads
    a file its CLI already wrote, or (with `--live`) asks the provider with the
@@ -647,6 +654,25 @@ Two rules make the numbers trustworthy:
    labelled `3h ago · stale`. The reset countdown is recomputed from its own
    timestamp on every frame, so the clock keeps moving even when the reading
    does not.
+3. **The one number that is arithmetic says so.** `PACE` is where the reading
+   lands if its own rate holds: `used% × window ÷ elapsed`, with the elapsed time
+   measured at the moment the reading was taken, not at "now" — a percentage from
+   05:00 paired with the elapsed time at 09:00 would credit five hours of spend
+   to two. It is a straight line through one reading, so it is a projection and
+   never a forecast, and it prints `-` rather than a number when the arithmetic
+   would be dishonest: no percentage, a window with no length (a prepaid
+   balance), no reset time, a window that has rolled over, a reading older than
+   its own window, or a reading from the first 5% of a window, where one burst
+   is not yet a rate. The reason is in `--json` (`pace.reason`) and in the TUI's
+   worker panel.
+
+`PACE` bands, which are also the TUI's colours: under 85% **comfortable**
+(green), 85–95% **tight**, 95–105% **on-time**, 105–125% **over**, above that
+**well-over** (red). A row is coloured by its pace when there is one, because
+"80% left" means two different things three quarters into a fixed window and two
+hours into a weekly one. The TUI asks the terminal for 256 colours for this: it
+draws green-yellow, yellow, orange and red there, and folds the five bands onto
+green/yellow/red where only eight colours exist.
 
 | worker | source | windows |
 | --- | --- | --- |

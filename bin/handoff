@@ -131,8 +131,12 @@ Subcommands:
   status                one object describing this repo: config, workers, git,
                         worktrees, usage and diagnostics. The TUI reads it.
   quota                 how much of each worker's allowance is left, from what the
-                        CLI itself reports: a bar, the percentage left and when
-                        the window resets. It asks the provider by default
+                        CLI itself reports: a bar, the percentage left, when the
+                        window resets, and the pace - where this reading would
+                        land at the reset if its rate held (linear, and only from
+                        a reading far enough into its window to be a rate; when
+                        there is no honest number the reason is printed instead).
+                        It asks the provider by default
                         (--local reads only what is already on disk); --refresh
                         ignores a cached reading. A worker with no published
                         source says so rather than showing a number. The settings
@@ -890,19 +894,65 @@ quota_worker() { # <name> <adapter file> <out file>
   return 0
 }
 
-# Fill the derived fields every rendering needs: how old the reading is, and how
-# long until the window resets. Both are recomputed from the timestamp, so a bar
-# drawn twice a second never shows a countdown that has stopped.
+# Fill the derived fields every rendering needs: how old the reading is, how long
+# until the window resets, and what the pace of this reading projects to. The
+# first two are recomputed from the timestamp, so a bar drawn twice a second never
+# shows a countdown that has stopped.
+#
+# The pace is the one number here that is arithmetic rather than a fact read from
+# a provider, so it is bounded on both sides: it is the straight line through the
+# reading (nothing here guesses that the rest of the day looks like the part
+# already spent), and when the arithmetic cannot be done honestly it publishes the
+# reason instead of a figure. That is the same rule the rest of this file follows.
 QUOTA_DERIVE='
   def epoch: (. // "" | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z"));
+  def pct1: if . == null then null else ((. * 10 | round) / 10) end;
+  def pace($at; $win; $left; $used):
+    if $used == null then {available: false, reason: "this window publishes no percentage"}
+    elif $win == null or $win <= 0 then
+      {available: false, reason: "this window has no length to project over"}
+    elif $left == null then {available: false, reason: "this window has no reset time"}
+    elif $left <= 0 then {available: false, reason: "this window has rolled over"}
+    else
+      # A reading is a snapshot taken at $at: pairing its percentage with an
+      # elapsed time measured at now would credit the whole window to a fraction
+      # of it. So the elapsed time is measured at the snapshot too.
+      ($left + ($now - $at)) as $left_then
+      | ($win - $left_then) as $elapsed
+      | if $left_then > $win then
+          {available: false, reason: "the reading predates this window"}
+        elif $elapsed <= 0 then
+          {available: false, reason: "this window has not started yet"}
+        elif $elapsed < ($win / 20) then
+          # Under 5% of the window: one reading at minute two of five hours is a
+          # burst, not a rate, and projecting it would read as a forecast.
+          {available: false,
+           reason: ("too early: " + (($elapsed / $win * 100 | pct1) | tostring)
+                    + "% of the window has elapsed")}
+        else
+          ($used * $win / $elapsed) as $p
+          | {available: true,
+             elapsed_s: ($elapsed | round),
+             elapsed_pct: (($elapsed / $win * 100) | pct1),
+             projected_used_pct: ($p | pct1),
+             projected_left_pct: ((100 - $p) | pct1),
+             status: (if $p < 85 then "comfortable"
+                      elif $p < 95 then "tight"
+                      elif $p <= 105 then "on-time"
+                      elif $p <= 125 then "over"
+                      else "well-over" end)}
+        end
+    end;
   map(. + {age_s: (if .observed_epoch == null then null else ($now - .observed_epoch) end)})
-  | map(. + {
+  | map((if (.observed_epoch // 0) > 0 then .observed_epoch else $now end) as $at
+        | . + {
       stale: (.age_s != null and .age_s > $ttl
               and ([.windows[] | select(.kind != "monthly")] | length) > 0),
       windows: (.windows | map(
         . + {resets_in_s: (if .resets_at == null then null
                            else ((.resets_at | epoch | fromdateiso8601?) as $t
-                                 | if $t == null then null else ($t - $now) end) end)}))})'
+                                 | if $t == null then null else ($t - $now) end) end)}
+          | . + {pace: pace($at; .window_s; .resets_in_s; .used_percentage)}))})'
 
 # --- credits -----------------------------------------------------------------
 # A subscription has no queryable meter, so this is the one place where a number
@@ -1221,7 +1271,7 @@ quota_text() {
     printf 'no workers found in %s/workers\n' "$SHARE_DIR"
     return 0
   fi
-  printf '%-8s %-10s %-42s %-20s %s\n' WORKER PROVIDER ALLOWANCE RESET READING
+  printf '%-8s %-10s %-42s %-20s %-16s %s\n' WORKER PROVIDER ALLOWANCE RESET PACE READING
   printf '%s' "$doc" | jq -r '
     def dur($s): if $s >= 86400 then "\($s / 86400 | floor)d\(($s % 86400) / 3600 | floor)h"
       elif $s >= 3600 then "\($s / 3600 | floor)h\(($s % 3600) / 60 | floor)m"
@@ -1232,6 +1282,10 @@ quota_text() {
       elif $s < 5400 then "\($s / 60 | floor)m ago"
       elif $s < 172800 then "\($s / 3600 | floor)h ago"
       else "\($s / 86400 | floor)d ago" end;
+    # Where this reading would land at the reset. A projection is only as good as
+    # the reason it can be made, so an unavailable one prints the fact, not a 0.
+    def pace_cell: if .pace.available then "\(.pace.projected_used_pct | round)% \(.pace.status)"
+      else "-" end;
     .workers[]
     | . as $w
     | if .available then
@@ -1246,6 +1300,7 @@ quota_text() {
             (if $win.resets_in_s == null then "no reset time given"
              elif $win.resets_in_s < 0 then "window rolled over"
              else "resets in " + dur($win.resets_in_s) end),
+            ($win | pace_cell),
             ([ago($w.age_s),
               (if $w.stale then "stale" else "fresh" end),
               (if $win.unit == "usd" and $win.remaining != null
@@ -1260,13 +1315,25 @@ quota_text() {
       else
         # The reason goes in READING, not RESET: a sentence like "npm install -g
         # antigravity-usage" is the useful part, and RESET is 20 columns wide.
-        [$w.name, ($w.provider // "-"), "-- no quota source", "",
+        [$w.name, ($w.provider // "-"), "-- no quota source", "", "",
          ((.reason // "unknown") | gsub("[\t\u001f]"; " "))] | join("\u001f")
       end' |
-    while IFS=$'\x1f' read -r worker provider allowance reset reading; do
-      printf '%-8s %-10s %-42s %-20s %s\n' "$worker" "$provider" \
-        "${allowance:0:42}" "${reset:0:20}" "$reading" | sed 's/[[:space:]]*$//'
+    while IFS=$'\x1f' read -r worker provider allowance reset pace reading; do
+      printf '%-8s %-10s %-42s %-20s %-16s %s\n' "$worker" "$provider" \
+        "${allowance:0:42}" "${reset:0:20}" "${pace:0:16}" "$reading" |
+        sed 's/[[:space:]]*$//'
     done
+  # One sentence for the column, because the number is arithmetic and a reader
+  # should be able to see how it was made without opening this file.
+  local paced
+  paced="$(printf '%s' "$doc" | jq -r '[.workers[].windows[].pace
+    | select(.available)] | length' 2>/dev/null || true)"
+  [[ "$paced" =~ ^[0-9]+$ ]] || paced=0
+  if ((paced > 0)); then
+    printf '\nPACE is the percentage of the window you would have used when it resets,\n'
+    printf 'if the average rate of that reading held to the end. Linear, measured from\n'
+    printf 'the reading itself: a projection, not a forecast.\n'
+  fi
   # Every row a gap is worth one sentence about what would fill it, rather than
   # leaving a blank table to be interpreted.
   if [[ "$(printf '%s' "$doc" | jq -r '[.workers[] | select(.available)] | length')" -eq 0 ]]; then

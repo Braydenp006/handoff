@@ -1671,6 +1671,95 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# The pace: what this reading projects to at the reset. The arithmetic is the
+# point, so the fixture is built from the clock. 20% used with four fifths of a
+# 5h window gone projects to 25%, and the reading was taken ten minutes ago, so a
+# projection that measured its elapsed time at "now" would come out lower.
+quota_pace_home() { # <primary resets in> <secondary resets in>
+  local home now
+  home="$(mktemp -d)"
+  TMPDIRS+=("$home")
+  now="$(date -u +%s)"
+  mkdir -p "$home/sessions/2026/12/04"
+  cat >"$home/sessions/2026/12/04/rollout-2026-12-04T10-00-00-pace.jsonl" <<JSON
+{"timestamp":"$(date -u -d "@$((now - 600))" +%Y-%m-%dT%H:%M:%S.000Z)","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":20.0,"window_minutes":300,"resets_at":$((now + $1))},"secondary":{"used_percent":20.0,"window_minutes":10080,"resets_at":$((now + $2))}}}}
+JSON
+  printf '%s\n' "$home"
+}
+
+# primary: one hour left of five, so 4h of 5h elapsed at the reading.
+# secondary: 100s of a week elapsed - under 5%, so no rate can be read from it.
+pace_home="$(quota_pace_home 3600 604100)"
+pacejson="$(cd "$dir" && XDG_CACHE_HOME="$(mktemp -d)" CODEX_HOME="$pace_home" \
+  PATH="$FAKE_BIN:$PATH" "$HANDOFF" quota --json --refresh 2>&1)"
+if jq -e '
+    (.workers[] | select(.name == "codex")).windows[] | select(.label == "5h")
+    | .pace.available and .pace.status == "comfortable"
+      # 20% used at 4h of 5h, so 26% projected; a few seconds of slack because
+      # the fixture is stamped from the clock and the command runs after it.
+      and (.pace.projected_used_pct > 25.9 and .pace.projected_used_pct < 26.3)
+      and (.pace.elapsed_s > 13790 and .pace.elapsed_s < 13810)
+      and (.pace.elapsed_pct > 76.6 and .pace.elapsed_pct < 77.1)' <<<"$pacejson" >/dev/null 2>&1 &&
+  jq -e '
+    (.workers[] | select(.name == "codex")).windows[] | select(.label == "weekly")
+    | (.pace.available | not) and (.pace.reason | startswith("too early"))' \
+    <<<"$pacejson" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "quota projects the pace of a reading, and says when it is too early"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL quota pace projection\n'
+  jq -c '.workers[] | select(.name == "codex") | .windows[] | {label, pace}' \
+    <<<"$pacejson" 2>/dev/null | sed 's/^/    /' ||
+    printf '%s\n' "$pacejson" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A window whose reset has passed and a prepaid balance have no pace to give, and
+# each says which of the two it is: a number here would be invented.
+rolled_home="$(quota_pace_home -120 604100)"
+rolledjson="$(cd "$dir" && XDG_CACHE_HOME="$(mktemp -d)" CODEX_HOME="$rolled_home" \
+  PATH="$FAKE_BIN:$PATH" "$HANDOFF" quota --json --refresh 2>&1)"
+if jq -e '
+    (.workers[] | select(.name == "codex")).windows[] | select(.label == "5h")
+    | (.pace.available | not) and .pace.reason == "this window has rolled over"' \
+    <<<"$rolledjson" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "quota gives no pace for a window that has rolled over"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL quota pace on a rolled-over window\n'
+  jq -c '.workers[] | select(.name == "codex") | .windows[] | {label, pace}' \
+    <<<"$rolledjson" 2>/dev/null | sed 's/^/    /' || printf '%s\n' "$rolledjson" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# The table is prose for a human, so the column and the sentence under it are part
+# of the interface. Both come from the same JSON, so nothing is computed twice.
+pacetext="$(cd "$dir" && XDG_CACHE_HOME="$(mktemp -d)" CODEX_HOME="$pace_home" \
+  PATH="$FAKE_BIN:$PATH" "$HANDOFF" quota --refresh 2>&1)"
+if grep -q "PACE" <<<"$pacetext" && grep -qE "26% comfortable" <<<"$pacetext" &&
+  grep -qF "a projection, not a forecast" <<<"$pacetext"; then
+  printf 'ok   %s\n' "quota text shows the pace column and explains it"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL quota text pace column\n'
+  printf '%s\n' "$pacetext" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# The TUI is a view: the number it draws must be the core's, so this asserts the
+# same 26% arrives on screen, in its own column, with the legend that decodes it.
+pacetsv="$(cd "$dir" && XDG_CACHE_HOME="$(mktemp -d)" CODEX_HOME="$pace_home" \
+  PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump overview --width 100 2>&1)"
+if grep -qE "pace" <<<"$pacetsv" && grep -qE "26%" <<<"$pacetsv" &&
+  grep -qF "comfortable" <<<"$pacetsv"; then
+  printf 'ok   %s\n' "tui overview shows the pace column"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui overview pace column\n'
+  printf '%s\n' "$pacetsv" | sed -n '/QUOTA/,+12p' | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
 # agy's allowance is reachable through a third-party CLI (antigravity-usage). The
 # fake on PATH prints the documented --json shape, so the mapping is tested without
 # touching Google, and the percentages are FRACTIONS there: 0.246 is 24.6%.

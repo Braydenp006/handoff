@@ -65,7 +65,19 @@ QUOTA_REFRESH_S = 30
 # Style markers. A view prefixes a line with one, so a single text renderer
 # serves both the screen (marker -> attribute) and --dump (marker stripped).
 S_HEAD, S_OK, S_BAD, S_WARN, S_DIM, S_STRONG = "\x01\x02\x03\x04\x05\x06"
-MARKS = (S_HEAD, S_OK, S_BAD, S_WARN, S_DIM, S_STRONG)
+# Four more, for the pace bands. Where a terminal reports 256 colours these are
+# green-yellow, yellow, orange and red; the eight-colour palette has no such
+# shades, so they fold onto yellow/yellow/red/red there. That fold is the only
+# place this file spends more than one colour on one idea, and it is deliberate:
+# "80% left but three times the rate" has to read as a warning.
+S_TIGHT, S_ON, S_OVER, S_WORSE = "\x07\x08\x09\x0a"
+MARKS = (S_HEAD, S_OK, S_BAD, S_WARN, S_DIM, S_STRONG,
+         S_TIGHT, S_ON, S_OVER, S_WORSE)
+
+# Colour by pace band, not by what is left: which of the two matters depends on
+# how far into the window the reading was taken.
+PACE_MARKS = {"comfortable": S_OK, "tight": S_TIGHT, "on-time": S_ON,
+              "over": S_OVER, "well-over": S_WORSE}
 
 UNICODE = {"rule": "─", "sep": "│", "dot": "·", "ell": "…", "tri": "▸",
            "full": "█", "empty": "░", "times": "×"}
@@ -468,6 +480,55 @@ def quota_severity(left):
     return S_BAD
 
 
+def pace_of(window):
+    """The core's pace object for one window, or {} when there is none."""
+    return (window or {}).get("pace") or {}
+
+
+def quota_mark(window, left):
+    """Colour a window by its pace when the core could project one.
+
+    The percentage left is a fact about now; the pace is what that fact means by
+    the end of the window. 80% left three quarters of the way through a fixed
+    window is comfortable; the same 80% two hours into a weekly one is not. When
+    no honest projection exists the old rule stands - and a window with no
+    percentage to show is dim, never green.
+    """
+    pace = pace_of(window)
+    if pace.get("available"):
+        return PACE_MARKS.get(pace.get("status")) or quota_severity(left)
+    return quota_severity(left)
+
+
+def pace_cell(window):
+    """What this window is heading for at its reset, as a short column value."""
+    pace = pace_of(window)
+    if not pace.get("available"):
+        return "-"
+    try:
+        return f"{float(pace.get('projected_used_pct')):.0f}%"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def pace_sentence(window):
+    """The pace in words, for the detail panel: the rate, the band, the number."""
+    pace = pace_of(window)
+    if not pace.get("available"):
+        return ""
+    parts = []
+    try:
+        parts.append(f"{float(pace.get('elapsed_pct')):.0f}% of the window elapsed")
+    except (TypeError, ValueError):
+        pass
+    try:
+        parts.append(f"at this pace {float(pace.get('projected_used_pct')):.0f}% used"
+                     f" by the reset ({pace.get('status')})")
+    except (TypeError, ValueError):
+        return ""
+    return (" " + glyphs()["dot"] + " ").join(parts)
+
+
 def section(title, width=100):
     """A section rule that fills the row, so the eye lands on the section."""
     rule = glyphs()["rule"]
@@ -640,15 +701,24 @@ def quota_section(quota, width=100):
         return lines + [S_DIM + "    handoff quota reported nothing"]
 
     bar_width = 20 if width >= 92 else (14 if width >= 76 else 8)
+    # The pace column costs seven cells, so it only appears where the table can
+    # hold it without dropping a column the reader needs more.
+    show_pace = width >= 84
+
+    def row(mark, cells, pace):
+        # The pace sits between "resets in" and "reading": it is what those two
+        # add up to, so it belongs next to them.
+        return (mark, cells[:5] + [pace] + cells[5:] if show_pace else cells)
+
     rows = []
     for worker in workers:
         name = worker.get("name") or "?"
         windows = worker.get("windows") or []
         if not windows:
             # A gap is a fact here, not a blank: name it and move on.
-            rows.append((S_DIM, [name, "-" * bar_width, "-", "-", "-",
-                                 clip(worker.get("reason") or "no quota source",
-                                      max(14, min(38, width - 52)))]))
+            rows.append(row(S_DIM, [name, "-" * bar_width, "-", "-", "-",
+                                    clip(worker.get("reason") or "no quota source",
+                                         max(14, min(32, width - 56)))], "-"))
             continue
         age = age_label(worker)
         for window in windows:
@@ -659,13 +729,13 @@ def quota_section(quota, width=100):
                     amount = f"${float(window['remaining']):.2f} left"
                 else:
                     amount = f"${float(window.get('used') or 0):.2f} used"
-                rows.append((S_DIM, [name, "-" * bar_width, amount,
-                                     window.get("label") or "credits",
-                                     ("no reset time" if window.get("resets_at") is None
-                                      else "resets"), age]))
+                rows.append(row(S_DIM, [name, "-" * bar_width, amount,
+                                        window.get("label") or "credits",
+                                        ("no reset time" if window.get("resets_at") is None
+                                         else "resets"), age], "-"))
                 continue
             reset = window_reset(window)
-            rows.append((quota_severity(left), [
+            rows.append(row(quota_mark(window, left), [
                 name,
                 bar(left, bar_width),
                 "n/a" if left is None else f"{left:.0f}%",
@@ -673,9 +743,20 @@ def quota_section(quota, width=100):
                 ("no reset time" if reset is None
                  else ("rolled over" if reset < 0 else countdown(reset))),
                 age,
-            ]))
-    lines += table(["worker", "left", "%", "window", "resets in", "reading"],
-                   rows, aligns="lllrll", width=width)
+            ], pace_cell(window)))
+    headers = ["worker", "left", "%", "window", "resets in", "reading"]
+    if show_pace:
+        headers.insert(5, "pace")
+    lines += table(headers, rows, aligns="lllrll" + ("l" if show_pace else ""),
+                   width=width)
+    if show_pace:
+        # Two sentences: what the number is, and what the colours mean. Colour
+        # alone would be a second language for the same fact.
+        lines += [S_DIM + "    pace = the used% this window is heading for at its reset, at the"
+                          " rate of the reading above",
+                  S_DIM + "    " + glyphs()["dot"] + " green comfortable (under 85%) "
+                          + glyphs()["dot"] + " yellow tight to on time (85-105%) "
+                          + glyphs()["dot"] + " red over 105%"]
     mode = quota.get("mode") or "local"
     ttl = quota.get("ttl")
     hint = ("live probes on" if mode == "live"
@@ -722,9 +803,17 @@ def worker_quota(name, quota, width=100):
         elif window.get("limit") is not None:
             part += (f" {glyphs()['dot']} {window.get('remaining')}"
                      f"/{window.get('limit')} {window.get('unit') or ''}").rstrip()
-        lines.append(quota_severity(left) + "    " + part)
+        pace = pace_sentence(window)
+        if pace:
+            part += f" {glyphs()['dot']} {pace}"
+        lines.append(quota_mark(window, left) + "    " + part)
         if window.get("note"):
             lines.append(S_DIM + "      " + clip(window["note"], width - 8))
+        if not pace_of(window).get("available") and pace_of(window).get("reason"):
+            # No projection is a fact with a reason, and the reason is the point:
+            # "too early" is not the same news as "this window has no length".
+            lines.append(S_DIM + "      pace: none - "
+                         + clip(pace_of(window)["reason"], width - 22))
     if worker.get("reason"):
         lines += [S_DIM + "    " + clip(worker["reason"], width - 6)]
     return lines
@@ -1559,7 +1648,17 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
                 return style
             slots = {"head": (1, curses.COLOR_CYAN), "ok": (2, curses.COLOR_GREEN),
                      "bad": (3, curses.COLOR_RED), "warn": (4, curses.COLOR_YELLOW),
-                     "strong": (5, curses.COLOR_MAGENTA)}
+                     "strong": (5, curses.COLOR_MAGENTA),
+                     # The pace bands. Eight colours have no green-yellow and no
+                     # orange, so there they fold onto yellow and red; a terminal
+                     # that reports 256 gets the shades the bands are named after.
+                     "tight": (6, curses.COLOR_YELLOW), "on": (7, curses.COLOR_YELLOW),
+                     "over": (8, curses.COLOR_RED), "worse": (9, curses.COLOR_RED)}
+            if getattr(curses, "COLORS", 0) >= 256:
+                slots["tight"] = (6, 118)     # green-yellow
+                slots["on"] = (7, 226)        # yellow
+                slots["over"] = (8, 214)      # orange
+                slots["worse"] = (9, 196)     # red
             for name, (slot, color) in slots.items():
                 try:
                     curses.init_pair(slot, color, -1)
@@ -1636,6 +1735,16 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
                 return curses.A_DIM
             if mark == S_STRONG:
                 return style.get("strong", curses.A_BOLD)
+            if mark == S_TIGHT:
+                return style.get("tight", style.get("warn", 0))
+            if mark == S_ON:
+                return style.get("on", style.get("warn", 0))
+            if mark == S_OVER:
+                return style.get("over", style.get("bad", 0))
+            if mark == S_WORSE:
+                # The last band is not just red: it is red and insistent, which
+                # is the one shade the eight-colour fold cannot give.
+                return style.get("worse", style.get("bad", 0)) | curses.A_BOLD
             return 0
 
         # Title row: what this is on the left, where it is on the right.
