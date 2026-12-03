@@ -17,10 +17,11 @@ status table is added by the implementation.
 | §4 layout and theme | **built**: width-aware (whole columns drop rather than a number being cut), colour from the terminal's own palette on its default background, `NO_COLOR` and `HANDOFF_ASCII` honoured, `--dump` always plain. |
 | §4 / §7 Run (the one action) | **built** — pick a brief, see the core's own `--dry-run` plan, confirm with `y`, then stream `handoff <brief>`. The UI adds no flag, so it cannot commit, prune or force; quitting mid-run does not kill the worker. `handoff-tui --plan BRIEF` prints that plan without a terminal. |
 | §7 `handoff report` | **built** — delegates to `handoff-report`. |
-| §4 Marketplace / Benchmarks / Savings | **not built** — the Planned view lists each one and its current manual workaround, so the gap is visible in the app. |
+| §6 Benchmark engine | **built** in the core: `handoff benchmark <brief> [--workers a,b] [--models x,y] [--repeat N]`, plus `list` and `show`. One ordinary run per combination (its own branch, worktree, guards, acceptance and usage row), a manifest and one stored run object per sample in `.handoff/benchmarks/<id>/`, and one aggregation — pass rate, median time, median tokens, cost (or `n/a`), each sample checked against its `usage.csv` row. |
+| §4 Benchmarks view / Marketplace / Savings | **not built** — the Planned view lists each one and its current manual workaround, so the gap is visible in the app. The benchmark *data* now exists (§6), which is what these three wait on. |
 | §5 Init wizard | **not built** — `handoff init` writes the config; `handoff doctor` verifies it. |
 | §8 Python + Textual | **deviated**: python3 stdlib `curses`. Textual would break §10's "a plugin-only user should not need Textual installed" and add a pip step; curses needs nothing beyond python3. |
-| §9 Priorities 1–3 | done, plus the Run view (the surface priority 7 needs). Priority 6 (benchmark engine) is next, then 4 (wizard), then 7's comparison UI and 8. |
+| §9 Priorities 1–3 | done, plus the Run view (the surface priority 7 needs) and priority 6 (the benchmark engine). Next is 4 (the wizard), then 7's comparison UI over the benchmark data and 8. |
 
 ## Original design document
 

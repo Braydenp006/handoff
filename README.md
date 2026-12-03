@@ -495,6 +495,67 @@ HANDOFF: FAILED 1 acceptance
 `rounds`, `warnings`, `summary` and `conversation`. Setup failures print a smaller object with
 `verdict`, `exit_code` and `reason`; the diagnostic stays on stderr.
 
+## Benchmark
+
+Which worker should get this kind of task? `handoff benchmark` answers it by
+running one brief across several workers and models, then putting the results
+side by side:
+
+```bash
+handoff benchmark .handoff/task.md --workers agy,vibe --models a,b
+handoff benchmark .handoff/task.md --workers agy,vibe --repeat 3
+handoff benchmark .handoff/task.md --workers agy --dry-run   # the plan, nothing spent
+handoff benchmark list                                       # every sweep, newest first
+handoff benchmark show                                       # the newest one
+handoff benchmark show <id> --json                           # one id, or a prefix
+```
+
+Every combination is an ordinary run: its own branch and worktree, the same
+guards and acceptance command, its own row in `usage.csv`. The engine adds
+bookkeeping only — `.handoff/benchmarks/<id>/manifest.json` plus one stored run
+object per sample — and one table:
+
+```text
+benchmark 20261203T052802Z-restyle-conflict-screen
+  brief:   .handoff/task.md
+  base:    6d6de49...   repeat: 1   workers: agy, vibe
+  ran:     4/4 samples, 4 passed, 0 acceptance failed, 0 error(s)
+
+  worker   model                     n   pass   median   tokens      cost  ledger
+  agy      gemini-3-pro              1    1/1      41s    18204       n/a  agrees
+  agy      gemini-3-flash            1    1/1      19s     9110       n/a  agrees
+  vibe     mistral-medium            1    1/1      22s    11002     $0.04  agrees
+  vibe     mistral-small             1    1/1      17s     7830     $0.01  agrees
+```
+
+Three rules, and they are why this lives in the core rather than in a script
+beside it:
+
+- **Cost is `n/a` unless the worker reported one.** The core writes `0` into its
+  own JSON either way, so the adapter's file is what decides: a free model prints
+  `$0.00`, an unreported cost prints `n/a`, and neither is estimated.
+- **Every sample is cross-checked against `usage.csv`.** The stored object is a
+  claim and the run log is the record, so a row that disagrees prints `DIFFERS`
+  and a warning instead of a quiet pass.
+- **`--repeat N` reports medians, not one lucky run.** Pass rate, median time and
+  median tokens are computed per worker:model; a sample that never ran is marked
+  `*` and counted as unfinished, never as a failure.
+
+A sweep exits `0` when every sample passed, otherwise with the worst code a run
+can return (`1` acceptance, `2` worker, `4` forbidden). Nothing is spent until
+the first combination's own plan resolves, so a brief with no `Acceptance:` line
+or a worker name with no adapter costs a few hundred milliseconds and no quota.
+Samples run one at a time on purpose: a benchmark that competes with itself
+measures contention, not the worker.
+
+A sweep leaves one worktree per sample, so the diffs stay reviewable with
+`git -C .handoff/worktrees/<branch> diff`. `handoff prune` keeps a worktree that
+still holds uncommitted work; branches are never deleted for you.
+
+Not built yet: the Benchmark view in the management interface (the Planned tab
+says so), savings estimates and worker recommendations. All three need this data,
+which is why the engine came first.
+
 ## Quota
 
 `/usage` in a worker CLI tells you what is left. `handoff quota` asks the same
@@ -680,6 +741,9 @@ with `kind` (`rolling` | `monthly` | `prepaid`), `label`, `window_s`,
 | 3 | brief, config or setup problem |
 | 4 | a forbidden path was touched; undo it, never accept it |
 
+A benchmark sweep returns the worst code among its samples, so `0` means every
+combination passed (see [Benchmark](#benchmark)).
+
 ## Safety model
 
 This is a workflow gate, not a sandbox. Workers run with their non-interactive
@@ -730,7 +794,11 @@ tree untouched, revision reuse, `--commit`, two runs in parallel, a legacy
 branch, and `prune`), the cost columns and requested-vs-used reporting, and the
 adapter contract (including an OpenCode event stream parsed without the CLI),
 templates that refuse to run until finished, a provider preset delegating to
-opencode, codex dropping `--json` on a resumed round, the `status` object (with
+opencode, codex dropping `--json` on a resumed round, the benchmark engine (a
+dry run that spends nothing, one branch/worktree/stored object/usage row per
+combination, cost as `n/a` when the worker reports none, a result that disagrees
+with `usage.csv` marked `DIFFERS`, an unfinished sample marked rather than
+failed, the sweep's exit code, and `list`/`show`), the `status` object (with
 and without a config, and with usage), every TUI view rendered through `--dump`,
 and that `handoff-report --json` agrees with its own prose table, and quota:
 codex's own rate limits read from a fixture rollout, a gap stated rather than
