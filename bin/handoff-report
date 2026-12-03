@@ -12,6 +12,7 @@ set -euo pipefail
 SINCE=""
 FAILS=0
 TOP=5
+JSON_MODE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -21,6 +22,10 @@ while [[ $# -gt 0 ]]; do
     ;;
   --fails)
     FAILS=1
+    shift
+    ;;
+  --json)
+    JSON_MODE=1
     shift
     ;;
   --top)
@@ -34,6 +39,7 @@ Usage: handoff-report [options]
   --since YYYY-MM-DD   only runs on or after this date
   --top N              heaviest runs to show (default: 5)
   --fails              list failed runs instead of the summary
+  --json               print one JSON object: groups, totals, recent runs
   -h, --help           show this help
 
 The summary groups runs by worker:model and shows run count, pass rate,
@@ -106,6 +112,66 @@ NR == 1 {
   next
 }
 '
+
+if [[ "$JSON_MODE" -eq 1 ]]; then
+  # TSV out of awk, jq for the shape: jq does the escaping, awk does the maths.
+  groups_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
+    since != "" && substr(field("timestamp"), 1, 10) < since { next }
+    {
+      m = field("model"); if (m == "") m = "unknown"
+      group[m] = 1; runs[m]++
+      if (field("acceptance") ~ /^PASS/) pass[m]++
+      cache[m] += number("cache_read_tokens")
+      cost[m] += number("cost_usd")
+      tok[m, ++ntok[m]] = number("total_tokens")
+      dur[m, ++ndur[m]] = number("duration_s")
+    }
+    END {
+      for (m in group) {
+        gsub(/\t/, " ", m)
+        printf "%s\t%d\t%d\t%.0f\t%.0f\t%.1f\t%.4f\n", m, runs[m], pass[m],
+          median(m, ntok[m], 1), cache[m], median(m, ndur[m], 2), cost[m]
+      }
+    }' "$CSV" | sort)"
+
+  recent_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
+    since != "" && substr(field("timestamp"), 1, 10) < since { next }
+    {
+      printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\n",
+        field("timestamp"), field("branch"), field("model"), field("worker_status"),
+        field("agy_status"), field("acceptance"), number("total_tokens"),
+        field("cost_usd"), field("duration_s"), number("files_changed"),
+        field("rounds"), field("model_used")
+    }' "$CSV" | tail -n 50 | tac 2>/dev/null || true)"
+
+  jq -n --arg since "$SINCE" \
+    --argjson groups "$(printf '%s' "$groups_tsv" | jq -Rn '
+      [inputs | select(length > 0) | split("\t")
+       | {model: .[0], runs: (.[1] | tonumber), passed: (.[2] | tonumber),
+          pass_rate: (if (.[1] | tonumber) > 0 then (((.[2] | tonumber) * 100 / (.[1] | tonumber)) | floor) else 0 end),
+          median_tokens: (.[3] | tonumber), cache_read: (.[4] | tonumber),
+          median_s: (.[5] | tonumber), cost: (.[6] | tonumber),
+          cost_known: ((.[6] | tonumber) > 0)}]')" \
+    --argjson recent "$(printf '%s' "$recent_tsv" | jq -Rn '
+      # Old rows predate some columns, so every number degrades to 0.
+      def num: (tonumber? // 0);
+      [inputs | select(length > 0) | split("\t")
+       | {timestamp: .[0], branch: .[1], model: .[2], worker_status: .[3],
+          run_status: .[4], acceptance: .[5], total_tokens: (.[6] | num),
+          cost: (.[7] | num), duration_s: (.[8] | num),
+          files_changed: (.[9] | num), rounds: ((.[10] | num) // 1),
+          model_used: (.[11] // "")}]')" \
+    '{since: (if $since == "" then null else $since end),
+      groups: ($groups | sort_by(-.runs)),
+      totals: (($groups | map(.runs) | add // 0) as $r
+               | ($groups | map(.passed) | add // 0) as $p
+               | {runs: $r, passed: $p, failed: ($r - $p),
+                  pass_rate: (if $r > 0 then (($p * 100 / $r) | floor) else 0 end)}),
+      cost: {known: (($groups | map(select(.cost_known)) | length) > 0),
+             total: ($groups | map(.cost) | add // 0)},
+      recent: $recent}'
+  exit 0
+fi
 
 if [[ "$FAILS" -eq 1 ]]; then
   awk -F, -v since="$SINCE" "$AWK_LIB"'

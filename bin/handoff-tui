@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+"""handoff-tui — the management interface for handoff.
+
+Deliberately dumb: it renders `handoff status --json` and shells out to
+`bin/handoff` for every action. It never runs a worker, computes a cost or reads
+git on its own, so the TUI cannot drift from the CLI (design doc, principle 2).
+
+Stack is the stdlib only (curses). A plugin-only user never needs this file, and
+a TUI user needs no pip install — the design requires both.
+
+Usage:
+    handoff-tui              interactive
+    handoff-tui --dump VIEW  print one frame as text (tests, pipes, no TTY)
+    handoff-tui --json       print the status object it would render
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+VIEWS = ["Overview", "Workers", "Usage", "History", "Settings", "Planned"]
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def handoff(*args, timeout=180):
+    """Run the CLI. One entry point means one implementation (design principle 2)."""
+    exe = os.path.join(HERE, "handoff")
+    try:
+        done = subprocess.run(
+            [exe, *args], capture_output=True, text=True, timeout=timeout,
+            cwd=os.getcwd(),
+        )
+        return done.returncode, done.stdout, done.stderr
+    except FileNotFoundError:
+        return 127, "", f"{exe} not found"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"{' '.join(args)} timed out after {timeout}s"
+
+
+def status():
+    code, out, err = handoff("status", "--json")
+    if code != 0 or not out.strip():
+        return None, (err.strip() or f"handoff status exited {code}")
+    try:
+        return json.loads(out), None
+    except json.JSONDecodeError as exc:
+        return None, f"status is not JSON: {exc}"
+
+
+# --- formatting helpers ------------------------------------------------------
+
+def human(n):
+    try:
+        n = float(n)
+    except (TypeError, ValueError):
+        return "-"
+    for unit in ("", "K", "M", "G"):
+        if abs(n) < 1000 or unit == "G":
+            return f"{n:,.0f}{unit}" if unit == "" else f"{n:.1f}{unit}"
+        n /= 1000
+    return "-"
+
+
+def money(value, known=True):
+    """Never invent a number: unknown cost is '-', a free model is $0.00."""
+    if not known:
+        return "-"
+    try:
+        return f"${float(value):.2f}"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def seconds(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return "-"
+    if value >= 3600:
+        return f"{value / 3600:.1f}h"
+    if value >= 60:
+        return f"{value / 60:.0f}m"
+    return f"{value:.0f}s"
+
+
+def table(headers, rows, widths=None):
+    """Fixed-width table; every column clipped so a long branch cannot wrap."""
+    if not rows:
+        return ["  (none)"]
+    widths = widths or [max([len(str(h))] + [len(str(r[i])) for r in rows])
+                        for i, h in enumerate(headers)]
+    out = ["  " + "  ".join(str(h)[:widths[i]].ljust(widths[i])
+                            for i, h in enumerate(headers))]
+    out.append("  " + "  ".join("-" * widths[i] for i in range(len(headers))))
+    for row in rows:
+        out.append("  " + "  ".join(str(row[i])[:widths[i]].ljust(widths[i])
+                                    for i in range(len(headers))))
+    return out
+
+
+def wrap(text, width=96):
+    return "  " + text if len(text) <= width else "  " + text[: width - 1] + "…"
+
+
+# --- views -------------------------------------------------------------------
+
+def view_overview(doc):
+    cfg = doc.get("config") or {}
+    git = doc.get("git") or {}
+    usage = doc.get("usage") or {}
+    diag = doc.get("diagnostics") or {}
+    workers = doc.get("workers") or []
+    installed = [w["name"] for w in workers if w.get("installed")]
+    dirty = [w for w in git.get("worktrees") or [] if w.get("dirty")]
+
+    lines = ["", f"  handoff {doc.get('version', '?')}   {doc.get('repo') or '(not a git repository)'}", ""]
+    config_state = ("valid" if cfg.get("valid") else
+                    "INVALID" if cfg.get("exists") else "missing → handoff init")
+    lines.append(f"  config        {cfg.get('path') or '-'}")
+    lines.append(f"                {config_state}, default worker "
+                 f"{cfg.get('default_worker') or '-'}, "
+                 f"{cfg.get('forbidden_count', 0)} forbidden path(s)")
+    lines.append(f"  branch        {git.get('branch') or '-'} "
+                 f"{'(uncommitted work)' if git.get('dirty') else ''}")
+    lines.append(f"  worktrees     {len(git.get('worktrees') or [])}"
+                 f"{f', {len(dirty)} with uncommitted work' if dirty else ''}")
+    lines.append(f"  workers       {' '.join(installed) or 'none on PATH'}")
+    if usage:
+        t = usage.get("totals") or {}
+        cost = usage.get("cost") or {}
+        lines.append(f"  runs          {t.get('runs', 0)} total, "
+                     f"{t.get('pass_rate', 0)}% passed, "
+                     f"{t.get('failed', 0)} failed")
+        lines.append(f"  cost          {money(cost.get('total'), cost.get('known'))}"
+                     f"{'' if cost.get('known') else ' (not reported by the workers)'}")
+    else:
+        lines.append("  runs          no runs yet")
+    if diag:
+        state = "OK" if not diag.get("failed") else "FAILED"
+        lines.append(f"  doctor        {state}: {diag.get('passed', 0)} passed, "
+                     f"{diag.get('failed', 0)} failed, {diag.get('warnings', 0)} warning(s)")
+        for check in (diag.get("checks") or []):
+            if check.get("status") != "ok":
+                mark = "!" if check["status"] == "warn" else "✗"
+                lines.append(f"                {mark} {check['name']}: {check['detail']}")
+    else:
+        lines.append("  doctor        not run")
+    lines += ["", "  d runs doctor again · p prunes worktrees · r refreshes · ? help"]
+    return lines
+
+
+def view_workers(doc):
+    rows = []
+    for w in doc.get("workers") or []:
+        rows.append([
+            w["name"],
+            "yes" if w.get("installed") else "no",
+            w.get("provider") or "-",
+            (w.get("model") or "default")[:28],
+            w.get("resume") or "no resume",
+            "" if w.get("ready", True) else "TEMPLATE",
+            "yes" if w.get("configured") else "-",
+        ])
+    lines = ["", "  Workers are adapter files in share/workers/. Add one by copying",
+             "  templates/_template.sh; doctor checks that each CLI is really there.", ""]
+    lines += table(["worker", "on PATH", "provider", "model", "resumes with",
+                    "state", "in config"], rows)
+    if not any(w.get("installed") for w in doc.get("workers") or []):
+        lines += ["", "  no worker CLI is installed. `handoff init` scaffolds the config;",
+                  "  install one of the CLIs above and press r."]
+    return lines
+
+
+def view_usage(doc):
+    usage = doc.get("usage") or {}
+    groups = usage.get("groups") or []
+    lines = ["", "  Usage by worker:model, from .handoff/usage.csv.", ""]
+    if not groups:
+        return lines + ["  (no runs yet — run a brief, then press r)"]
+    rows = []
+    for g in groups:
+        rows.append([
+            g.get("model", "?"),
+            str(g.get("runs", 0)),
+            str(g.get("passed", 0)),
+            f"{g.get('pass_rate', 0)}%",
+            human(g.get("median_tokens")),
+            human(g.get("cache_read")),
+            seconds(g.get("median_s")),
+            money(g.get("cost"), g.get("cost_known")),
+        ])
+    lines += table(["worker:model", "runs", "pass", "rate", "median tok",
+                    "cache", "median", "cost"], rows)
+    t = usage.get("totals") or {}
+    cost = usage.get("cost") or {}
+    lines += ["", f"  {t.get('runs', 0)} run(s), {t.get('passed', 0)} passed, "
+                  f"{t.get('failed', 0)} failed ({t.get('pass_rate', 0)}%)"]
+    if not cost.get("known"):
+        lines.append("  cost: not reported by any worker yet — shown as '-' rather "
+                     "than guessed")
+    lines += ["", "  Compare requested vs used before drawing conclusions: aliases "
+                  "resolve."]
+    return lines
+
+
+def view_history(doc):
+    usage = doc.get("usage") or {}
+    recent = usage.get("recent") or []
+    lines = ["", "  The last 50 runs, newest first. Enter on a branch is a CLI job:",
+             "  git -C .handoff/worktrees/<branch> diff", ""]
+    if not recent:
+        return lines + ["  (no runs yet)"]
+    rows = []
+    for r in recent:
+        ok = (r.get("acceptance") or "").startswith("PASS")
+        rows.append([
+            (r.get("timestamp") or "")[:19].replace("T", " "),
+            (r.get("branch") or "")[len("handoff/"):][:34] if (r.get("branch") or "").startswith("handoff/") else (r.get("branch") or "")[:34],
+            (r.get("model") or "")[:26],
+            "PASS" if ok else "FAIL",
+            human(r.get("total_tokens")),
+            seconds(r.get("duration_s")),
+            money(r.get("cost"), (r.get("cost") or 0) > 0),
+        ])
+    return lines + table(["when", "branch", "worker:model", "accept", "tokens",
+                          "took", "cost"], rows)
+
+
+def view_settings(doc):
+    cfg = doc.get("config") or {}
+    git = doc.get("git") or {}
+    lines = ["", "  Read-only view of .handoff.json. Edit the file, then press r.",
+             "", f"  path              {cfg.get('path') or '-'}"]
+    if cfg.get("valid"):
+        lines += [
+            f"  default_worker    {cfg.get('default_worker') or '-'}",
+            f"  branch_prefix     {cfg.get('branch_prefix') or '-'}",
+            f"  continue.rounds   {cfg.get('continue_rounds', 0)}",
+            f"  continue.budget   {cfg.get('continue_budget') or '(worker × (rounds+1))'}",
+            f"  timeouts          worker {((cfg.get('timeouts') or {}).get('worker'))}s, "
+            f"accept {((cfg.get('timeouts') or {}).get('accept'))}s",
+            f"  forbidden         {cfg.get('forbidden_count', 0)} path(s)",
+        ]
+        refuse = cfg.get("refuse_if_exists") or []
+        if refuse:
+            lines.append(f"  refuse_if_exists  {' '.join(refuse)}")
+    else:
+        lines.append("  (no valid config — `handoff init` writes one)")
+    lines += ["", f"  worktrees         {len(git.get('worktrees') or [])}"]
+    for wt in git.get("worktrees") or []:
+        lines.append(f"    {wt['path']}  {wt['branch']}"
+                     f"{'  (uncommitted work)' if wt.get('dirty') else ''}")
+    return lines
+
+
+def view_planned(doc):
+    return [
+        "",
+        "  Sections in the design that are not built yet — listed so the gap is",
+        "  visible instead of implied:",
+        "",
+        "  Marketplace     discover and add workers. Today: add a file to",
+        "                  share/workers/ and run `handoff doctor`.",
+        "  Benchmarks      run one brief across workers and compare. The data it",
+        "                  needs already exists in usage.csv (worker, model,",
+        "                  tokens, cost, acceptance); the runner does not.",
+        "  Savings         compare worker cost against Claude-only execution.",
+        "                  Needs the benchmark runner and a price table.",
+        "  Wizard          `handoff init` step-by-step, resumable and idempotent.",
+        "                  Today init writes the config and doctor checks it.",
+        "  Quotas          per-worker quota and reset windows. No CLI reports it",
+        "                  yet, so this would be a guess until one does.",
+        "",
+        "  Order in the design: core interfaces (done: `handoff status --json`),",
+        "  then navigation and overview (this), then workers, wizard, usage,",
+        "  benchmarks, comparison, marketplace.",
+    ]
+
+
+RENDER = {
+    "overview": view_overview,
+    "workers": view_workers,
+    "usage": view_usage,
+    "history": view_history,
+    "settings": view_settings,
+    "planned": view_planned,
+}
+
+
+def render(doc, view, width=100):
+    if doc is None:
+        return ["", "  handoff status failed. Is this a git repository with handoff?"]
+    body = RENDER[view](doc)
+    return [line[:width] for line in body]
+
+
+# --- interactive -------------------------------------------------------------
+
+def interactive():  # pragma: no cover - needs a terminal
+    import curses
+
+    state = {"doc": None, "error": None, "view": 0, "offset": 0, "message": ""}
+
+    def load():
+        state["doc"], state["error"] = status()
+        state["offset"] = 0
+
+    def frame(screen):
+        height, width = screen.getmaxyx()
+        screen.erase()
+        doc = state["doc"]
+        title = f"handoff {doc.get('version', '?') if doc else '?'}"
+        screen.attron(curses.A_REVERSE)
+        screen.addnstr(0, 0, title.ljust(width), width)
+        screen.attroff(curses.A_REVERSE)
+
+        if doc is None:
+            screen.addnstr(2, 2, f"handoff status failed: {state['error']}", width - 4)
+        else:
+            body = render(doc, VIEWS[state["view"]].lower(), width - 1)
+            for i, line in enumerate(body[state["offset"]: state["offset"] + height - 4]):
+                screen.addnstr(1 + i, 0, line.ljust(width - 1), width - 1)
+
+        bar = "  ".join(f"[{v}]" if i == state["view"] else v
+                        for i, v in enumerate(VIEWS))
+        screen.attron(curses.A_REVERSE)
+        screen.addnstr(height - 2, 0, bar.ljust(width)[:width], width)
+        keys = "?/←→ tabs  ↑↓ scroll  r refresh  d doctor  p prune  q quit"
+        screen.addnstr(height - 1, 0, (state["message"] or keys).ljust(width)[:width], width)
+        screen.attroff(curses.A_REVERSE)
+        screen.refresh()
+
+    def loop(screen):
+        curses.curs_set(0)
+        screen.keypad(True)
+        load()
+        while True:
+            frame(screen)
+            key = screen.getch()
+            if key in (ord("q"), 27):
+                return
+            if key in (curses.KEY_RIGHT, ord("\t")):
+                state["view"] = (state["view"] + 1) % len(VIEWS)
+                state["offset"] = 0
+            elif key == curses.KEY_LEFT:
+                state["view"] = (state["view"] - 1) % len(VIEWS)
+                state["offset"] = 0
+            elif key in (curses.KEY_DOWN, ord("j")):
+                state["offset"] += 1
+            elif key in (curses.KEY_UP, ord("k")):
+                state["offset"] = max(0, state["offset"] - 1)
+            elif key == ord("r"):
+                load()
+                state["message"] = "refreshed"
+            elif key == ord("d"):
+                # Same command the user would type: the TUI owns no diagnostics.
+                code, out, _ = handoff("doctor")
+                state["message"] = f"doctor exited {code} — see `handoff doctor`"
+                load()
+            elif key == ord("p"):
+                code, out, _ = handoff("prune")
+                state["message"] = (out.strip().splitlines() or ["prune"])[-2] \
+                    if out.strip() else f"prune exited {code}"
+                load()
+            elif key == ord("?"):
+                state["view"] = VIEWS.index("Planned")
+
+    import curses as _curses
+    _curses.wrapper(loop)
+
+
+def main(argv):
+    if "--json" in argv:
+        doc, err = status()
+        if doc is None:
+            print(json.dumps({"error": err}))
+            return 1
+        print(json.dumps(doc, indent=2))
+        return 0
+    if "--dump" in argv:
+        try:
+            view = argv[argv.index("--dump") + 1].lower()
+        except IndexError:
+            print("error: --dump needs a view: " + ", ".join(RENDER), file=sys.stderr)
+            return 2
+        if view not in RENDER:
+            print("error: unknown view " + view, file=sys.stderr)
+            return 2
+        doc, err = status()
+        lines = render(doc, view)
+        print("\n".join(lines))
+        return 0 if doc is not None else 1
+    if {"-h", "--help"} & set(argv):
+        print(__doc__)
+        return 0
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print("handoff-tui needs a terminal. Try: handoff-tui --dump overview",
+              file=sys.stderr)
+        return 2
+    interactive()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
