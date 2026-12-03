@@ -1,0 +1,445 @@
+#!/usr/bin/env bash
+# config.sh — the two config files, and the only writer of .handoff.json
+#
+# Sourced by bin/handoff; defines functions only, runs nothing.
+
+# --- the machine layer --------------------------------------------------------
+# Two config files, two kinds of fact.
+#
+#   $repo/.handoff.json            what is true of THIS repo: forbidden paths,
+#                                 refuse_if_exists, branch_prefix, worker card.
+#   $XDG_CONFIG_HOME/handoff/config.json
+#                                 what is true of THIS MACHINE: which CLIs are
+#                                 installed, which model each should use, the
+#                                 default worker, timeouts, warnings, preflight
+#                                 limits, quota and credits.
+#
+# The machine file is the base and the repo file overrides it, key by key. Only
+# the keys below may travel that way: a stray "forbidden" in a user file must
+# never silently protect every repository on the machine.
+USER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/handoff/config.json"
+USER_KEYS='["default_worker","workers","timeouts","continue","warnings","preflight","quota","credits"]'
+
+# The repo file with the machine file underneath it. Prints the repo file alone
+# when there is no user file, and never fails a run because one is malformed:
+# doctor reports that instead.
+effective_config() { # <repo config path>
+  local repo_cfg="${1:-}"
+  if [[ -f "$repo_cfg" && -f "$USER_CONFIG" ]]; then
+    jq -s --argjson keys "$USER_KEYS" '
+      (.[0] // {} | with_entries(select(.key as $k | $keys | index($k)))) as $user
+      | (.[1] // {}) as $repo
+      | $user * $repo' "$USER_CONFIG" "$repo_cfg" 2>/dev/null && return 0
+  fi
+  if [[ -f "$repo_cfg" ]]; then
+    cat "$repo_cfg"
+  else
+    printf '{}\n'
+  fi
+}
+
+# One merged file per process, so every existing reader keeps passing a path to
+# jq and none of them has to know there are two configs. Removed by on_exit.
+CFG_MERGED=""
+cfg_merged() { # <repo config path> -> path to the merged view
+  if [[ -z "$CFG_MERGED" ]]; then
+    CFG_MERGED="$(mktemp "${TMPDIR:-/tmp}/handoff-config.XXXXXX" 2>/dev/null)" || {
+      CFG_MERGED=""
+      printf '%s' "$1"
+      return 0
+    }
+    if ! effective_config "$1" >"$CFG_MERGED" 2>/dev/null; then
+      cp "$1" "$CFG_MERGED" 2>/dev/null || printf '{}\n' >"$CFG_MERGED"
+    fi
+  fi
+  printf '%s' "$CFG_MERGED"
+}
+
+cfg() { jq -r "$1 // empty" "$CONFIG_READ"; }
+
+# config: the only writer of .handoff.json. The TUI offers worker management, so
+# the writes have to live here — an interface that edits the config itself is a
+# second source of truth, and the design forbids that (principle 2).
+#
+# A key is never interpolated into a jq program: every filter below is a literal
+# from the case, and the value arrives as --arg/--argjson. That is what keeps a
+# `handoff config set` from being a jq injection.
+cmd_config() {
+  local json=0 user=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --json)
+      json=1
+      shift
+      ;;
+    --user)
+      user=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *) break ;;
+    esac
+  done
+
+  local action="${1:-show}"
+  [[ $# -gt 0 ]] && shift
+
+  local repo cfg
+  if [[ "$user" -eq 1 ]]; then
+    # Quota is a fact about an account, so it is written once for the machine and
+    # never needs a repository to exist.
+    cfg="$QUOTA_USER_CFG"
+    repo=""
+  else
+    repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    if [[ -z "$repo" ]]; then
+      echo "error: not inside a git repository" >&2
+      echo "       (the quota settings are per machine: handoff config --user set quota.mode live)" >&2
+      exit 3
+    fi
+    cfg="$repo/.handoff.json"
+  fi
+  if [[ ! -f "$cfg" ]]; then
+    if [[ "$user" -eq 1 && "$action" == "show" ]]; then
+      printf '%s\n' "$cfg (none yet; quota.mode defaults to $QUOTA_MODE_DEFAULT)"
+      return 0
+    fi
+    [[ "$user" -eq 1 ]] || {
+      echo "error: $cfg is missing; run handoff init first" >&2
+      echo "       (a machine-wide quota setting needs no repo: handoff config --user set quota.mode live)" >&2
+      exit 3
+    }
+    mkdir -p "$(dirname "$cfg")" 2>/dev/null &&
+      printf '{}\n' >"$cfg" || {
+      echo "error: cannot write $cfg" >&2
+      exit 3
+    }
+  fi
+  jq -e . "$cfg" >/dev/null 2>&1 || {
+    echo "error: $cfg is not valid JSON; fix it before editing it here" >&2
+    exit 3
+  }
+
+  local written=""
+
+  # The single writer. The result is parsed before it lands, and the file keeps
+  # its inode and permissions because the temp file is copied over it, not moved
+  # onto it (a 0600 temp would otherwise silence a 0644 config).
+  write_cfg() {
+    local tmp rc=0
+    tmp="$(mktemp "${cfg}.XXXXXX" 2>/dev/null)" || {
+      echo "error: cannot write next to $cfg" >&2
+      exit 3
+    }
+    jq "$@" "$cfg" >"$tmp" || rc=$?
+    if [[ "$rc" -eq 0 ]] && jq -e . "$tmp" >/dev/null 2>&1; then
+      cat "$tmp" >"$cfg"
+      rm -f "$tmp"
+    else
+      rm -f "$tmp"
+      echo "error: could not update $cfg (jq exit $rc)" >&2
+      exit 3
+    fi
+  }
+
+  number() {
+    [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
+      echo "error: $2 needs a number, got: $1" >&2
+      exit 3
+    }
+    printf '%s' "$1"
+  }
+
+  adapter_file() {
+    if [[ -f "$SHARE_DIR/workers/$1.sh" ]]; then
+      printf '%s' "$SHARE_DIR/workers/$1.sh"
+    elif [[ "${HANDOFF_ALLOW_REPO_WORKERS:-0}" == "1" && -f "$repo/.handoff/workers/$1.sh" ]]; then
+      printf '%s' "$repo/.handoff/workers/$1.sh"
+    fi
+  }
+
+  worker_name() {
+    [[ "$1" =~ ^[a-z0-9_-]+$ ]] || {
+      echo "error: invalid worker name: ${1:-<empty>}" >&2
+      exit 3
+    }
+    [[ -n "$(adapter_file "$1")" ]] || {
+      echo "error: no adapter for $1" >&2
+      echo "       available: $(cd "$SHARE_DIR/workers" 2>/dev/null && ls *.sh 2>/dev/null | sed 's/[.]sh$//' | paste -sd' ')" >&2
+      exit 3
+    }
+    printf '%s' "$1"
+  }
+
+  case "$action" in
+  show)
+    if [[ "$json" -eq 1 ]]; then
+      jq -c --arg path "$cfg" '{path: $path, config: .}' "$cfg"
+    else
+      printf '%s\n' "$cfg"
+      jq . "$cfg"
+    fi
+    return 0
+    ;;
+
+  set)
+    [[ $# -ge 2 ]] || {
+      echo "error: handoff config set needs a key and a value" >&2
+      exit 3
+    }
+    local key="$1" value="$2"
+    if [[ "$user" -eq 1 ]]; then
+      # branch_prefix names branches in one repository; everything else this
+      # command writes is a fact about the machine (or the account).
+      case "$key" in
+      branch_prefix)
+        echo "error: $key describes one repo; set it in $repo/.handoff.json" >&2
+        exit 3
+        ;;
+      esac
+    fi
+    case "$key" in
+    default_worker)
+      value="$(worker_name "$value")"
+      write_cfg --arg v "$value" '.default_worker = $v'
+      ;;
+    branch_prefix)
+      write_cfg --arg v "$value" '.branch_prefix = $v'
+      ;;
+    timeouts.worker)
+      write_cfg --argjson v "$(number "$value" timeouts.worker)" '.timeouts.worker = $v'
+      ;;
+    timeouts.accept)
+      write_cfg --argjson v "$(number "$value" timeouts.accept)" '.timeouts.accept = $v'
+      ;;
+    continue.rounds)
+      write_cfg --argjson v "$(number "$value" continue.rounds)" '.continue.rounds = $v'
+      ;;
+    continue.budget)
+      write_cfg --argjson v "$(number "$value" continue.budget)" '.continue.budget = $v'
+      ;;
+    warnings.files)
+      write_cfg --argjson v "$(number "$value" warnings.files)" '.warnings.files = $v'
+      ;;
+    warnings.cache_read_tokens)
+      write_cfg --argjson v "$(number "$value" warnings.cache_read_tokens)" '.warnings.cache_read_tokens = $v'
+      ;;
+    preflight.max_lines)
+      write_cfg --argjson v "$(number "$value" preflight.max_lines)" '.preflight.max_lines = $v'
+      ;;
+    preflight.max_read_only)
+      write_cfg --argjson v "$(number "$value" preflight.max_read_only)" '.preflight.max_read_only = $v'
+      ;;
+    credits.*.monthly_usd | credits.*.used_usd | credits.*.reset_day | credits.*.note)
+      # An allowance describes the account, so it is written once per machine and
+      # never in a repo's config.
+      [[ "$user" -eq 1 ]] || {
+        echo "error: $key describes your account, not this repo" >&2
+        echo "       write it once per machine: handoff config --user set $key <value>" >&2
+        exit 3
+      }
+      local cremain="${key#credits.}"
+      local cfield="${key##*.}"
+      local cname="${cremain%.*}"
+      [[ "$cname" =~ ^[A-Za-z0-9_.:-]+$ ]] || {
+        echo "error: invalid credits key: $cname" >&2
+        exit 3
+      }
+      if [[ -z "$value" ]]; then
+        write_cfg --arg k "$cname" --arg f "$cfield" 'del(.credits[$k][$f])'
+      elif [[ "$cfield" == "note" ]]; then
+        write_cfg --arg k "$cname" --arg v "$value" \
+          '.credits = ((.credits // {}) + {($k): ((.credits[$k] // {}) + {note: $v})})'
+      elif [[ "$cfield" == "reset_day" ]]; then
+        local rday
+        rday="$(number "$value" "credits.$cname.reset_day")"
+        if ((rday < 1 || rday > 28)); then
+          echo "error: credits.$cname.reset_day must be 1 to 28 (found $value)" >&2
+          exit 3
+        fi
+        write_cfg --arg k "$cname" --argjson v "$rday" \
+          '.credits = ((.credits // {}) + {($k): ((.credits[$k] // {}) + {reset_day: $v})})'
+      elif [[ "$cfield" == "used_usd" ]]; then
+        # Stamped on the way in: a hand-entered figure is only as good as its date,
+        # and the UI shows the age rather than pretending it is live.
+        write_cfg --arg k "$cname" \
+          --argjson v "$(number "$value" "credits.$cname.used_usd")" \
+          --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          '.credits = ((.credits // {}) + {($k): ((.credits[$k] // {}) + {used_usd: $v, used_at: $at})})'
+      else
+        write_cfg --arg k "$cname" --arg f "$cfield" \
+          --argjson v "$(number "$value" "credits.$cname.$cfield")" \
+          '.credits = ((.credits // {}) + {($k): ((.credits[$k] // {}) + {($f): $v})})'
+      fi
+      ;;
+    quota.mode)
+      case "$value" in
+      local | live) write_cfg --arg v "$value" '.quota.mode = $v' ;;
+      *)
+        echo "error: quota.mode takes local or live, got: $value" >&2
+        exit 3
+        ;;
+      esac
+      ;;
+    quota.ttl)
+      write_cfg --argjson v "$(number "$value" quota.ttl)" '.quota.ttl = $v'
+      ;;
+    workers.*.model | workers.*.command | workers.*.provider | workers.*.effort | \
+      workers.*.max_turns | workers.*.max_price | workers.*.enabled)
+      # Three declarations, not one: under `set -u`, `local a=.. b=$a` expands
+      # $a while the local is still unset, and the command dies.
+      local rest="${key#workers.}"
+      local field="${key##*.}"
+      local name="${rest%.*}"
+      name="$(worker_name "$name")"
+      case "$field" in
+      max_turns | max_price)
+        write_cfg --arg w "$name" --arg f "$field" \
+          --argjson v "$(number "$value" "workers.$name.$field")" \
+          '.workers = ((.workers // {}) + {($w): ((.workers[$w] // {}) + {($f): $v})})'
+        ;;
+      enabled)
+        case "$value" in
+        true)
+          write_cfg --arg w "$name" 'del(.workers[$w].enabled)'
+          ;;
+        false)
+          write_cfg --arg w "$name" \
+            '.workers = ((.workers // {}) + {($w): ((.workers[$w] // {}) + {enabled: false})})'
+          ;;
+        *)
+          echo "error: enabled takes true or false, got: $value" >&2
+          exit 3
+          ;;
+        esac
+        ;;
+      *)
+        # An empty value clears the key, so the adapter's own default returns.
+        if [[ -z "$value" ]]; then
+          write_cfg --arg w "$name" --arg f "$field" 'del(.workers[$w][$f])'
+        else
+          write_cfg --arg w "$name" --arg f "$field" --arg v "$value" \
+            '.workers = ((.workers // {}) + {($w): ((.workers[$w] // {}) + {($f): $v})})'
+        fi
+        ;;
+      esac
+      ;;
+    *)
+      echo "error: unknown key: $key" >&2
+      echo "       keys: default_worker, branch_prefix, timeouts.worker, timeouts.accept," >&2
+      echo "             continue.rounds, continue.budget, warnings.files," >&2
+      echo "             warnings.cache_read_tokens, preflight.max_lines," >&2
+      echo "             preflight.max_read_only, quota.mode, quota.ttl," >&2
+      echo "             credits.<worker|provider>.{monthly_usd,used_usd,reset_day,note}" >&2
+      echo "             workers.<name>.{model,command,provider,effort,max_turns,max_price,enabled}" >&2
+      exit 3
+      ;;
+    esac
+    written="$key = ${value:-<cleared>}"
+    ;;
+
+  add-worker)
+    [[ $# -ge 1 ]] || {
+      echo "error: handoff config add-worker needs a worker name" >&2
+      exit 3
+    }
+    local name model="" command="" provider="" effort="" enabled=true
+    name="$(worker_name "$1")"
+    shift
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+      --model)
+        model="${2:?--model needs a value}"
+        shift 2
+        ;;
+      --command)
+        command="${2:?--command needs a value}"
+        shift 2
+        ;;
+      --provider)
+        provider="${2:?--provider needs a value}"
+        shift 2
+        ;;
+      --effort)
+        effort="${2:?--effort needs a value}"
+        shift 2
+        ;;
+      --disabled)
+        enabled=false
+        shift
+        ;;
+      *)
+        echo "error: add-worker takes --model, --command, --provider, --effort, --disabled (got: $1)" >&2
+        exit 3
+        ;;
+      esac
+    done
+    local patch
+    patch="$(jq -nc --arg m "$model" --arg c "$command" --arg p "$provider" \
+      --arg e "$effort" --argjson en "$enabled" '
+        (if $m != "" then {model: $m} else {} end)
+        + (if $c != "" then {command: $c} else {} end)
+        + (if $p != "" then {provider: $p} else {} end)
+        + (if $e != "" then {effort: $e} else {} end)
+        + (if $en then {} else {enabled: false} end)')"
+    # Merging, not replacing: re-adding a configured worker must not wipe the
+    # model it already had.
+    write_cfg --arg w "$name" --argjson patch "$patch" \
+      '.workers = ((.workers // {}) + {($w): ((.workers[$w] // {}) + $patch)})'
+    written="$name added"
+    ;;
+
+  remove-worker)
+    [[ $# -ge 1 ]] || {
+      echo "error: handoff config remove-worker needs a worker name" >&2
+      exit 3
+    }
+    local name="${1}"
+    [[ "$name" =~ ^[a-z0-9_-]+$ ]] || {
+      echo "error: invalid worker name: $name" >&2
+      exit 3
+    }
+    local dw
+    dw="$(jq -r '.default_worker // empty' "$cfg")"
+    write_cfg --arg w "$name" 'del(.workers[$w])'
+    written="$name removed from the config"
+    if [[ "$dw" == "$name" ]]; then
+      written="$written (it is still default_worker; the adapter's own defaults apply)"
+    fi
+    ;;
+
+  enable | disable)
+    [[ $# -ge 1 ]] || {
+      echo "error: handoff config $action needs a worker name" >&2
+      exit 3
+    }
+    local name
+    name="$(worker_name "$1")"
+    if [[ "$action" == "enable" ]]; then
+      write_cfg --arg w "$name" 'del(.workers[$w].enabled)'
+      written="$name enabled"
+    else
+      write_cfg --arg w "$name" \
+        '.workers = ((.workers // {}) + {($w): ((.workers[$w] // {}) + {enabled: false})})'
+      written="$name disabled"
+    fi
+    ;;
+
+  *)
+    echo "error: unknown config action: $action" >&2
+    echo "       actions: show, set <key> <value>, add-worker <name>, remove-worker <name>," >&2
+    echo "                enable <name>, disable <name>" >&2
+    exit 3
+    ;;
+  esac
+
+  if [[ "$json" -eq 1 ]]; then
+    jq -nc --arg config "$cfg" --arg action "$action" --arg detail "$written" \
+      '{ok: true, config: $config, action: $action, detail: $detail}'
+  else
+    printf '%s: %s\n' "$cfg" "$written"
+  fi
+}

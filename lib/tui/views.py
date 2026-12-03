@@ -1,0 +1,576 @@
+"""the seven views, each a rendering of the core's JSON."""
+
+import time
+
+from .style import MARKS, S_BAD, S_DIM, S_OK, S_STRONG, S_WARN, clip, glyphs, plain
+from .core import plan, plan_lines
+from .fmt import branch_short, delta_money, facts, human, money, seconds, section, section_exact, table, when
+from .quota import doctor_summary, quota_of, quota_section, worker_quota, worker_state, worker_stats
+from .run import new_run, run_log_lines
+from .bench import baseline_fact, sweep_argv
+
+
+VIEWS = ["Overview", "Workers", "History", "Run", "Benchmarks", "Settings", "Planned"]
+
+
+def view_benchmarks(doc, state=None, width=100):
+    """The list of sweeps, then the selected one: pass rate, time, cost, ledger."""
+    state = state or {}
+    bench = state.get("bench") or {}
+    stage = bench.get("stage") or "browse"
+    items = bench.get("list") or []
+    detail = bench.get("doc")
+    selected = bench.get("selected") or ""
+    error = bench.get("error") or ""
+    run = bench.get("run") or {}
+    g = glyphs()
+
+    if stage == "choose":
+        lines = ["", section("plan a sweep", width),
+                 S_DIM + "    one brief, several workers: the core resolves every "
+                         "combination before anything spends", ""]
+        briefs = bench.get("briefs") or []
+        if not briefs:
+            lines += [S_WARN + "    no brief found. Put one in .handoff/."]
+        else:
+            index = max(0, min(bench.get("index") or 0, len(briefs) - 1))
+            lines.append("    brief (newest first):")
+            for i, path in enumerate(briefs):
+                mark = g["tri"] if i == index else " "
+                lines.append(f"     {mark} {path}")
+        workers = bench.get("workers") or []
+        if workers:
+            lines += ["", f"    workers: {', '.join(workers)} {g['dot']} each one's "
+                          "configured model, one sample each"]
+        else:
+            lines += ["", S_WARN + "    no worker is installed, ready and enabled; "
+                                   "tab 2 fixes that"]
+        lines += ["", S_DIM + "    enter resolves the plan (nothing is spent) · "
+                              "esc cancels"]
+        return lines
+
+    if stage == "confirm":
+        argv_text = "handoff " + " ".join(sweep_argv(bench.get("brief") or "",
+                                                     bench.get("workers") or []))
+        lines = ["", section("confirm", width), f"    {clip(argv_text, width - 8)}", "",
+                 S_WARN + "    every sample is a real run: this spends each worker's "
+                          "quota"]
+        plan = bench.get("plan") or {}
+        samples = plan.get("samples") or []
+        rows = [[s.get("worker") or "-", s.get("model") or "default",
+                 s.get("branch") or "-"] for s in samples]
+        lines += [""] + table(["worker", "model", "branch"], rows, aligns="lll",
+                              width=width)
+        lines += ["", f"    {len(samples)} sample(s), repeat {plan.get('repeat') or 1} "
+                      f"{g['dot']} one brief, {len(bench.get('workers') or [])} "
+                      "worker(s)"]
+        if bench.get("plan_error"):
+            lines += [S_BAD + f"    plan failed: {bench['plan_error']}"]
+        lines += ["", S_OK + "    y runs it",
+                  "    n or esc cancels — nothing has run yet"]
+        return lines
+
+    if stage in ("running", "done") and run:
+        argv_text = "handoff " + " ".join(run.get("argv") or [])
+        if stage == "running":
+            elapsed = seconds(time.time() - (run.get("started") or time.time()))
+            lines = ["", section("sweeping", width),
+                     f"    {clip(argv_text, max(20, width - 22))} {g['dot']} "
+                     f"{elapsed} elapsed"]
+            if run.get("abort_armed"):
+                lines += [S_WARN + "    press x again to terminate the sweep"]
+            else:
+                lines += [S_DIM + "    one sample per combination, in order · "
+                                  "↑/↓ scrolls · x terminates · q quits (it keeps going)"]
+            return lines + [""] + run_log_lines(run, state)
+        code = run.get("code")
+        elapsed = seconds((run.get("ended") or time.time())
+                          - (run.get("started") or time.time()))
+        passed = code == 0
+        lines = ["", section("finished", width),
+                 (S_OK if passed else S_BAD)
+                 + f"    exited {code} after {elapsed} {g['dot']} "
+                 + ("every sample passed" if passed
+                    else "some samples did not: the table says which"),
+                 ""]
+        lines += run_log_lines(run, state)
+        lines += ["", S_DIM + "    enter lists the sweeps again · b plans another"]
+        return lines
+
+    # browse
+    lines = ["", section("benchmarks", width),
+             S_DIM + "    one brief across workers and models, read through the "
+                     "core: handoff benchmark show --json"]
+    if error:
+        lines += [S_BAD + "    " + clip(error, width - 6)]
+    if not items:
+        if not bench.get("at"):
+            return lines + ["", S_DIM + "    reading…"]
+        return lines + ["", S_WARN + "    no sweeps yet — press b to plan one",
+                        S_DIM + "    the CLI does it too: handoff benchmark "
+                                "<brief> --workers a,b"]
+
+    chosen = selected or (items[0].get("id") or "")
+    rows = []
+    for item in items[:12]:
+        here = item.get("id") == chosen
+        cells = [
+            (g["tri"] if here else " ") + " " + clip(item.get("id") or "?", 30),
+            when(item.get("started_at")),
+            f"{item.get('passed') or 0}/{item.get('runs') or 0}",
+            ",".join(item.get("workers") or []),
+        ]
+        rows.append((S_STRONG if here else S_DIM, cells))
+    lines += [""] + table(["benchmark", "when", "pass", "workers"],
+                          rows, aligns="llrl", width=width)
+
+    if detail is None or detail.get("id") != chosen:
+        return lines + ["", S_DIM + "    reading the selected sweep…"]
+
+    totals = detail.get("totals") or {}
+    cost = totals.get("cost") or {}
+    lines += ["", section_exact(clip(detail.get("id") or "", max(12, width - 12)), width)]
+    failed = int(totals.get("acceptance_failed") or 0) + int(totals.get("errors") or 0)
+    pairs = [
+        ("brief", clip(detail.get("brief") or "-", max(20, width - 26))),
+        ("base", (detail.get("base") or "-")[:8] + f" {g['dot']} repeat "
+                 f"{detail.get('repeat') or 1}"),
+        ("ran", f"{totals.get('finished', 0)}/{totals.get('runs', 0)} samples "
+                f"{g['dot']} {totals.get('passed', 0)} passed"),
+        ("failed", f"{failed}" + (" (see the table)" if failed else "")),
+        ("cost", money(cost.get("usd"), cost.get("known"))
+         + ("" if cost.get("known") else " (unreported)")),
+        ("baseline", baseline_fact(detail, g)),
+    ]
+    if int(totals.get("acceptance_failed") or 0):
+        pairs.append(("acceptance", f"{totals.get('acceptance_failed')} failed"))
+    if int(totals.get("errors") or 0):
+        pairs.append(("errors", f"{totals.get('errors')} sample(s) did not produce work"))
+    lines += facts(pairs, width)
+
+    rows = []
+    unfinished = 0
+    for combo in detail.get("combos") or []:
+        c = combo.get("cost") or {}
+        samples = int(combo.get("samples") or 0)
+        finished = int(combo.get("finished") or 0)
+        passed_n = int(combo.get("passed") or 0)
+        rows_total = int(combo.get("ledger_rows") or 0)
+        disagrees = int(combo.get("ledger_disagrees") or 0)
+        if finished < samples:
+            unfinished += 1
+        mark = ""
+        if disagrees:
+            mark = S_WARN
+        elif finished < samples:
+            mark = S_DIM
+        elif finished and not passed_n:
+            mark = S_BAD
+        rows.append((mark, [
+            combo.get("worker") or "-",
+            clip(combo.get("model") or "default", 22),
+            str(samples),
+            f"{passed_n}/{finished}" + ("*" if finished < samples else ""),
+            seconds(combo.get("median_duration_s")),
+            human(combo.get("median_total_tokens")),
+            money(c.get("usd"), c.get("known")),
+            ("base" if (combo.get("savings") or {}).get("reason") == "claude is the baseline"
+             else delta_money((combo.get("savings") or {}).get("usd"))),
+            "DIFFERS" if disagrees else ("no row" if not rows_total else "agrees"),
+        ]))
+    lines += [""] + table(
+        ["worker", "model", "n", "pass", "median", "tokens", "cost", "saved", "ledger"],
+        rows, aligns="llrrrrrl", width=width)
+    reasons = sorted({(combo.get("savings") or {}).get("reason") or ""
+                      for combo in detail.get("combos") or []}
+                     - {"", "claude is the baseline"})
+    if reasons:
+        lines.append(S_DIM + "    n/a because: "
+                     + clip("; ".join(reasons), max(20, width - 20)))
+    lines += ["", S_DIM + "    cost is what the worker reported: '-' means it "
+                          "reported none, $0.00 means it ran free",
+              S_DIM + "    saved is claude's reported cost for the same brief minus this "
+                      "row, where both reported one and both passed",
+              S_DIM + "    ledger is the usage.csv row for the same branch, a second "
+                      "opinion on the stored result"]
+    if unfinished:
+        notes = sum(int(c.get("ledger_disagrees") or 0) for c in detail.get("combos") or [])
+        lines.append(S_DIM + f"    * an unfinished sample: the sweep stopped before it "
+                             f"ran ({unfinished} combination(s))")
+        if notes:
+            lines.append(S_WARN + f"    {notes} combination(s) disagree with usage.csv: "
+                                  "read the run log, not this table")
+    lines += ["", S_DIM + "    b plans a sweep · ↑/↓ picks one · r reloads · "
+                          "git -C .handoff/worktrees/<branch> diff shows the work"]
+    return lines
+
+
+def view_overview(doc, state=None, width=100):
+    """Everything a first look needs: system, workers, usage, recent runs."""
+    cfg = doc.get("config") or {}
+    git = doc.get("git") or {}
+    usage = doc.get("usage") or {}
+    diag = doc.get("diagnostics") or {}
+    workers = doc.get("workers") or []
+    quota = quota_of(doc, state)
+    groups = usage.get("groups") or []
+    totals = usage.get("totals") or {}
+    cost = usage.get("cost") or {}
+    stats = worker_stats(groups)
+
+    lines = [""]
+    lines.append(section("system", width))
+    config_state = ("valid" if cfg.get("valid") else
+                    "invalid JSON" if cfg.get("exists") else "missing → handoff init")
+    default = next((w["name"] for w in workers if w.get("default")),
+                   cfg.get("default_worker") or "")
+    ready = [w["name"] for w in workers
+             if w.get("installed") and w.get("ready", True) and w.get("enabled", True)]
+    dirty = [w for w in git.get("worktrees") or [] if w.get("dirty")]
+    worktrees = len(git.get("worktrees") or [])
+    pairs = [
+        ("repo", doc.get("repo") or "(not a git repository)"),
+        ("config", config_state + (f" {glyphs()['dot']} default {default}" if default else "")),
+        ("branch", (git.get("branch") or "-")
+         + (" (uncommitted work)" if git.get("dirty") else "")),
+        ("worktrees", f"{worktrees}" + (f" ({len(dirty)} with uncommitted work)" if dirty else "")),
+        ("workers", " ".join(ready) or "none ready"),
+        ("doctor", doctor_summary(diag)),
+    ]
+    lines += facts(pairs, width)
+    for check in (diag.get("checks") or []) if diag else []:
+        if check.get("status") != "ok":
+            mark = S_WARN if check.get("status") == "warn" else S_BAD
+            note = "!" if check.get("status") == "warn" else "x"
+            lines.append(mark + f"      {note} {check.get('name')}: {check.get('detail')}")
+
+    lines += ["", section("workers", width)]
+    rows = []
+    for worker in workers:
+        stat = stats.get(worker.get("name")) or {}
+        name = ("* " if worker.get("default") else "  ") + worker.get("name", "?")
+        cells = [
+            name,
+            worker_state(worker),
+            worker.get("provider") or "-",
+            worker.get("model") or "default",
+            str(stat.get("runs", 0)) if stat else "-",
+            f"{stat.get('pass_rate', 0)}%" if stat else "-",
+            money(stat.get("cost"), stat.get("cost_known")) if stat else "-",
+        ]
+        mark = "" if worker_state(worker) == "ready" else S_DIM
+        rows.append((mark, cells))
+    lines += table(["worker", "state", "provider", "model", "runs", "pass", "cost"],
+                   rows, aligns="llllrrr", width=width)
+    lines += [S_DIM + "    * marks the default worker "
+                    f"{glyphs()['dot']} tab 2 manages them {glyphs()['dot']} "
+                    "tab 4 runs a brief"]
+
+    lines += quota_section(quota, width)
+
+    lines += ["", section("usage", width)]
+    if not groups:
+        lines += [S_DIM + "    no runs yet — press 4 to run a brief"]
+    else:
+        rows = []
+        for group in sorted(groups, key=lambda g: -int(g.get("runs") or 0))[:6]:
+            worker, _sep, model = (group.get("model") or "").partition(":")
+            rows.append([
+                worker or "-",
+                model or "-",
+                str(group.get("runs", 0)),
+                f"{group.get('pass_rate', 0)}%",
+                human(group.get("median_tokens")),
+                seconds(group.get("median_s")),
+                money(group.get("cost"), group.get("cost_known")),
+            ])
+        lines += table(["worker", "model", "runs", "pass", "median tok", "took", "cost"],
+                       rows, aligns="llrrrrr", width=width)
+        cost_text = money(cost.get("total"), cost.get("known"))
+        if not cost.get("known"):
+            cost_text += " (no worker reports a cost for these runs)"
+        lines += ["", f"    {totals.get('runs', 0)} run(s) {glyphs()['dot']} "
+                      f"{totals.get('passed', 0)} passed {glyphs()['dot']} "
+                      f"{totals.get('failed', 0)} failed {glyphs()['dot']} "
+                      f"{totals.get('pass_rate', 0)}% {glyphs()['dot']} cost {cost_text}"]
+
+    recent = usage.get("recent") or []
+    if recent:
+        lines += ["", section("recent", width)]
+        rows = []
+        for run in recent[:6]:
+            ok = (run.get("acceptance") or "").startswith("PASS")
+            rows.append((("" if ok else S_BAD), [
+                when(run.get("timestamp")),
+                branch_short(run.get("branch")),
+                (run.get("model") or "-"),
+                "PASS" if ok else "FAIL",
+                human(run.get("total_tokens")),
+                seconds(run.get("duration_s")),
+            ]))
+        lines += table(["when", "branch", "worker:model", "accept", "tokens", "took"],
+                       rows, aligns="lllrrr", width=width)
+    return lines
+
+
+def view_workers(doc, state=None, width=100):
+    """The worker list, the selected worker in full, and what can be done to it."""
+    cfg = doc.get("config") or {}
+    workers = doc.get("workers") or []
+    usage = doc.get("usage") or {}
+    groups = usage.get("groups") or []
+    stats = worker_stats(groups)
+    recent = usage.get("recent") or []
+
+    state = state or {}
+    index = state.get("worker", 0)
+    index = max(0, min(index, len(workers) - 1)) if workers else 0
+
+    lines = [""]
+    if not cfg.get("valid"):
+        lines += [S_WARN + "  the config is not readable yet; "
+                           "worker edits need it (handoff init writes one)", ""]
+    lines.append(section("workers", width))
+    rows = []
+    for i, worker in enumerate(workers):
+        stat = stats.get(worker.get("name")) or {}
+        name = (glyphs()["tri"] if i == index else " ") + " " + worker.get("name", "?")
+        name += " *" if worker.get("default") else ""
+        cells = [
+            name,
+            worker_state(worker),
+            worker.get("provider") or "-",
+            worker.get("model") or "default",
+            str(stat.get("runs", 0)) if stat else "-",
+            f"{stat.get('pass_rate', 0)}%" if stat else "-",
+            money(stat.get("cost"), stat.get("cost_known")) if stat else "-",
+        ]
+        mark = "" if worker_state(worker) == "ready" else S_DIM
+        rows.append((mark, cells))
+    lines += table(["worker", "state", "provider", "model", "runs", "pass", "cost"],
+                   rows, aligns="llllrrr", width=width)
+
+    if not workers:
+        return lines + ["", S_DIM + "  no adapter files found; they live in share/workers/."]
+
+    worker = workers[index]
+    name = worker.get("name", "?")
+    stat = stats.get(name) or {}
+    lines += ["", section(name, width)]
+    pairs = [
+        ("command", worker.get("command") or "-"),
+        ("on PATH", "yes" if worker.get("installed") else "no — install the CLI"),
+        ("adapter", "ready" if worker.get("ready", True) else "still a template, will not run"),
+        ("provider", worker.get("provider") or "(the adapter's own answer)"),
+        ("model", worker.get("model") or "(adapter default)"),
+        ("resumes", worker.get("resume") or "no resume flag"),
+        ("in config", "yes" if worker.get("configured") else "no — press a to add it"),
+        ("enabled", "yes" if worker.get("enabled", True) else "no — a run refuses it"),
+        ("default", "yes" if worker.get("default") else "no"),
+    ]
+    if stat:
+        pairs += [
+            ("usage", f"{stat['runs']} run(s) {glyphs()['dot']} {stat['pass_rate']}% passed "
+                      f"{glyphs()['dot']} cost {money(stat.get('cost'), stat.get('cost_known'))}"),
+            ("models", ", ".join(sorted({(g.get('model') or '').partition(':')[2]
+                                         for g in groups
+                                         if (g.get('model') or '').startswith(name + ':')})) or "-"),
+        ]
+    else:
+        pairs += [("usage", "no runs yet")]
+    mine = [r for r in recent if (r.get("model") or "").startswith(name + ":")][:3]
+    if mine:
+        pairs += [("recent", "  ".join(
+            f"{branch_short(r.get('branch'), 18)} {'PASS' if (r.get('acceptance') or '').startswith('PASS') else 'FAIL'}"
+            for r in mine))]
+    lines += facts(pairs, width)
+    lines += worker_quota(name, quota_of(doc, state), width)
+    lines += ["", S_DIM + "    credentials stay in the worker's own CLI; "
+                          "handoff never stores them"]
+    lines += [S_DIM + "    d set default · e enable/disable · m set model · "
+                      "a add to config · x remove from config"]
+    return lines
+
+
+def view_history(doc, state=None, width=100):
+    usage = doc.get("usage") or {}
+    recent = usage.get("recent") or []
+    lines = ["", section("history", width),
+             S_DIM + f"    the last {len(recent)} run(s), newest first {glyphs()['dot']} "
+                     "a branch is a run: the diff lives in its worktree"]
+    if not recent:
+        return lines + [S_DIM + "    no runs yet"]
+    rows = []
+    for run in recent:
+        ok = (run.get("acceptance") or "").startswith("PASS")
+        rows.append(("" if ok else S_BAD, [
+            when(run.get("timestamp")),
+            branch_short(run.get("branch"), 34),
+            clip(run.get("model") or "-", 26),
+            "PASS" if ok else "FAIL",
+            human(run.get("total_tokens")),
+            seconds(run.get("duration_s")),
+            money(run.get("cost"), (run.get("cost") or 0) > 0),
+        ]))
+    lines += table(["when", "branch", "worker:model", "accept", "tokens", "took", "cost"],
+                   rows, aligns="lllrrrr", width=width)
+    lines += ["", S_DIM + "    git -C .handoff/worktrees/<branch> diff shows what a run did"]
+    return lines
+
+
+def view_settings(doc, state=None, width=100):
+    cfg = doc.get("config") or {}
+    git = doc.get("git") or {}
+    lines = ["", section("settings", width),
+             S_DIM + "    read-only: edit with `handoff config set <key> <value>` "
+                     "or the file, then press r", ""]
+    pairs = [("path", cfg.get("path") or "-")]
+    if cfg.get("valid"):
+        timeouts = cfg.get("timeouts") or {}
+        pairs += [
+            ("default_worker", cfg.get("default_worker") or "-"),
+            ("branch_prefix", cfg.get("branch_prefix") or "-"),
+            ("continue", f"{cfg.get('continue_rounds', 0)} resume round(s), "
+                         f"budget {cfg.get('continue_budget') or '(worker x (rounds+1))'}"),
+            ("timeouts", f"worker {timeouts.get('worker')}s, acceptance {timeouts.get('accept')}s"),
+            ("forbidden", f"{cfg.get('forbidden_count', 0)} path(s)"),
+        ]
+        refuse = cfg.get("refuse_if_exists") or []
+        if refuse:
+            pairs.append(("refuse", " ".join(refuse)))
+    else:
+        pairs.append(("state", "no valid config — handoff init writes one"))
+    lines += facts(pairs, width, label=15)
+    lines += ["", section("worktrees", width)]
+    worktrees = git.get("worktrees") or []
+    if not worktrees:
+        lines += [S_DIM + "    none"]
+    else:
+        rows = [[wt.get("path") or "-", wt.get("branch") or "-",
+                 "uncommitted work" if wt.get("dirty") else "clean"] for wt in worktrees]
+        lines += table(["path", "branch", "state"], rows, aligns="lll", width=width)
+    return lines
+
+
+def view_planned(doc, state=None, width=100):
+    return [
+        "",
+        section("not built yet", width),
+        S_DIM + "    listed so the gap is visible instead of implied",
+        "",
+        "  Marketplace     discover and add workers. Today: drop a file in",
+        "                  share/workers/, then `handoff config add-worker`.",
+        "  Savings         the measured half is built: with claude in a sweep,",
+        "                  tab 5 shows what each row saved against claude's own",
+        "                  reported cost for the same brief. The estimated half",
+        "                  needs a dated price table, since a worker that reports",
+        "                  no cost (agy) cannot be compared at all today.",
+        "  Recommend       pick a worker for a task by what it has measured. The",
+        "                  benchmark data exists (tab 5); nothing reads it back into",
+        "                  default_worker yet, and one sweep is not evidence.",
+        "  Wizard          `handoff init` step by step, resumable and idempotent.",
+        "                  Today init writes the config and doctor checks it. It",
+        "                  should also ask which plan each worker is on, the",
+        "                  monthly allowance and its reset day (credits.<key>.*),",
+        "                  since that figure can only come from you - and offer",
+        "                  the optional helper for agy: antigravity-usage",
+        "                  (npm install -g antigravity-usage, then its login).",
+        "",
+        "  Quotas are built: see the quota section of tab 1 (and tab 2 for the",
+        "  selected worker). It shows only what a CLI actually reports. vibe and",
+        "  opencode answer with the keys their CLIs already store (Mistral billing,",
+        "  OpenRouter credits), claude with its usage endpoint. agy needs the",
+        "  antigravity-usage helper installed and logged in; copilot is the one",
+        "  stated gap, and a typed credits.* figure covers it.",
+        S_DIM + "    Next in the design: the wizard, then savings and",
+        S_DIM + "    recommendations.",
+    ]
+
+
+def view_run(doc, state=None, width=100):
+    """The only view that acts. It shows the core's plan, then the core's output."""
+    run = (state or {}).get("run") or new_run()
+    stage = run["stage"]
+    briefs = run["briefs"]
+    index = min(run["index"], len(briefs) - 1) if briefs else 0
+    selected = briefs[index] if briefs else ""
+    lines = []
+
+    if stage == "select":
+        lines += ["", section("run a brief", width),
+                  S_DIM + "    one brief per run; nothing is spent until you confirm "
+                          "the plan on the next screen"]
+        lines += ["", S_DIM + "    the plan is the core's own `handoff <brief> "
+                              "--dry-run --json`, never a copy", ""]
+        if not briefs:
+            lines += [S_WARN + "    no brief found. Put one in .handoff/ "
+                               "(or press f for a path)."]
+        else:
+            lines.append("    briefs (newest first):")
+            for i, path in enumerate(briefs):
+                mark = glyphs()["tri"] if i == index else " "
+                lines.append(f"     {mark} {path}")
+        if run.get("plan_error"):
+            lines += ["", S_BAD + f"    plan failed: {run['plan_error']}"]
+        lines += ["", S_DIM + "    enter resolves the plan · f types a path · "
+                              "r rescans · 1-6 other views"]
+
+    elif stage == "confirm":
+        lines += ["", section("confirm", width),
+                  f"    handoff {selected}", "",
+                  S_WARN + "    this runs the worker for real and spends its quota"]
+        lines += [""] + ["    " + line for line in plan_lines(selected, run["plan"])]
+        if run.get("plan_error"):
+            lines += ["", S_BAD + f"    plan failed: {run['plan_error']}"]
+        lines += ["", S_OK + "    y runs it", "    n or esc cancels — nothing has run yet"]
+
+    elif stage == "running":
+        elapsed = seconds(time.time() - (run.get("started") or time.time()))
+        lines += ["", section("running", width),
+                  f"    handoff {selected} {glyphs()['dot']} {elapsed} elapsed"]
+        if run.get("abort_armed"):
+            lines += [S_WARN + "    press x again to terminate the worker"]
+        else:
+            lines += [S_DIM + "    ↑/↓ scrolls the log · x terminates · "
+                              "q quits the TUI (the run keeps going)"]
+        lines += [""] + run_log_lines(run, state)
+
+    else:  # done
+        elapsed = seconds((run.get("ended") or time.time())
+                          - (run.get("started") or time.time()))
+        code = run.get("code")
+        passed = code == 0
+        lines += ["", section("finished", width),
+                  (S_OK if passed else S_BAD)
+                  + f"    {'PASS' if passed else 'FAIL'} {glyphs()['dot']} "
+                    f"handoff {selected} exited {code} after {elapsed}", "",
+                  S_DIM + "    the diff and the acceptance command are the truth, "
+                          "not the worker's summary", ""]
+        lines += run_log_lines(run, state)
+        if run.get("log_path"):
+            lines += ["", S_DIM + f"    log kept at {run['log_path']}"]
+        lines += ["", S_DIM + "    enter picks another brief · r reloads status · "
+                              "2 has the worker"]
+    return lines
+
+
+RENDER = {
+    "overview": view_overview,
+    "workers": view_workers,
+    "history": view_history,
+    "run": view_run,
+    "benchmarks": view_benchmarks,
+    "settings": view_settings,
+    "planned": view_planned,
+}
+
+
+def render(doc, view, width=100, state=None):
+    if doc is None:
+        return ["", "  handoff status failed. Is this a git repository with handoff?"]
+    body = RENDER[view](doc, state, width)
+    out = []
+    for line in body:
+        mark = line[0] if line[:1] in MARKS else ""
+        out.append(mark + clip(plain(line), width))
+    return out

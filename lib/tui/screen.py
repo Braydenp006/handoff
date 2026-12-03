@@ -1,0 +1,657 @@
+"""the terminal: the Screen class, the frame, and the keys."""
+
+import curses
+import json
+import os
+import threading
+import time
+
+from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_ON, S_OVER, S_STRONG, S_TIGHT, S_WARN, S_WORSE, clip, plain
+from .core import brief_candidates, handoff, plan, status
+from .quota import QUOTA_REFRESH_S
+from .run import busy_label, new_run, run_brief, run_is_busy, start_core
+from .bench import BENCH_REFRESH_S, bench_fetch, new_bench, sweep_argv, sweep_plan, sweep_workers
+from .views import VIEWS, render
+
+
+class Screen:
+    """One terminal session: the state, the frame, and the keys.
+
+    Nothing here decides anything: every fact comes from the core through
+    tui.core, and every action is a core subcommand. The class exists so the
+    loop, the drawing and the per-view keys can be read one at a time.
+    """
+
+    def __init__(self, initial_brief=""):
+        self.stdscr = None
+        self.state = {"doc": None, "error": None, "view": 0, "offset": 0, "message": "",
+                     "rows": 20, "worker": 0, "run": new_run(initial_brief), "style": None,
+                     "confirm_remove": "", "quota": None, "quota_at": 0.0,
+                     "quota_thread": None, "loading": False, "pending": None,
+                     "bench": new_bench(initial_brief)}
+
+    # --- data ----------------------------------------------------------------
+
+    def load_now(self):
+        """The first load, before the loop starts.
+
+        It is fast enough to block on now that status reads the quota cache
+        instead of a provider (~200ms), and booting into a complete frame is
+        worth more than a "reading status…" for two frames.
+        """
+        self.state["pending"] = None
+        self.state["loading"] = False
+        self.state["doc"], self.state["error"] = status()
+        self.state["quota"] = (self.state["doc"] or {}).get("quota") or self.state.get("quota")
+        self.state["quota_at"] = time.time()
+
+    def request_load(self):
+        """Ask for a fresh status in the background.
+
+        Never blocks the loop. `handoff status` is three child processes and a
+        handful of jq runs, and a keystroke must not wait for it: the frame is
+        drawn from whatever is already known, and the new document is adopted on
+        the next tick (which shortens to 50ms while a load is in flight).
+        """
+        if self.state.get("loading"):
+            return
+        self.state["loading"] = True
+        self.state["load_started"] = time.time()
+
+        def work():
+            self.state["pending"] = status()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def adopt(self):
+        screen = self.stdscr
+        """Take the document a background load produced, if there is one."""
+        pending = self.state.get("pending")
+        if pending is None:
+            return
+        self.state["pending"] = None
+        self.state["loading"] = False
+        self.state["doc"], self.state["error"] = pending
+        # status carries the same quota object; adopting it keeps the timer and
+        # the screen from disagreeing after a manual refresh.
+        self.state["quota"] = (self.state["doc"] or {}).get("quota") or self.state.get("quota")
+        self.state["quota_at"] = time.time()
+        if VIEWS[self.state["view"]] not in ("Run", "Workers"):
+            self.state["offset"] = 0
+
+    def refresh_quota(self):
+        screen = self.stdscr
+        """Fetch the quota object alone, on a timer.
+
+        A percentage and a countdown move while the screen is open. Reloading the
+        whole status object for that would re-run doctor and git every thirty
+        seconds, so this asks the one command that has the numbers and leaves the
+        rest of the frame alone. Nothing is computed here: the core decides what
+        counts as a reading and how old it is.
+        """
+        if VIEWS[self.state["view"]] not in ("Overview", "Workers"):
+            return
+        if time.time() - self.state.get("quota_at", 0) < QUOTA_REFRESH_S:
+            return
+        thread = self.state.get("quota_thread")
+        if thread is not None and thread.is_alive():
+            return
+
+        def work():
+            code, out, _err = handoff("quota", "--json", timeout=120)
+            if code == 0 and out.strip():
+                try:
+                    self.state["quota"] = json.loads(out)
+                except json.JSONDecodeError:
+                    pass
+            self.state["quota_at"] = time.time()
+
+        self.state["quota_thread"] = threading.Thread(target=work, daemon=True)
+        self.state["quota_thread"].start()
+
+    def refresh_benchmarks(self):
+        screen = self.stdscr
+        """Load the sweep list and the selected sweep, beside the screen.
+
+        Only on the Benchmarks view, and only when something asked for it: a
+        selection change, r, or a finished sweep. Two child processes per load,
+        so it never runs on the frame that draws the cursor.
+        """
+        if VIEWS[self.state["view"]] != "Benchmarks":
+            return
+        bench = self.state["bench"]
+        stale = time.time() - bench.get("at", 0) >= BENCH_REFRESH_S
+        if bench.get("doc") is not None and not stale:
+            return
+        thread = bench.get("thread")
+        if thread is not None and thread.is_alive():
+            return
+
+        def work():
+            items, doc, chosen, err = bench_fetch(bench.get("selected") or "")
+            bench.update(list=items, doc=doc, selected=chosen, error=err or "",
+                         at=time.time())
+
+        bench["thread"] = threading.Thread(target=work, daemon=True)
+        bench["thread"].start()
+
+    # --- drawing -------------------------------------------------------------
+
+    def init_style(self):
+        """The terminal's own colours, on its own background.
+
+        Nothing here sets a background colour, so the theme shows through;
+        NO_COLOR turns the whole thing off and the layout still stands.
+        """
+        style = {}
+        try:
+            if not curses.has_colors():
+                return style
+            curses.start_color()
+            try:
+                curses.use_default_colors()
+            except curses.error:
+                pass
+            if os.environ.get("NO_COLOR"):
+                return style
+            slots = {"head": (1, curses.COLOR_CYAN), "ok": (2, curses.COLOR_GREEN),
+                     "bad": (3, curses.COLOR_RED), "warn": (4, curses.COLOR_YELLOW),
+                     "strong": (5, curses.COLOR_MAGENTA),
+                     # The pace bands. Eight colours have no green-yellow and no
+                     # orange, so there they fold onto yellow and red; a terminal
+                     # that reports 256 gets the shades the bands are named after.
+                     "tight": (6, curses.COLOR_YELLOW), "on": (7, curses.COLOR_YELLOW),
+                     "over": (8, curses.COLOR_RED), "worse": (9, curses.COLOR_RED)}
+            if getattr(curses, "COLORS", 0) >= 256:
+                slots["tight"] = (6, 118)     # green-yellow
+                slots["on"] = (7, 226)        # yellow
+                slots["over"] = (8, 214)      # orange
+                slots["worse"] = (9, 196)     # red
+            for name, (slot, color) in slots.items():
+                try:
+                    curses.init_pair(slot, color, -1)
+                    style[name] = curses.color_pair(slot)
+                except curses.error:
+                    pass
+        except curses.error:
+            return {}
+        return style
+
+    def put(self, y, x, text, width, attr=0):
+        screen = self.stdscr
+        """Write inside the window; the last cell raises ERR by design."""
+        height, cols = screen.getmaxyx()
+        if y < 0 or y >= height:
+            return
+        room = cols - 1 - x
+        if room <= 0:
+            return
+        try:
+            screen.addnstr(y, x, text.ljust(min(room, width)), min(room, width), attr)
+        except curses.error:
+            pass
+
+    def put_raw(self, y, x, text, attr=0):
+        screen = self.stdscr
+        """Write exactly these characters, no padding: for piecewise rows."""
+        height, cols = screen.getmaxyx()
+        if y < 0 or y >= height or not text:
+            return
+        room = cols - 1 - x
+        if room <= 0:
+            return
+        try:
+            screen.addnstr(y, x, text, min(room, len(text)), attr)
+        except curses.error:
+            pass
+
+    def prompt(self, label):
+        screen = self.stdscr
+        """A one-line editor. The cursor is off, so the text is the cursor."""
+        height, cols = screen.getmaxyx()
+        text = ""
+        screen.timeout(-1)
+        while True:
+            self.put(height - 1, 0, f"  {label}{text}", cols, curses.A_REVERSE)
+            screen.refresh()
+            key = screen.getch()
+            if key in (10, 13, curses.KEY_ENTER):
+                return text.strip()
+            if key == 27:
+                return ""
+            if key in (curses.KEY_BACKSPACE, 127, 8):
+                text = text[:-1]
+            elif 32 <= key < 127:
+                text += chr(key)
+
+    def frame(self):
+        screen = self.stdscr
+        height, cols = screen.getmaxyx()
+        screen.erase()
+        doc = self.state["doc"]
+        run = self.state["run"]
+        if self.state.get("style") is None:
+            self.state["style"] = self.init_style()
+        style = self.state["style"]
+
+        def attr_for(mark):
+            if mark == S_HEAD:
+                return style.get("head", curses.A_BOLD)
+            if mark == S_OK:
+                return style.get("ok", 0)
+            if mark == S_BAD:
+                return style.get("bad", 0)
+            if mark == S_WARN:
+                return style.get("warn", 0)
+            if mark == S_DIM:
+                return curses.A_DIM
+            if mark == S_STRONG:
+                return style.get("strong", curses.A_BOLD)
+            if mark == S_TIGHT:
+                return style.get("tight", style.get("warn", 0))
+            if mark == S_ON:
+                return style.get("on", style.get("warn", 0))
+            if mark == S_OVER:
+                return style.get("over", style.get("bad", 0))
+            if mark == S_WORSE:
+                # The last band is not just red: it is red and insistent, which
+                # is the one shade the eight-colour fold cannot give.
+                return style.get("worse", style.get("bad", 0)) | curses.A_BOLD
+            return 0
+
+        # Title row: what this is on the left, where it is on the right.
+        title = f" handoff {(doc or {}).get('version', '?')} "
+        self.put_raw(0, 0, title, curses.A_BOLD)
+        where = (doc or {}).get("repo") or "(not a git repository)"
+        self.put_raw(0, max(len(title) + 2, cols - len(where) - 2), clip(where, cols // 2),
+                curses.A_DIM)
+        running = busy_label(self.state)
+        if running:
+            busy = f" running {clip(running, 48)} "
+            self.put_raw(0, len(title) + 1, busy, curses.A_REVERSE)
+
+        view = VIEWS[self.state["view"]].lower()
+        self.state["rows"] = max(4, height - 9)
+        if doc is None:
+            if self.state.get("loading"):
+                self.put(2, 2, "reading status…", cols, curses.A_DIM)
+            else:
+                self.put(2, 2, f"handoff status failed: {self.state['error']}", cols,
+                    attr_for(S_BAD))
+        else:
+            body = render(doc, view, cols, self.state)
+            # Run scrolls its own log; every other view scrolls the whole body.
+            offset = 0 if view == "run" else self.state["offset"]
+            for i, line in enumerate(body[offset: offset + max(1, height - 3)]):
+                mark = line[0] if line[:1] in MARKS else ""
+                self.put(1 + i, 0, plain(line), cols, attr_for(mark))
+
+        # Navigation: the active view inverted, the rest dim.
+        x = 1
+        for i, name in enumerate(VIEWS):
+            label = f" {i + 1} {name} "
+            if i == self.state["view"]:
+                self.put_raw(height - 2, x, label, curses.A_REVERSE | curses.A_BOLD)
+            else:
+                self.put_raw(height - 2, x, label)
+            x += len(label) + 1
+            if x > cols - 14:
+                break
+        keys = self.state["message"] or ("←/→ views · ↑/↓ scroll · r refresh · "
+                                    "d doctor · p prune · q quit")
+        self.put(height - 1, 0, keys, cols, curses.A_DIM)
+        screen.refresh()
+
+    # --- keys ----------------------------------------------------------------
+
+    def config_action(self, *args):
+        code, out, err = handoff("config", *args)
+        self.request_load()
+        tail = [l for l in (out or err).strip().splitlines() if l.strip()]
+        text = tail[-1] if tail else f"handoff config exited {code}"
+        if text.startswith("/") and ": " in text:
+            text = text.split(": ", 1)[1]
+        self.state["message"] = text[:110]
+        return code
+
+    def other_keys(self, key):
+        screen = self.stdscr
+        """Keys that mean the same thing in every view."""
+        if ord("1") <= key <= ord(str(len(VIEWS))):
+            self.state["view"] = key - ord("1")
+            self.state["offset"] = 0
+            return True
+        if key in (curses.KEY_RIGHT, ord("\t")):
+            self.state["view"] = (self.state["view"] + 1) % len(VIEWS)
+            self.state["offset"] = 0
+            return True
+        if key == curses.KEY_LEFT:
+            self.state["view"] = (self.state["view"] - 1) % len(VIEWS)
+            self.state["offset"] = 0
+            return True
+        if key == ord("r"):
+            self.request_load()
+            self.state["message"] = "refreshed"
+            return True
+        if key == ord("d"):
+            # The same command the user would type: the TUI owns no checks.
+            # doctor is a second of work: run it beside the screen, not in it.
+            self.state["message"] = "running doctor…"
+
+            def check():
+                code, _out, _err = handoff("doctor")
+                self.state["pending"] = status()
+                self.state["message"] = f"doctor exited {code}"
+
+            threading.Thread(target=check, daemon=True).start()
+            return True
+        if key == ord("p"):
+            code, out, _err = handoff("prune")
+            self.request_load()
+            tail = [l for l in out.strip().splitlines() if l.strip()]
+            self.state["message"] = (tail[-1] if tail else f"prune exited {code}")[:110]
+            return True
+        if key == ord("?"):
+            self.state["view"] = VIEWS.index("Planned")
+            self.state["offset"] = 0
+            return True
+        return False
+
+    def worker_keys(self, key):
+        workers = (self.state["doc"] or {}).get("workers") or []
+        if not workers:
+            return False
+        index = max(0, min(self.state["worker"], len(workers) - 1))
+        worker = workers[index]
+        name = worker.get("name", "")
+
+        if key in (curses.KEY_DOWN, ord("j")):
+            self.state["worker"] = min(len(workers) - 1, index + 1)
+            return True
+        if key in (curses.KEY_UP, ord("k")):
+            self.state["worker"] = max(0, index - 1)
+            return True
+        if key == ord("d"):
+            self.config_action("set", "default_worker", name)
+            return True
+        if key == ord("e"):
+            if worker.get("enabled", True):
+                self.config_action("disable", name)
+            else:
+                self.config_action("enable", name)
+            return True
+        if key == ord("m"):
+            model = self.prompt(f"model for {name} (empty clears): ")
+            if model is None:
+                return True
+            self.config_action("set", f"workers.{name}.model", model)
+            return True
+        if key == ord("a"):
+            if worker.get("configured"):
+                self.state["message"] = f"{name} is already in the config"
+            else:
+                self.config_action("add-worker", name)
+            return True
+        if key == ord("x"):
+            if self.state.get("confirm_remove") == name:
+                self.config_action("remove-worker", name)
+                self.state["confirm_remove"] = ""
+            else:
+                self.state["confirm_remove"] = name
+                self.state["message"] = (f"press x again to remove {name} from the config "
+                                    "(the adapter file stays)")
+            return True
+        return False
+
+    def run_keys(self, key):
+        run = self.state["run"]
+        stage = run["stage"]
+
+        if stage == "select":
+            if key in (curses.KEY_DOWN, ord("j")) and run["briefs"]:
+                run["index"] = min(len(run["briefs"]) - 1, run["index"] + 1)
+                run.update({"plan": None, "plan_error": ""})
+                return True
+            if key in (curses.KEY_UP, ord("k")) and run["briefs"]:
+                run["index"] = max(0, run["index"] - 1)
+                run.update({"plan": None, "plan_error": ""})
+                return True
+            if key == ord("r"):
+                current = run["briefs"][run["index"]] if run["briefs"] else ""
+                found = brief_candidates()
+                run["briefs"] = found
+                run["index"] = found.index(current) if current in found else 0
+                run.update({"plan": None, "plan_error": ""})
+                return False  # let the global r reload status too
+            if key == ord("f"):
+                path = self.prompt("brief path: ")
+                if path:
+                    if path not in run["briefs"]:
+                        run["briefs"].insert(0, path)
+                    run["index"] = run["briefs"].index(path)
+                    run.update({"plan": None, "plan_error": ""})
+                self.state["message"] = ""
+                return True
+            if key in (10, 13, curses.KEY_ENTER) and run["briefs"]:
+                brief = run["briefs"][run["index"]]
+                resolved, err = plan(brief)
+                run.update({"plan": resolved, "plan_error": err or ""})
+                if resolved is not None:
+                    run["stage"] = "confirm"
+                    self.state["offset"] = 0
+                else:
+                    self.state["message"] = f"plan failed: {err}"[:110]
+                return True
+            return False
+
+        if stage == "confirm":
+            if key == ord("y"):
+                run_brief(self.state)
+                self.state["offset"] = 0
+                self.state["message"] = "run started"
+                return True
+            if key in (ord("n"), ord("q"), 27):
+                run.update({"stage": "select", "plan": None, "plan_error": ""})
+                self.state["message"] = "cancelled — nothing ran"
+                return True
+            return False
+
+        if stage == "running":
+            if key in (curses.KEY_DOWN, ord("j")):
+                self.state["offset"] = min(max(0, len(run["log"]) - 1), self.state["offset"] + 1)
+                return True
+            if key in (curses.KEY_UP, ord("k")):
+                self.state["offset"] = max(0, self.state["offset"] - 1)
+                return True
+            if key == ord("x"):
+                if run["abort_armed"]:
+                    try:
+                        run["proc"].terminate()
+                        self.state["message"] = "sent SIGTERM to the worker"
+                    except (AttributeError, OSError) as exc:
+                        self.state["message"] = f"could not terminate: {exc}"
+                    run["abort_armed"] = False
+                else:
+                    run["abort_armed"] = True
+                    self.state["message"] = "press x again to terminate the worker"
+                return True
+            return False
+
+        # done
+        if key in (10, 13, curses.KEY_ENTER):
+            run.update({"stage": "select", "plan": None, "plan_error": "",
+                        "log": [], "code": None})
+            self.state["offset"] = 0
+            return True
+        if key in (curses.KEY_DOWN, ord("j")):
+            self.state["offset"] = min(max(0, len(run["log"]) - 1), self.state["offset"] + 1)
+            return True
+        if key in (curses.KEY_UP, ord("k")):
+            self.state["offset"] = max(0, self.state["offset"] - 1)
+            return True
+        return False
+
+    def bench_keys(self, key):
+        """The Benchmarks view: pick a sweep, or plan one through the core."""
+        bench = self.state["bench"]
+        stage = bench.get("stage") or "browse"
+        run = bench.get("run") or {}
+        items = bench.get("list") or []
+
+        if stage == "choose":
+            briefs = bench.get("briefs") or []
+            index = max(0, min(bench.get("index") or 0, max(0, len(briefs) - 1)))
+            if key in (curses.KEY_DOWN, ord("j")) and briefs:
+                bench["index"] = min(len(briefs) - 1, index + 1)
+                return True
+            if key in (curses.KEY_UP, ord("k")) and briefs:
+                bench["index"] = max(0, index - 1)
+                return True
+            if key in (10, 13, curses.KEY_ENTER) and briefs:
+                brief = briefs[index]
+                workers = bench.get("workers") or []
+                resolved, err = sweep_plan(brief, workers)
+                bench.update(brief=brief, plan=resolved, plan_error=err or "")
+                if resolved is not None:
+                    bench["stage"] = "confirm"
+                    self.state["offset"] = 0
+                else:
+                    self.state["message"] = f"plan failed: {err}"[:110]
+                return True
+            if key in (27, ord("b")):
+                bench["stage"] = "browse"
+                self.state["message"] = "cancelled — nothing ran"
+                return True
+            return False
+
+        if stage == "confirm":
+            if key == ord("y"):
+                argv = sweep_argv(bench.get("brief") or "", bench.get("workers") or [])
+                bench["run"] = new_run()
+                start_core(self.state, bench["run"], argv, " ".join(argv))
+                bench["stage"] = "running"
+                self.state["offset"] = 0
+                self.state["message"] = "sweep started"
+                return True
+            if key in (ord("n"), ord("q"), 27):
+                bench.update(stage="browse", plan=None)
+                self.state["message"] = "cancelled — nothing ran"
+                return True
+            return False
+
+        if stage in ("running", "done") and run:
+            if key in (curses.KEY_DOWN, ord("j")):
+                self.state["offset"] = min(max(0, len(run.get("log") or []) - 1),
+                                      self.state["offset"] + 1)
+                return True
+            if key in (curses.KEY_UP, ord("k")):
+                self.state["offset"] = max(0, self.state["offset"] - 1)
+                return True
+            if stage == "running" and key == ord("x"):
+                if run.get("abort_armed"):
+                    try:
+                        run["proc"].terminate()
+                        self.state["message"] = "sent SIGTERM to the sweep"
+                    except (AttributeError, OSError) as exc:
+                        self.state["message"] = f"could not terminate: {exc}"
+                    run["abort_armed"] = False
+                else:
+                    run["abort_armed"] = True
+                    self.state["message"] = "press x again to terminate the sweep"
+                return True
+            if stage == "done":
+                if key in (10, 13, curses.KEY_ENTER):
+                    bench.update(stage="browse", run=None, plan=None, at=0.0)
+                    self.state["offset"] = 0
+                    return True
+                if key == ord("b"):
+                    bench.update(stage="choose", briefs=brief_candidates(), index=0,
+                                 workers=sweep_workers(self.state["doc"]))
+                    self.state["offset"] = 0
+                    return True
+            return False
+
+        # browse: the cursor is the sweep whose detail is shown
+        ids = [item.get("id") or "" for item in items]
+        if key in (curses.KEY_DOWN, ord("j")) and items:
+            current = bench.get("selected") or ids[0]
+            here = ids.index(current) if current in ids else 0
+            bench["selected"] = ids[min(len(ids) - 1, here + 1)]
+            bench["at"] = 0.0
+            return True
+        if key in (curses.KEY_UP, ord("k")) and items:
+            current = bench.get("selected") or ids[0]
+            here = ids.index(current) if current in ids else 0
+            bench["selected"] = ids[max(0, here - 1)]
+            bench["at"] = 0.0
+            return True
+        if key == ord("b"):
+            bench.update(stage="choose", briefs=brief_candidates(), index=0,
+                         workers=sweep_workers(self.state["doc"]), plan=None,
+                         plan_error="", brief="")
+            self.state["offset"] = 0
+            return True
+        if key == ord("r"):
+            # Let the global r reload status too; this only forces the sweeps.
+            bench["at"] = 0.0
+            return False
+        return False
+
+    # --- the loop ------------------------------------------------------------
+
+    def loop(self, screen):
+        self.stdscr = screen
+        curses.curs_set(0)
+        screen.keypad(True)
+        self.load_now()
+        while True:
+            # While a worker runs, wake up every 200ms so the log keeps moving;
+            # while a load is in flight, 50ms so the first frame fills in almost
+            # immediately. Idle, once a second: the reset countdowns are drawn
+            # from their own timestamps, so a still screen would be a stale one.
+            screen.timeout(50 if self.state.get("loading")
+                           else 200 if run_is_busy(self.state) else 1000)
+            self.adopt()
+            # A load that never lands must not turn the 50ms tick into a spin.
+            if (self.state.get("loading") and self.state.get("pending") is None
+                    and time.time() - self.state.get("load_started", 0) > 15):
+                self.state["loading"] = False
+                self.state["error"] = "status is taking too long; press r to retry"
+            run = self.state["run"]
+            if run["stage"] == "done" and not run["reloaded"]:
+                run["reloaded"] = True
+                self.request_load()
+                self.state["message"] = f"run exited {run['code']} — status reloaded"
+            bench_run = (self.state.get("bench") or {}).get("run")
+            if bench_run and bench_run["stage"] == "done" and not bench_run["reloaded"]:
+                bench_run["reloaded"] = True
+                self.state["bench"].update(at=0.0, selected="")
+                self.state["message"] = (f"sweep exited {bench_run['code']} — "
+                                    "enter lists the sweeps")
+            self.frame()
+            key = screen.getch()
+            if key == -1:
+                # A tick, not a keystroke: nothing to handle but the clock.
+                self.refresh_quota()
+                self.refresh_benchmarks()
+                continue
+            view = VIEWS[self.state["view"]]
+            if view == "Workers" and self.worker_keys(key):
+                continue
+            if view == "Run" and self.run_keys(key):
+                continue
+            if view == "Benchmarks" and self.bench_keys(key):
+                continue
+            if self.other_keys(key):
+                continue
+            if key in (curses.KEY_DOWN, ord("j")):
+                self.state["offset"] += 1
+            elif key in (curses.KEY_UP, ord("k")):
+                self.state["offset"] = max(0, self.state["offset"] - 1)
+            elif key in (ord("q"), 27):
+                return
+
+
+def interactive(initial_brief=""):
+    """Open the terminal and run until q. The only entry into curses."""
+    curses.wrapper(Screen(initial_brief).loop)

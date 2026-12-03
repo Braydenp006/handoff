@@ -201,6 +201,16 @@ the user's theme defines are used, `NO_COLOR=1` turns colour off, and
 that cannot show them. `--dump` output is always plain text, so tests and pipes
 see exactly what the screen shows minus the styling.
 
+**Both long scripts are split by responsibility.** `bin/handoff` is 80 lines of
+path resolution and a `main` that calls the subcommand table; the core lives in
+`lib/handoff/`, one file per command, with the run path as one function per stage
+(resolve the worker, load its adapter, preflight, prepare the worktree, run the
+rounds, assess, record, report). `bin/handoff-tui` is a 29-line entry point; the
+interface lives in `lib/tui/`, one module per concern, and the terminal is a
+`Screen` class with one method per job. The module split adds no dependency:
+bash + jq on the plugin path, and the python3 + `curses` the interface already
+needed.
+
 **Stack note.** The design proposed Python + Textual; this uses python3 stdlib
 `curses`. Textual contradicts the design's own requirement that a plugin-only
 user must not need it installed, and adds a pip step; `curses` needs nothing
@@ -838,9 +848,12 @@ handed to an outside model.
 ```text
 .claude-plugin/plugin.json       plugin manifest
 .claude-plugin/marketplace.json  single-plugin catalog
-bin/handoff                      harness (on PATH while the plugin is enabled)
+bin/handoff                      entry point: resolves paths, sources lib/handoff/, runs main
 bin/handoff-report               usage summary (also handoff report)
-bin/handoff-tui                  management interface (python3, curses)
+bin/handoff-tui                  entry point: puts lib/tui on the path, hands over to tui.cli
+lib/handoff/<command>.sh         the core, one file per command (sourced, never executed)
+lib/handoff/run.sh               one run: guards, worktree, rounds, verdict, report
+lib/tui/<concern>.py             the interface: style, fmt, core, quota, run, bench, views, screen, cli
 commands/handoff.md              /handoff:handoff workflow
 share/worker-card.md             instructions prepended to every brief
 share/workers/<name>.sh          one adapter per worker CLI

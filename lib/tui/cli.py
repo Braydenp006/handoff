@@ -1,0 +1,126 @@
+"""argument handling for the entry point."""
+
+import json
+import os
+import sys
+import time
+
+from .style import strip_marks
+from .core import plan, plan_lines, status
+from .bench import bench_fetch
+from .views import RENDER, render
+from .screen import interactive
+
+
+def main(argv):
+    if "--json" in argv:
+        doc, err = status()
+        if doc is None:
+            print(json.dumps({"error": err}))
+            return 1
+        print(json.dumps(doc, indent=2))
+        return 0
+    if "--plan" in argv:
+        try:
+            brief = argv[argv.index("--plan") + 1]
+        except IndexError:
+            print("error: --plan needs a brief", file=sys.stderr)
+            return 2
+        if not os.path.isfile(brief):
+            print(f"error: no such brief: {brief}", file=sys.stderr)
+            return 2
+        resolved, err = plan(brief)
+        if resolved is None:
+            print(err, file=sys.stderr)
+            return 1
+        print("\n".join(plan_lines(brief, resolved)))
+        return 0
+    if "--dump" in argv:
+        try:
+            view = argv[argv.index("--dump") + 1].lower()
+        except IndexError:
+            print("error: --dump needs a view: " + ", ".join(RENDER), file=sys.stderr)
+            return 2
+        if view not in RENDER:
+            print("error: unknown view " + view, file=sys.stderr)
+            return 2
+        width = 100
+        if "--width" in argv:
+            try:
+                width = max(40, int(argv[argv.index("--width") + 1]))
+            except (IndexError, ValueError):
+                print("error: --width needs a number", file=sys.stderr)
+                return 2
+        doc, err = status()
+        state = None
+        if view == "benchmarks":
+            # A dump is one frame with no loop behind it, so the sweeps are read
+            # here — through the same two calls the screen uses.
+            items, bench_doc, chosen, berr = bench_fetch()
+            state = {"bench": {"list": items, "doc": bench_doc, "selected": chosen,
+                               "error": berr or "", "at": time.time(),
+                               "stage": "browse", "workers": [], "briefs": [],
+                               "index": 0, "brief": "", "plan": None,
+                               "plan_error": "", "run": None}}
+        print("\n".join(strip_marks(render(doc, view, width, state))))
+        return 0 if doc is not None else 1
+    if {"-h", "--help"} & set(argv):
+        print(USAGE)
+        return 0
+
+    # A bare path is the brief Run starts on; nothing else is accepted, because
+    # every other flag would duplicate core behaviour here.
+    loose = [a for a in argv if not a.startswith("-")]
+    brief = ""
+    if loose:
+        if not os.path.isfile(loose[0]):
+            print(f"error: no such brief: {loose[0]}", file=sys.stderr)
+            return 2
+        brief = loose[0]
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print("handoff-tui needs a terminal. Try: handoff-tui --dump overview, "
+              "or handoff-tui --plan BRIEF", file=sys.stderr)
+        return 2
+    interactive(brief)
+    return 0
+
+
+USAGE = """handoff-tui — the management interface for handoff.
+
+Deliberately dumb: it renders `handoff status --json` and shells out to
+`bin/handoff` for every action. It never runs a worker, computes a cost, reads
+git or edits the config on its own, so the TUI cannot drift from the CLI
+(design doc, principle 2). Worker management goes through `handoff config`.
+
+Stack is the stdlib only (curses). A plugin-only user never needs this file, and
+a TUI user needs no pip install — the design requires both.
+
+Colour is the terminal's own: the default background, and the eight ANSI colours
+the user's theme defines. No background is ever set, `NO_COLOR` turns it off, and
+`--dump` output is always plain text.
+
+Usage:
+    handoff-tui              interactive
+    handoff-tui <brief>      interactive, with that brief preselected in Run
+    handoff-tui --plan BRIEF print the plan Run would ask you to confirm
+    handoff-tui --dump VIEW [--width N]
+                             print one frame as text (tests, pipes, no TTY)
+    handoff-tui --json       print the status object it would render
+
+Usage left is drawn from `handoff quota` (the core, never a guess here): a bar,
+the percentage left and when each window resets, on tab 1 and for the selected
+worker on tab 2.
+
+Every view renders the core, never its own arithmetic: six of them render
+`handoff status --json`, and the fifth, Benchmarks, renders
+`handoff benchmark list --json` and `handoff benchmark show --json` — the sweeps
+this repo has run, and the selected one as a matrix of workers × models with pass
+rate, median time, tokens and cost (`-` when the worker reported none), each row
+checked against usage.csv by the core.
+
+Keys: 1-7 or ←/→ switch views · ↑/↓ move · r refresh · d doctor · p prune ·
+? what is not built. In Run: enter resolves the plan, y runs it. In Workers:
+d default, e enable/disable, m model, a add, x remove from the config. In
+Benchmarks: ↑/↓ picks a sweep, b plans one (choose a brief, enter resolves the
+core's --dry-run plan, y sweeps with the ready workers), esc cancels.
+"""

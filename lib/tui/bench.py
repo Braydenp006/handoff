@@ -1,0 +1,113 @@
+"""sweeps: the index, one sweep, and the plan the core would run."""
+
+import json
+
+from .core import brief_candidates, handoff
+from .fmt import money
+
+
+BENCH_REFRESH_S = 15
+
+
+def benchmark_list():
+    """The index, straight from the core: manifests only, so it stays cheap."""
+    code, out, err = handoff("benchmark", "list", "--json", timeout=120)
+    if code != 0 or not out.strip():
+        return [], (err.strip() or f"handoff benchmark list exited {code}")
+    try:
+        doc = json.loads(out)
+    except json.JSONDecodeError as exc:
+        return [], f"benchmark list is not JSON: {exc}"
+    return doc.get("benchmarks") or [], None
+
+
+def benchmark_show(bench_id=""):
+    """One sweep, aggregated by the core, cross-checked against usage.csv there."""
+    args = ["benchmark", "show", "--json"] + ([bench_id] if bench_id else [])
+    code, out, err = handoff(*args, timeout=180)
+    if code != 0 or not out.strip():
+        return None, (err.strip() or f"handoff benchmark show exited {code}")
+    try:
+        return json.loads(out), None
+    except json.JSONDecodeError as exc:
+        return None, f"benchmark show is not JSON: {exc}"
+
+
+def bench_fetch(selected=""):
+    """The list plus the selected sweep's aggregation: (items, doc, id, error).
+
+    One call for both, because the detail panel must never show a different
+    sweep than the highlighted row.
+    """
+    items, err = benchmark_list()
+    if not items:
+        return [], None, "", err
+    ids = [item.get("id") or "" for item in items]
+    chosen = selected if selected in ids else ids[0]
+    doc, derr = benchmark_show(chosen)
+    return items, doc, chosen, (err or derr)
+
+
+def new_bench(initial=""):
+    return {
+        "list": [], "doc": None, "selected": "", "error": "", "at": 0.0,
+        "thread": None, "stage": "browse", "briefs": brief_candidates(initial),
+        "index": 0, "brief": "", "plan": None, "plan_error": "",
+        "workers": [], "run": None,
+    }
+
+
+def sweep_workers(doc):
+    """Who a sweep would use: installed, ready and enabled — a fact, not a guess.
+
+    `--models` is left unset on purpose, so each worker sweeps the model it is
+    configured with (tab 2 sets it). The plan screen shows the resolved list
+    before anything spends.
+    """
+    names = []
+    for worker in (doc or {}).get("workers") or []:
+        if not worker.get("installed") or not worker.get("ready", True):
+            continue
+        if not worker.get("enabled", True):
+            continue
+        name = worker.get("name") or ""
+        if name:
+            names.append(name)
+    return names
+
+
+def sweep_argv(brief, workers):
+    """The command the confirmation screen shows, and the one that runs."""
+    argv = ["benchmark", brief]
+    if workers:
+        argv += ["--workers", ",".join(workers)]
+    return argv
+
+
+def sweep_plan(brief, workers):
+    """The core's own plan for every combination: a typo here costs nothing."""
+    code, out, err = handoff(*sweep_argv(brief, workers), "--dry-run", "--json",
+                             timeout=120)
+    if code != 0:
+        return None, (err.strip() or out.strip() or f"handoff exited {code}")
+    try:
+        return json.loads(out), None
+    except json.JSONDecodeError as exc:
+        return None, f"plan is not JSON: {exc}"
+
+
+def baseline_fact(detail, g):
+    """What the savings were measured against, in one short phrase.
+
+    The long reason lives in the `n/a because:` line: a fact cell is clipped to
+    its column, and half a sentence is worse than a short one.
+    """
+    base = detail.get("baseline") or {}
+    if base.get("cost_usd") is not None:
+        text = money(base.get("cost_usd"), True) + f"/sample {g['dot']} claude"
+        if (base.get("samples") or 0) > 1:
+            text += f" {g['times']}{base.get('samples')}"
+        return text
+    if not base.get("samples"):
+        return "n/a " + f"{g['dot']} no claude sample"
+    return "n/a " + f"{g['dot']} claude reported no cost"

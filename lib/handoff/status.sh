@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# status.sh — `handoff status`: the one JSON object every view renders
+#
+# Sourced by bin/handoff; defines functions only, runs nothing.
+
+# status: the shared interface every interface reads. The TUI must not
+# reimplement any of this, so it asks for this object and shells out for actions.
+cmd_status() {
+  local json=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --json)
+      json=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: status takes --json and --help only (got: $1)" >&2
+      exit 3
+      ;;
+    esac
+  done
+
+  local repo="" cfg="" cfg_exists=false cfg_valid=false
+  repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  if [[ -n "$repo" ]]; then
+    cfg="$repo/.handoff.json"
+    [[ -f "$cfg" ]] && cfg_exists=true
+    [[ "$cfg_exists" == true ]] && jq -e . "$cfg" >/dev/null 2>&1 && cfg_valid=true
+  fi
+
+  # The facts a run would use: the repo file with the machine file underneath it.
+  local cfg_read
+  cfg_read="$(cfg_merged "$cfg")"
+
+  # Workers: one row per adapter on disk, plus whatever the config says about it.
+  local wdir="$SHARE_DIR/workers" wt="" meta="" workers_tsv="" f name
+  for f in "$wdir"/*.sh; do
+    [[ -f "$f" ]] || continue
+    name="$(basename "$f" .sh)"
+    meta="$(source "$f" >/dev/null 2>&1; printf '%s\x1f%s\x1f%s\x1f%s\x1f%s' \
+      "${adapter_provider:-}" "${adapter_resume_flag:-}" "${adapter_ready:-1}" "${adapter_raw:-}" "${adapter_effort_flag:-}")"
+    local provider="" resume="" ready="1" raw="" effort="" cmd_line="" cfg_cmd=""
+    local configured=false model="" used=false
+    IFS=$'\x1f' read -r provider resume ready raw effort <<<"$meta"
+    if [[ "$cfg_valid" == true ]]; then
+      cfg_cmd="$(jq -r --arg w "$name" '.workers[$w].command // empty' "$cfg_read")"
+      model="$(jq -r --arg w "$name" '.workers[$w].model // empty' "$cfg_read")"
+      [[ "$(jq -r --arg w "$name" '.workers | has($w)' "$cfg_read" 2>/dev/null)" == "true" ]] && configured=true
+    fi
+    [[ -n "$cfg_cmd" ]] && cmd_line="$cfg_cmd" || cmd_line="$name"
+    used=false
+    command -v "$cmd_line" >/dev/null 2>&1 && used=true
+    # The TUI writes config through `handoff config`, so it needs to see the two
+    # facts that decide what a run will do: a disabled worker, and which one is
+    # the default.
+    local enabled=true is_default=false dw
+    if [[ "$cfg_valid" == true ]]; then
+      [[ "$(jq -r --arg w "$name" 'if .workers[$w].enabled == false then "false" else "true" end' "$cfg_read")" == "false" ]] && enabled=false
+      dw="$(jq -r '.default_worker // empty' "$cfg_read")"
+      [[ "$dw" == "$name" ]] && is_default=true
+    fi
+    workers_tsv+="$name"$'\x1f'"$provider"$'\x1f'"$cmd_line"$'\x1f'"$used"$'\x1f'"$ready"$'\x1f'"$model"$'\x1f'"$resume"$'\x1f'"$raw"$'\x1f'"$effort"$'\x1f'"$configured"$'\x1f'"$enabled"$'\x1f'"$is_default"$'\n'
+  done
+
+  # Git: the branch the user is on, and every handoff worktree and how clean it is.
+  local git_json='{"branch":null,"head":null,"dirty":false,"worktrees":[]}'
+  if [[ -n "$repo" ]]; then
+    local branch head dirty wts="" line wtpath wtbranch
+    branch="$(git -C "$repo" branch --show-current 2>/dev/null || true)"
+    head="$(git -C "$repo" rev-parse --short HEAD 2>/dev/null || true)"
+    dirty=false
+    [[ -n "$(git -C "$repo" status --porcelain -uno 2>/dev/null)" ]] && dirty=true
+    while IFS= read -r line; do
+      case "$line" in
+      "worktree "*)
+        wtpath="${line#worktree }"
+        ;;
+      "branch "*)
+        wtbranch="${line#branch refs/heads/}"
+        if [[ "$wtpath" == "$repo/.handoff/worktrees/"* ]]; then
+          local wtd=false
+          [[ -n "$(git -C "$wtpath" status --porcelain 2>/dev/null)" ]] && wtd=true
+          wts+="${wtpath#"$repo"/}"$'\t'"$wtbranch"$'\t'"$wtd"$'\n'
+        fi
+        wtpath=""
+        wtbranch=""
+        ;;
+      esac
+    done < <(git -C "$repo" worktree list --porcelain 2>/dev/null)
+    git_json="$(jq -n --arg branch "$branch" --arg head "$head" --argjson dirty "$dirty" \
+      --argjson wts "$(printf '%s' "$wts" | jq -Rn '
+        [inputs | select(length > 0) | split("\t")
+         | {path: .[0], branch: .[1], dirty: (.[2] == "true")}]')" \
+      '{branch: (if $branch == "" then null else $branch end),
+        head: (if $head == "" then null else $head end), dirty: $dirty, worktrees: $wts}')"
+  fi
+
+  # Reuse the two aggregators instead of recomputing their numbers here.
+  local usage='null' diagnostics='null'
+  if [[ -n "$repo" && -f "$repo/.handoff/usage.csv" ]]; then
+    usage="$(cd "$repo" && "$BIN_DIR/handoff-report" --json 2>/dev/null || printf 'null')"
+    [[ -n "$usage" ]] || usage='null'
+  fi
+  # doctor recomputes on purpose: its answer depends on this repo, and a cache
+  # keyed by time alone served one repo's checks to another. It costs ~100ms now
+  # that its own quota check reads the cache instead of the provider.
+  diagnostics="$("$BIN_DIR/handoff" doctor --json 2>/dev/null || true)"
+  [[ -n "$diagnostics" ]] || diagnostics='null'
+
+  # The same object `handoff quota --json` prints: one aggregation, two
+  # renderings. It honours the cache ttl, so a repaint is free and a probe is not
+  # repeated once a second.
+  # --cached: a display must never wait on a provider. agy's helper alone takes
+  # most of a second, and the last reading is already in the machine cache with
+  # its own age attached; `handoff quota --live` (or the TUI's own timer) is what
+  # spends the request.
+  local quota='null'
+  quota="$("$BIN_DIR/handoff" quota --json --cached 2>/dev/null || true)"
+  [[ -n "$quota" ]] || quota='null'
+
+  local config_json='null'
+  if [[ "$cfg_valid" == true ]]; then
+    config_json="$(jq -c '{path: "'"$cfg"'", exists: true, valid: true,
+      default_worker: (.default_worker // null), branch_prefix: (.branch_prefix // "handoff/"),
+      continue_rounds: (.continue.rounds // 0), continue_budget: (.continue.budget // null),
+      timeouts: {worker: (.timeouts.worker // null), accept: (.timeouts.accept // null)},
+      forbidden_count: ((.forbidden // []) | length),
+      refuse_if_exists: (.refuse_if_exists // [])}' "$cfg_read")"
+  elif [[ "$cfg_exists" == true ]]; then
+    config_json="$(jq -nc --arg p "$cfg" '{path: $p, exists: true, valid: false}')"
+  else
+    config_json="$(jq -nc --arg p "${cfg:-}" '{path: $p, exists: false, valid: false}')"
+  fi
+
+  local version
+  version="$(jq -r '.version // "unknown"' "$SHARE_DIR/../.claude-plugin/plugin.json" 2>/dev/null || true)"
+  [[ -n "$version" && "$version" != "null" ]] || version="unknown"
+
+  local doc
+  doc="$(jq -n \
+    --arg version "$version" --arg repo "$repo" \
+    --argjson config "$config_json" --argjson git "$git_json" \
+    --argjson usage "$usage" --argjson diagnostics "$diagnostics" \
+    --argjson quota "$quota" \
+    --argjson workers "$(printf '%s' "$workers_tsv" | jq -Rn '
+      [inputs | select(length > 0) | split("\u001f")
+       | {name: .[0], provider: (.[1] // ""), command: .[2], installed: (.[3] == "true"),
+          ready: (.[4] != "0"), model: (.[5] // ""), resume: (.[6] // ""),
+          raw: (.[7] // ""), effort: (.[8] // ""), configured: (.[9] == "true"),
+          enabled: (.[10] != "false"), default: (.[11] == "true")}]')" \
+    '{version: $version,
+      repo: (if $repo == "" then null else $repo end),
+      config: $config, workers: $workers, git: $git,
+      usage: $usage, quota: $quota, diagnostics: $diagnostics}')"
+
+  if [[ "$json" -eq 1 ]]; then
+    printf '%s\n' "$doc"
+    return 0
+  fi
+
+  # Prose: the same facts for a human or a shell script without jq gymnastics.
+  jq -r '
+    "handoff \(.version)",
+    "repo:    \(.repo // "<not a git repository>")",
+    "config:  \(.config.path // "-") \(if .config.valid then "valid" elif .config.exists then "INVALID" else "missing (handoff init)" end)",
+    "branch:  \(.git.branch // "-") \(if .git.dirty then "(uncommitted work)" else "" end)",
+    "worktrees: \(.git.worktrees | length) (\(.git.worktrees | map(select(.dirty)) | length) with uncommitted work)",
+    "workers: \(.workers | map(select(.installed)) | map(.name) | join(" ") // "")",
+    (if .usage == null then "usage:   no runs yet"
+     else "usage:   \(.usage.totals.runs) run(s), \(.usage.totals.pass_rate)% passed\(if .usage.cost.known then ", cost " + (.usage.cost.total | tostring) else ", cost not reported" end)" end),
+    (if .diagnostics == null then "doctor:  not run"
+     else "doctor:  \(.diagnostics.passed) passed, \(.diagnostics.failed) failed, \(.diagnostics.warnings) warning(s)" end)
+  ' <<<"$doc"
+}

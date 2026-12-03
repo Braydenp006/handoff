@@ -1,0 +1,739 @@
+#!/usr/bin/env bash
+# benchmark.sh — `handoff benchmark`: one brief across workers and models
+#
+# Sourced by bin/handoff; defines functions only, runs nothing.
+
+# prune: the worktrees accumulate one per brief, and the work in them is
+# uncommitted by default. Remove only what has been committed; anything with
+# uncommitted changes is kept unless --force says otherwise.
+# --- benchmark ---------------------------------------------------------------
+# One brief, several workers and models: one comparable row per combination.
+#
+# The engine adds no second execution path. A sample is an ordinary run —
+# `handoff <brief> --worker W --model M --branch ...` — so it inherits the
+# worktree isolation, the guards, the acceptance command and the usage row. What
+# the engine adds is bookkeeping: `.handoff/benchmarks/<id>/` with a manifest and
+# one stored run object per sample, and one aggregation that both the sweep and
+# `handoff benchmark show` render.
+#
+# Two rules carry over from the quota work. Cost is "n/a" unless the worker
+# itself reported one, decided by reading the adapter's own JSON rather than
+# trusting the zero the core fills in. And every sample is cross-checked against
+# the usage row for its branch: the stored object is a claim, the run log is the
+# record, and the table says so when they disagree.
+
+# A branch-, file- and column-safe form of a free-text argument.
+bench_slug() { # <text> [max length]
+  local s max="${2:-24}"
+  s="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's/[^a-z0-9._-]+/-/g; s/^[-.]+//; s/[-.]+$//')"
+  [[ -n "$s" ]] || s="bench"
+  printf '%s' "${s:0:$max}"
+}
+
+# Record what one sample did in the manifest. Atomic, and additive: a sweep that
+# dies half way still leaves a readable manifest, and `show` renders what
+# finished instead of guessing the rest.
+bench_update_run() { # <benchmark dir> <index> <patch object>
+  local dir="$1" idx="$2" patch="$3"
+  if jq --argjson i "$idx" --argjson p "$patch" \
+    '(.runs[] | select(.index == $i)) |= (. * $p)' \
+    "$dir/manifest.json" >"$dir/manifest.json.tmp" 2>/dev/null; then
+    mv "$dir/manifest.json.tmp" "$dir/manifest.json"
+  else
+    rm -f "$dir/manifest.json.tmp"
+    printf 'warning: could not update %s/manifest.json\n' "$dir" >&2
+  fi
+}
+
+# bench_doc <repo> <benchmark dir> -> the whole benchmark as one object.
+#
+# Savings is what the same brief cost claude in this same sweep, minus what a
+# worker reported for it. Three conditions, and all three are the point:
+#
+#   1. Measured, never tabled. The baseline is claude's own reported cost (the
+#      median across its samples); there is no price list in this project, so a
+#      worker with no reported cost has no saving, and neither does a sweep with
+#      no claude sample.
+#   2. Only where the work compares. A worker that passed nothing is cheaper than
+#      claude for the wrong reason, so a saving is claimed only when both sides
+#      passed every sample they finished ($clean and $base_clean).
+#   3. Never a projection. The figure is per sample, not "this month".
+#
+# The manifest says what was asked; every number is recomputed here from the
+# stored run objects, so a hand-edited manifest cannot inflate a result. Each
+# sample is joined to its `usage.csv` row (by branch, which is unique per sample)
+# as a second opinion, and cost is only reported where the worker reported it.
+bench_doc() {
+  local repo="$1" dir="$2"
+  local manifest="$dir/manifest.json"
+  [[ -f "$manifest" ]] || return 1
+  local tmp entry rel branch cr rd ledger
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/handoff-bench.XXXXXX")" || return 1
+  : >"$tmp/pairs.jsonl"
+  : >"$tmp/branches"
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    rel="$(jq -r '.json // empty' <<<"$entry" 2>/dev/null || true)"
+    branch="$(jq -r '.branch // empty' <<<"$entry" 2>/dev/null || true)"
+    [[ -n "$branch" ]] && printf '%s\n' "$branch" >>"$tmp/branches"
+    # Does the worker's own answer carry a cost? The core writes 0 into its JSON
+    # either way, so the adapter's file is the only place that knows.
+    cr="null"
+    if [[ -n "$branch" ]]; then
+      rd="$repo/.handoff/runs/${branch//\//_}"
+      if [[ -f "$rd/last-run.json" ]]; then
+        cr="$(jq 'has("cost_usd")' "$rd/last-run.json" 2>/dev/null || printf 'null')"
+        # An empty file (a worker that died before printing) is not an answer.
+        if [[ "$cr" != "true" && "$cr" != "false" ]]; then cr="null"; fi
+      fi
+    fi
+    if [[ -n "$rel" && -f "$dir/$rel" ]] &&
+      jq -c --argjson e "$entry" --argjson cr "$cr" \
+        '{entry: $e, result: ., cost_reported: $cr}' "$dir/$rel" 2>/dev/null >>"$tmp/pairs.jsonl"; then
+      :
+    else
+      jq -cn --argjson e "$entry" --argjson cr "$cr" \
+        '{entry: $e, result: null, cost_reported: $cr}' >>"$tmp/pairs.jsonl"
+    fi
+  done < <(jq -c '.runs[]?' "$manifest" 2>/dev/null || true)
+
+  # The ledger half: one row per sample branch, with the verdict it recorded.
+  : >"$tmp/ledger.tsv"
+  if [[ -s "$tmp/branches" && -f "$repo/.handoff/usage.csv" ]]; then
+    ledger="$(sort -u "$tmp/branches" | paste -sd'|')"
+    awk -F, -v branches="$ledger" '
+      BEGIN { n = split(branches, b, "|"); for (i = 1; i <= n; i++) want[b[i]] = 1 }
+      NR == 1 { for (i = 1; i <= NF; i++) { if ($i == "branch") c = i; if ($i == "acceptance") a = i } next }
+      c && ($c in want) { printf "%s\t%s\n", $c, (a ? $a : "") }
+    ' "$repo/.handoff/usage.csv" >"$tmp/ledger.tsv" 2>/dev/null || : >"$tmp/ledger.tsv"
+  fi
+
+  local rc=0
+  jq -s --slurpfile m "$manifest" --rawfile ledger "$tmp/ledger.tsv" '
+    def median: sort as $s | ($s | length) as $n
+      | if $n == 0 then null
+        elif ($n % 2) == 1 then $s[(($n - 1) / 2) | floor]
+        else (($s[$n / 2 - 1] + $s[$n / 2]) / 2) end;
+    def round1: if . == null then null else (((. * 10) | round) / 10) end;
+
+    ($ledger | split("\n") | map(select(length > 0) | split("\t")
+      | {branch: .[0], acceptance: (.[1] // "")})) as $csv
+    | ($m[0]) as $man
+    | (map(
+        .entry as $e | (.result // {}) as $r
+        | ($csv | map(select(.branch == $e.branch))) as $rows
+        | {
+            index: $e.index, worker: $e.worker,
+            model: ($e.model // $e.effective_model // $r.model_requested // "default"),
+            sample: $e.sample, branch: $e.branch,
+            status: ($e.status // "pending"),
+            exit_code: ($e.exit_code // null), verdict: ($r.verdict // null),
+            reason: ($r.reason // null), acceptance: ($r.acceptance.result // null),
+            duration_s: ($r.duration_s // null), tokens: ($r.tokens // null),
+            steps: ($r.steps // null), rounds: ($r.rounds // null),
+            files_changed: ($r.files_changed // null),
+            cost_usd: ($r.cost_usd // null), cost_reported: .cost_reported,
+            ledger: {rows: ($rows | length),
+                     acceptance: ($rows[0].acceptance // null),
+                     agrees: (if ($rows | length) == 0 then null
+                              else (($rows[0].acceptance // "") | startswith("PASS"))
+                                   == (($r.acceptance.result // "") | startswith("PASS")) end)}
+          })) as $runs
+    | ($runs | map(select(.cost_reported == true and .cost_usd != null) | .cost_usd)) as $costs
+    | ($runs | map(select(.worker == "claude" and .cost_reported == true
+                          and .cost_usd != null))) as $baseline_runs
+    | ($baseline_runs | map(.cost_usd) | median) as $base_cost
+    | ($baseline_runs | map(select(.verdict != null)) | length) as $base_done
+    | ($baseline_runs | map(select(.verdict == "OK")) | length) as $base_ok
+    | ($base_done > 0 and $base_ok == $base_done) as $base_clean
+    | {
+        id: $man.id, brief: $man.brief, title: ($man.brief_title // ""),
+        base: $man.base, started_at: $man.started_at, finished_at: $man.finished_at,
+        repeat: ($man.repeat // 1), workers: ($man.workers // []), models: ($man.models // null),
+        runs: $runs,
+        combos: ($runs | group_by(.worker, .model) | map(
+            . as $g
+            | ($g | map(select(.verdict == "OK"))) as $ok
+            | ($g | map(select(.verdict != null))) as $done
+            | ($g | map(select(.cost_reported == true and .cost_usd != null) | .cost_usd)) as $c
+            | {
+                worker: $g[0].worker, model: $g[0].model,
+                samples: ($g | length), finished: ($done | length), passed: ($ok | length),
+                pass_rate: (if ($done | length) == 0 then null
+                            else ((($ok | length) * 100 / ($done | length)) | round) end),
+                median_duration_s: (($g | map(select(.duration_s != null) | .duration_s) | median) | round1),
+                median_total_tokens: ($g | map(select(.tokens.total != null) | .tokens.total) | median),
+                median_output_tokens: ($g | map(select(.tokens.output != null) | .tokens.output) | median),
+                median_rounds: ($g | map(select(.rounds != null) | .rounds) | median),
+                median_files: ($g | map(select(.files_changed != null) | .files_changed) | median),
+                cost: (if ($c | length) == 0 then {known: false, usd: null, reported: 0}
+                       else {known: true, usd: ($c | median), reported: ($c | length)} end),
+                branches: ($g | map(.branch)),
+                ledger_rows: ($g | map(.ledger.rows) | add),
+                ledger_disagrees: ($g | map(select(.ledger.agrees == false)) | length),
+                savings: (
+                  ($g | map(select(.cost_reported == true and .cost_usd != null))
+                     | map(.cost_usd) | median) as $my_cost
+                  | (($done | length) > 0 and ($ok | length) == ($done | length)) as $clean
+                  | {
+                      baseline_usd: $base_cost,
+                      usd: (if $base_cost == null or $my_cost == null
+                               or (($clean and $base_clean) | not) then null
+                            else ($base_cost - $my_cost) end),
+                      percent: (if $base_cost == null or $my_cost == null
+                                   or $base_cost <= 0
+                                   or (($clean and $base_clean) | not) then null
+                                else (((($base_cost - $my_cost) / $base_cost) * 100)
+                                      | round) end),
+                      reason: (if $g[0].worker == "claude" then "claude is the baseline"
+                               elif $base_cost == null
+                                 then "no claude sample with a reported cost in this sweep"
+                               elif $my_cost == null then "this worker reported no cost"
+                               elif (($clean and $base_clean) | not)
+                                 then "quality differs: \(($ok | length))/\(($done | length)) passed here, \($base_ok)/\($base_done) with claude"
+                               else "" end)
+                    }
+                )
+              })),
+        totals: {
+          runs: ($runs | length),
+          finished: ($runs | map(select(.verdict != null)) | length),
+          passed: ($runs | map(select(.verdict == "OK")) | length),
+          acceptance_failed: ($runs | map(select(.verdict != null and (.exit_code // 0) == 1)) | length),
+          errors: ($runs | map(select(.verdict != null and .verdict != "OK"
+                                     and (.exit_code // 0) != 1)) | length),
+          cost: (if ($costs | length) == 0 then {known: false, usd: null}
+                 else {known: true, usd: ($costs | add)} end),
+          ledger_rows: ($runs | map(.ledger.rows) | add),
+          ledger_disagrees: ($runs | map(select(.ledger.agrees == false)) | length)
+        },
+        baseline: {
+          worker: "claude",
+          samples: ($baseline_runs | length),
+          cost_usd: $base_cost,
+          quality_ok: $base_clean,
+          reason: (if ($baseline_runs | length) == 0 then
+                     "no claude sample in this sweep: add claude to --workers"
+                   elif $base_cost == null then "claude reported no cost"
+                   else "" end)
+        }
+      }
+  ' "$tmp/pairs.jsonl" || rc=$?
+
+  rm -rf "$tmp"
+  return "$rc"
+}
+
+# One aggregation, two renderings: the sweep's tail and `handoff benchmark show`
+# print the same table, so the two can never disagree.
+bench_render() { # <doc>
+  printf '%s' "$1" | jq -r '
+    def pad($n): . as $s | if ($s | length) >= $n then $s[0:$n] else $s + (" " * ($n - ($s | length))) end;
+    def lpad($n): . as $s | if ($s | length) >= $n then $s[0:$n] else (" " * ($n - ($s | length))) + $s end;
+    def line($w; $m; $n; $pass; $med; $tok; $cost; $saved; $csv):
+      "  " + ($w | pad(9)) + ($m | pad(24)) + ($n | lpad(3)) + ($pass | lpad(7))
+      + ($med | lpad(9)) + ($tok | lpad(9)) + ($cost | lpad(10)) + ($saved | lpad(7))
+      + "  " + $csv;
+    def money: if . == null then "n/a" else (.*100|round) as $c
+        | "$\(($c/100)|floor).\(($c%100) as $f | if $f < 10 then "0\($f)" else "\($f)" end)" end;
+    # A saving keeps its sign and its unavailability: cheaper is +, dearer is -,
+    # and a number nobody published stays n/a rather than becoming 0.
+    def signed:
+      if . == null then "n/a"
+      else (.*100|round) as $c
+        | (if $c < 0 then -$c else $c end) as $a
+        | (if $c > 0 then "+$" elif $c < 0 then "-$" else "$" end)
+          + "\((($a/100)|floor)).\(($a%100) as $f | if $f < 10 then "0\($f)" else "\($f)" end)"
+      end;
+
+    "benchmark \(.id)",
+    "  brief:   \(.brief)",
+    "  base:    \(.base)   repeat: \(.repeat)   workers: \(.workers | join(", "))",
+    "  ran:     \(.totals.finished)/\(.totals.runs) samples, \(.totals.passed) passed, "
+      + "\(.totals.acceptance_failed) acceptance failed, \(.totals.errors) error(s)",
+    "",
+    line("worker"; "model"; "n"; "pass"; "median"; "tokens"; "cost"; "saved"; "ledger"),
+    (.combos[] | line(.worker; .model; (.samples | tostring);
+      "\(.passed)/\(.finished)\(if .finished < .samples then "*" else "" end)";
+      (if .median_duration_s == null then "-" else "\(.median_duration_s)s" end);
+      (if .median_total_tokens == null then "-" else "\(.median_total_tokens | floor)" end);
+      (if .cost.known then (.cost.usd | money) else "n/a" end);
+      (if .savings.reason == "claude is the baseline" then "base"
+       else (.savings.usd | signed) end);
+      (if .ledger_rows == 0 then "no row" elif .ledger_disagrees > 0 then "DIFFERS" else "agrees" end))),
+    "",
+    "  tokens: median total per sample; cost: what the worker reported (n/a when",
+    "  it reported none); ledger: the usage.csv row for the same branch, which must",
+    "  agree with the stored result.",
+    (if .baseline.cost_usd == null
+     then "  baseline: n/a - " + (.baseline.reason // "no claude baseline")
+     else "  baseline: claude reported " + (.baseline.cost_usd | money)
+          + " per sample (" + (.baseline.samples | tostring) + " sample(s))"
+     end),
+    "  saved:   that baseline minus this row, claimed only where both sides",
+    "  reported a cost and both passed every sample they finished.",
+    (([.combos[] | .savings.reason
+       | select(. != "" and . != "claude is the baseline")] | unique) as $why
+     | if ($why | length) == 0 then empty
+       else "  n/a because: " + ($why | join("; ")) end),
+    (if (.combos | map(select(.finished < .samples)) | length) > 0
+     then "  * an unfinished sample: the sweep stopped before it ran" else empty end),
+    (if .totals.ledger_disagrees > 0
+     then "  ! \(.totals.ledger_disagrees) sample(s) disagree with usage.csv; read the run log, not this table"
+     else empty end),
+    "  diff:    git -C .handoff/worktrees/<branch> diff   (one worktree per sample)"
+  '
+}
+
+# list: the index. Manifests only, so it stays fast whatever the sweeps cost.
+bench_list() { # <art dir> <json>
+  local art="$1" json="$2" f entries
+  entries=""
+  for f in "$art"/benchmarks/*/manifest.json; do
+    [[ -f "$f" ]] || continue
+    entries+="$(jq -c '{id: (.id // "?"), title: (.brief_title // ""),
+      started_at: (.started_at // ""), finished_at: (.finished_at // null),
+      repeat: (.repeat // 1), workers: (.workers // []), models: (.models // null),
+      runs: ((.runs // []) | length),
+      passed: ((.runs // []) | map(select(.verdict == "OK")) | length),
+      dir: (input_filename | sub("/manifest.json$"; ""))}' "$f" 2>/dev/null)"$'\n'
+  done
+  if [[ "$json" -eq 1 ]]; then
+    printf '%s' "$entries" | jq -s '{benchmarks: (map(select(.id != null)) | sort_by(.started_at) | reverse)}'
+    return 0
+  fi
+  if [[ -z "${entries//[[:space:]]/}" ]]; then
+    printf 'no benchmarks yet: handoff benchmark <brief> --workers a,b\n'
+    return 0
+  fi
+  printf '%s' "$entries" | jq -sr '
+    (map(select(.id != null)) | sort_by(.started_at) | reverse)
+    | if length == 0 then "no benchmarks yet: handoff benchmark <brief> --workers a,b"
+      else ([["benchmark", "runs", "passed", "workers", "brief"]]
+            + [.[] | [.id, (.runs | tostring), (.passed | tostring), (.workers | join(",")), .title]])
+           | .[] | @tsv
+      end
+  ' | awk -F'\t' '{ printf "%-40s %5s %7s  %-16s %s\n", $1, $2, $3, $4, $5 }'
+  return 0
+}
+
+bench_show() { # <repo> <art dir> <id or empty> <json>
+  local repo="$1" art="$2" id="$3" json="$4" dir doc matches count
+  if [[ -n "$id" ]]; then
+    dir="$art/benchmarks/$id"
+    if [[ ! -d "$dir" ]]; then
+      matches="$(find "$art/benchmarks" -mindepth 1 -maxdepth 1 -type d -name "$id*" 2>/dev/null | sort | head -5 || true)"
+      count="$(printf '%s\n' "$matches" | sed '/^$/d' | wc -l | tr -d ' ')"
+      if [[ "$count" == "1" ]]; then
+        dir="$matches"
+      elif [[ "$count" == "0" ]]; then
+        printf 'error: no benchmark %s\ntry:   handoff benchmark list\n' "$id" >&2
+        return 3
+      else
+        printf 'error: %s is ambiguous; it matches:\n' "$id" >&2
+        printf '  %s\n' "$(basename "$matches")" >&2
+        return 3
+      fi
+    fi
+  else
+    dir="$(find "$art/benchmarks" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | tail -1 || true)"
+    [[ -n "$dir" ]] || {
+      printf 'no benchmarks yet: handoff benchmark <brief> --workers a,b\n' >&2
+      return 3
+    }
+  fi
+  doc="$(bench_doc "$repo" "$dir")" || {
+    printf 'error: %s/manifest.json is missing or unreadable\n' "$dir" >&2
+    return 3
+  }
+  if [[ "$json" -eq 1 ]]; then
+    printf '%s\n' "$doc"
+  else
+    bench_render "$doc"
+    printf '  files:   %s\n' "${dir#"$repo"/}"
+  fi
+  return 0
+}
+
+# What the sweep passes through to every sample's run. Globals because
+# bench_invoke is called from two places (the plan check and the sweep) and both
+# must compose the same command.
+BENCH_BRIEF=""
+BENCH_ACCEPT=""
+BENCH_TIMEOUT=""
+BENCH_ACCEPT_TIMEOUT=""
+
+# The one place that composes a sample's command, so the pre-spend plan check,
+# --dry-run and the sweep can never ask for different things.
+bench_invoke() { # <repo> <worker> <model or ""> <branch> [extra args...]
+  local repo="$1" w="$2" m="$3" branch="$4"
+  shift 4
+  local -a args=("$BENCH_BRIEF" --worker "$w" --branch "$branch" --json)
+  if [[ -n "$m" ]]; then args+=(--model "$m"); fi
+  if [[ -n "$BENCH_ACCEPT" ]]; then args+=(--accept "$BENCH_ACCEPT"); fi
+  if [[ -n "$BENCH_TIMEOUT" ]]; then args+=(--timeout "$BENCH_TIMEOUT"); fi
+  if [[ -n "$BENCH_ACCEPT_TIMEOUT" ]]; then args+=(--accept-timeout "$BENCH_ACCEPT_TIMEOUT"); fi
+  args+=("$@")
+  ( cd "$repo" && "$BIN_DIR/handoff" "${args[@]}" )
+}
+
+# benchmark: one brief across several workers and models.
+#
+#   handoff benchmark <brief> [--workers a,b] [--models x,y] [--repeat N]
+#   handoff benchmark list [--json]
+#   handoff benchmark show [<id>] [--json]
+#
+# Nothing here decides whether a sample passed: the core's own verdict is the
+# answer, and its exit code is what the sweep reports. A sweep exits 0 when every
+# sample passed, 4 if any touched a forbidden path, 2 if any failed for a worker
+# or setup reason, and 1 if the work was produced but acceptance failed — the
+# same precedence a single run uses.
+cmd_benchmark() {
+  local action="run" json=0 dry=0 workers_arg="" models_arg="" repeat=1
+  local brief="" id=""
+
+  case "${1:-}" in
+  list | show)
+    action="$1"
+    shift
+    ;;
+  help | --help | -h)
+    usage
+    return 0
+    ;;
+  esac
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --json)
+      json=1
+      shift
+      ;;
+    --dry-run)
+      dry=1
+      shift
+      ;;
+    --workers)
+      workers_arg="${2:?--workers needs a comma-separated list}"
+      shift 2
+      ;;
+    --models)
+      models_arg="${2:?--models needs a comma-separated list}"
+      shift 2
+      ;;
+    --repeat)
+      repeat="${2:?--repeat needs a number}"
+      shift 2
+      ;;
+    --accept)
+      BENCH_ACCEPT="${2:?--accept needs a command}"
+      shift 2
+      ;;
+    --timeout)
+      BENCH_TIMEOUT="${2:?--timeout needs seconds}"
+      shift 2
+      ;;
+    --accept-timeout)
+      BENCH_ACCEPT_TIMEOUT="${2:?--accept-timeout needs seconds}"
+      shift 2
+      ;;
+    -h | --help)
+      usage
+      return 0
+      ;;
+    -*)
+      printf 'error: unknown option: %s\n' "$1" >&2
+      return 3
+      ;;
+    *)
+      if [[ "$action" == "show" ]]; then
+        id="$1"
+      else
+        brief="$1"
+      fi
+      shift
+      ;;
+    esac
+  done
+
+  [[ "$repeat" =~ ^[1-9][0-9]*$ ]] || {
+    printf 'error: --repeat must be a whole number of at least 1\n' >&2
+    return 3
+  }
+  [[ -z "$BENCH_TIMEOUT" || "$BENCH_TIMEOUT" =~ ^[0-9]+$ ]] || {
+    printf 'error: --timeout must be a whole number of seconds\n' >&2
+    return 3
+  }
+  [[ -z "$BENCH_ACCEPT_TIMEOUT" || "$BENCH_ACCEPT_TIMEOUT" =~ ^[0-9]+$ ]] || {
+    printf 'error: --accept-timeout must be a whole number of seconds\n' >&2
+    return 3
+  }
+
+  local repo art
+  repo="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+    printf 'error: not inside a git repository\n' >&2
+    return 3
+  }
+  art="$repo/.handoff"
+
+  case "$action" in
+  list)
+    bench_list "$art" "$json"
+    return $?
+    ;;
+  show)
+    bench_show "$repo" "$art" "$id" "$json"
+    return $?
+    ;;
+  esac
+
+  if [[ -z "$brief" ]]; then
+    if [[ -f "$repo/.handoff/task.md" ]]; then
+      brief="$repo/.handoff/task.md"
+    else
+      printf 'error: benchmark needs a brief: handoff benchmark <brief.md> [--workers a,b]\n' >&2
+      return 3
+    fi
+  fi
+  [[ -f "$brief" ]] || {
+    printf 'error: brief not found: %s\n' "$brief" >&2
+    return 3
+  }
+  BENCH_BRIEF="$(cd "$(dirname "$brief")" && pwd)/$(basename "$brief")"
+  command -v jq >/dev/null || {
+    printf 'error: jq is required\n' >&2
+    return 3
+  }
+  local config="$repo/.handoff.json"
+  [[ -f "$config" ]] || {
+    printf 'error: %s is missing; create a .handoff.json (see the handoff README)\n' "$config" >&2
+    return 3
+  }
+  jq -e . "$config" >/dev/null 2>&1 || {
+    printf 'error: %s is not valid JSON\n' "$config" >&2
+    return 3
+  }
+  local cfg_read
+  cfg_read="$(cfg_merged "$config")"
+  mkdir -p "$art"
+  if ! git -C "$repo" check-ignore -q .handoff/; then
+    printf 'error: .handoff/ is not ignored by git; add it to .gitignore first\n' >&2
+    return 3
+  fi
+
+  # Who runs. No --workers means the configured default, so a benchmark is never
+  # a surprise sweep of every CLI on the machine.
+  local -a workers=() models=() list=()
+  local w m s f
+  if [[ -n "$workers_arg" ]]; then
+    IFS=, read -r -a list <<<"$workers_arg"
+  else
+    list=("$(jq -r '.default_worker // "agy"' "$cfg_read")")
+  fi
+  for w in "${list[@]}"; do
+    w="${w//[[:space:]]/}"
+    [[ -n "$w" ]] || continue
+    if [[ " ${workers[*]-} " == *" $w "* ]]; then continue; fi
+    workers+=("$w")
+  done
+  [[ ${#workers[@]} -gt 0 ]] || {
+    printf 'error: no workers given: --workers a,b\n' >&2
+    return 3
+  }
+  if [[ -n "$models_arg" ]]; then
+    IFS=, read -r -a list <<<"$models_arg"
+    for m in "${list[@]}"; do
+      m="${m//[[:space:]]/}"
+      [[ -n "$m" ]] || continue
+      if [[ " ${models[*]-} " == *" $m "* ]]; then continue; fi
+      models+=("$m")
+    done
+  fi
+
+  local wdir="${HANDOFF_WORKERS_DIR:-$SHARE_DIR/workers}"
+  for w in "${workers[@]}"; do
+    [[ "$w" =~ ^[a-z0-9_-]+$ ]] || {
+      printf 'error: invalid worker name: %s\n' "$w" >&2
+      return 3
+    }
+    f="$wdir/$w.sh"
+    if [[ ! -f "$f" && ! -f "$repo/.handoff/workers/$w.sh" ]]; then
+      printf 'error: no adapter for --worker %s (looked for %s)\n' "$w" "$f" >&2
+      printf '       available: %s\n' \
+        "$(cd "$wdir" 2>/dev/null && ls *.sh 2>/dev/null | sed 's/[.]sh$//' | paste -sd' ')" >&2
+      return 3
+    fi
+    if [[ "$(jq -r --arg w "$w" 'if .workers[$w].enabled == false then "no" else "yes" end' "$cfg_read")" == "no" ]]; then
+      printf 'error: %s is disabled in %s\n' "$w" "$config" >&2
+      printf '       handoff config enable %s    (or benchmark another worker)\n' "$w" >&2
+      return 3
+    fi
+  done
+
+  # The sweep's identity, and one branch per sample so every diff stays separate
+  # and every sample gets its own usage row.
+  local stamp slug prefix tag dir n entry idx=0 model_eff branch suffix title
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  title="$(grep -m1 '^# Task:' "$BENCH_BRIEF" | sed -E 's/^# Task:[[:space:]]*//' || true)"
+  slug="$(bench_slug "$title" 40)"
+  prefix="$(jq -r '.branch_prefix // "handoff/"' "$cfg_read")"
+  [[ "$prefix" == */ ]] || prefix="$prefix/"
+  id="$stamp-$slug"
+  dir="$art/benchmarks/$id"
+  n=1
+  while [[ -e "$dir" ]]; do
+    n=$((n + 1))
+    id="$stamp-$slug-$n"
+    dir="$art/benchmarks/$id"
+  done
+  tag="$(bench_slug "$id" 32)"
+
+  local -a plan=()
+  for w in "${workers[@]}"; do
+    list=()
+    if [[ ${#models[@]} -gt 0 ]]; then
+      for m in "${models[@]}"; do
+        list+=("$m")
+      done
+    else
+      list=("")
+    fi
+    for m in "${list[@]}"; do
+      if [[ -n "$m" ]]; then
+        model_eff="$m"
+      else
+        model_eff="$(jq -r --arg w "$w" '.workers[$w].model // "default"' "$cfg_read")"
+      fi
+      for s in $(seq 1 "$repeat"); do
+        idx=$((idx + 1))
+        suffix=""
+        if [[ "$repeat" -gt 1 ]]; then suffix="-r$s"; fi
+        branch="${prefix}bench-${tag}-${w}-$(bench_slug "$model_eff" 24)${suffix}"
+        plan+=("$idx"$'\x1f'"$w"$'\x1f'"$m"$'\x1f'"$s"$'\x1f'"$branch"$'\x1f'"$model_eff")
+      done
+    done
+  done
+
+  # Nothing is spent until the first sample's own plan resolves: a brief with no
+  # Acceptance:, or a flag the CLI rejects, would otherwise fail every sample
+  # identically and leave a worktree behind for each one.
+  local err rc outcome
+  err="$(mktemp)"
+  IFS=$'\x1f' read -r n w m s branch model_eff <<<"${plan[0]}"
+  set +e
+  bench_invoke "$repo" "$w" "$m" "$branch" --dry-run >/dev/null 2>"$err"
+  rc=$?
+  set -e
+  if [[ "$rc" -ne 0 ]]; then
+    printf 'error: the first sample cannot run; nothing was spent\n' >&2
+    sed 's/^/       /' "$err" >&2
+    rm -f "$err"
+    return 3
+  fi
+  rm -f "$err"
+
+  if [[ "$dry" -eq 1 ]]; then
+    local -a plans=()
+    err="$(mktemp)"
+    for entry in "${plan[@]}"; do
+      IFS=$'\x1f' read -r n w m s branch model_eff <<<"$entry"
+      set +e
+      outcome="$(bench_invoke "$repo" "$w" "$m" "$branch" --dry-run 2>"$err")"
+      rc=$?
+      set -e
+      if [[ "$rc" -ne 0 ]]; then
+        printf 'error: %s %s cannot run\n' "$w" "${model_eff:-default}" >&2
+        sed 's/^/       /' "$err" >&2
+        rm -f "$err"
+        return 3
+      fi
+      plans+=("$outcome")
+    done
+    rm -f "$err"
+    local doc
+    doc="$(printf '%s\n' "${plans[@]}" | jq -s --arg id "$id" --argjson repeat "$repeat" \
+      '{dry_run: true, id: $id, repeat: $repeat, samples: .}')"
+    if [[ "$json" -eq 1 ]]; then
+      printf '%s\n' "$doc"
+    else
+      printf '%s' "$doc" | jq -r '
+        def pad($n): . as $s
+          | if ($s | length) >= $n then $s[0:$n] else $s + (" " * ($n - ($s | length))) end;
+        "benchmark \(.id)   (dry run: nothing is spent)",
+        "  \(.samples | length) sample(s), repeat: \(.repeat)",
+        "",
+        "  " + ("worker" | pad(9)) + ("model" | pad(24)) + "branch",
+        (.samples[] | "  " + (.worker | pad(9)) + (.model | pad(24)) + .branch)
+      '
+    fi
+    return 0
+  fi
+
+  # The manifest first, then one row per sample as it finishes: a sweep that is
+  # interrupted leaves a readable record of what ran and what never did.
+  mkdir -p "$dir/runs"
+  local runs_json
+  runs_json="$(printf '%s\n' "${plan[@]}" | jq -Rn '[inputs | select(length > 0) | split("\u001f")
+    | {index: (.[0] | tonumber), worker: .[1],
+       model: (if .[2] == "" then null else .[2] end),
+       effective_model: .[5], sample: (.[3] | tonumber), branch: .[4],
+       status: "pending", exit_code: null, verdict: null, json: null}]')"
+  jq -n --arg id "$id" --arg brief "$BENCH_BRIEF" --arg title "$title" \
+    --arg base "$(git -C "$repo" rev-parse HEAD)" \
+    --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson repeat "$repeat" \
+    --argjson workers "$(printf '%s\n' "${workers[@]}" | jq -Rn '[inputs]')" \
+    --argjson models "$(if [[ ${#models[@]} -gt 0 ]]; then printf '%s\n' "${models[@]}" | jq -Rn '[inputs]'; else printf 'null'; fi)" \
+    --argjson runs "$runs_json" \
+    '{id: $id, kind: "benchmark", brief: $brief, brief_title: $title, base: $base,
+      started_at: $started, finished_at: null, repeat: $repeat,
+      workers: $workers, models: $models, runs: $runs}' >"$dir/manifest.json"
+
+  local total=${#plan[@]} worst=0 verdict exitc
+  for entry in "${plan[@]}"; do
+    IFS=$'\x1f' read -r n w m s branch model_eff <<<"$entry"
+    printf '[%s/%s] %-8s %-24s ' "$n" "$total" "$w" "$model_eff" >&2
+    set +e
+    bench_invoke "$repo" "$w" "$m" "$branch" >"$dir/runs/$n.out" 2>"$dir/runs/$n.stderr"
+    rc=$?
+    set -e
+    if jq -e 'type == "object"' "$dir/runs/$n.out" >/dev/null 2>&1; then
+      jq . "$dir/runs/$n.out" >"$dir/runs/$n.json" && rm -f "$dir/runs/$n.out"
+    else
+      jq -n --argjson code "$rc" '{verdict: "FAILED", exit_code: $code, reason: "no-json",
+        acceptance: {result: "SKIPPED"}, tokens: null}' >"$dir/runs/$n.json"
+    fi
+    verdict="$(jq -r '.verdict // "FAILED"' "$dir/runs/$n.json" 2>/dev/null || printf 'FAILED')"
+    exitc="$(jq -r '.exit_code // 0' "$dir/runs/$n.json" 2>/dev/null || printf '0')"
+    [[ "$exitc" =~ ^[0-9]+$ ]] || exitc=0
+    bench_update_run "$dir" "$n" "$(jq -nc --argjson ec "$exitc" --arg v "$verdict" \
+      --arg j "runs/$n.json" '{status: "done", exit_code: $ec, verdict: $v, json: $j}')"
+    printf '%s %ss\n' "$verdict" "$(jq -r '.duration_s // 0' "$dir/runs/$n.json" 2>/dev/null || printf '0')" >&2
+    case "$exitc" in
+    4) worst=4 ;;
+    2 | 3)
+      if [[ "$worst" -ne 4 ]]; then worst=2; fi
+      ;;
+    1)
+      if [[ "$worst" -eq 0 ]]; then worst=1; fi
+      ;;
+    esac
+  done
+
+  jq --arg finished "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.finished_at = $finished' \
+    "$dir/manifest.json" >"$dir/manifest.json.tmp" &&
+    mv "$dir/manifest.json.tmp" "$dir/manifest.json"
+
+  local doc
+  doc="$(bench_doc "$repo" "$dir")" || {
+    printf 'error: could not aggregate %s\n' "$dir" >&2
+    return 3
+  }
+  if [[ "$json" -eq 1 ]]; then
+    printf '%s\n' "$doc"
+  else
+    bench_render "$doc"
+    printf '  files:   %s\n' "${dir#"$repo"/}"
+  fi
+  return "$worst"
+}
