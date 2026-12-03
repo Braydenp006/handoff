@@ -598,11 +598,16 @@ def quota_section(quota, width=100):
         age = age_label(worker)
         for window in windows:
             left = window_left(window)
-            if left is None and window.get("unit") == "usd" and \
-                    window.get("remaining") is not None:
-                amount = f"${float(window['remaining']):.2f}"
-                rows.append((S_DIM, [name, "-" * bar_width, amount, "-",
-                                     "no reset window", age]))
+            if left is None and window.get("unit") == "usd":
+                # Money without a percentage: show what it is, never a bar.
+                if window.get("remaining") is not None:
+                    amount = f"${float(window['remaining']):.2f} left"
+                else:
+                    amount = f"${float(window.get('used') or 0):.2f} used"
+                rows.append((S_DIM, [name, "-" * bar_width, amount,
+                                     window.get("label") or "credits",
+                                     ("no reset time" if window.get("resets_at") is None
+                                      else "resets"), age]))
                 continue
             reset = window_reset(window)
             rows.append((quota_severity(left), [
@@ -653,7 +658,10 @@ def worker_quota(name, quota, width=100):
             part += (f" {glyphs()['dot']} " +
                      ("reset passed" if reset < 0
                       else "resets in " + countdown(reset)))
-        if window.get("limit") is not None:
+        if window.get("limit") is not None and window.get("unit") == "usd":
+            part += (f" {glyphs()['dot']} ${float(window.get('used') or 0):,.2f}"
+                     f" of ${float(window['limit']):,.2f}")
+        elif window.get("limit") is not None:
             part += (f" {glyphs()['dot']} {window.get('remaining')}"
                      f"/{window.get('limit')} {window.get('unit') or ''}").rstrip()
         lines.append(quota_severity(left) + "    " + part)
@@ -935,7 +943,10 @@ def view_planned(doc, state=None, width=100):
         "  Savings         compare worker cost against Claude-only execution.",
         "                  Needs the benchmark runner and a price table.",
         "  Wizard          `handoff init` step by step, resumable and idempotent.",
-        "                  Today init writes the config and doctor checks it.",
+        "                  Today init writes the config and doctor checks it. It",
+        "                  should also ask which plan each worker is on, the",
+        "                  monthly allowance and its reset day (credits.<key>.*),",
+        "                  since that figure can only come from you.",
         "",
         "  Quotas are built: see the quota section of tab 1 (and tab 2 for the",
         "  selected worker). It shows only what a CLI actually reports, so agy,",

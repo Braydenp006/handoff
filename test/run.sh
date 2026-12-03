@@ -17,6 +17,7 @@ TEST_HOME="$(mktemp -d)"
 TMPDIRS+=("$TEST_HOME")
 export XDG_CONFIG_HOME="$TEST_HOME/config"
 export XDG_CACHE_HOME="$TEST_HOME/cache"
+export XDG_STATE_HOME="$TEST_HOME/state"
 export HANDOFF_QUOTA_MODE=local
 unset HANDOFF_QUOTA_TTL
 
@@ -1556,13 +1557,13 @@ rm -f "$XDG_CONFIG_HOME/handoff/config.json"
 set +e
 (cd "$TEST_HOME" && "$HANDOFF" config --user set quota.mode live >"$TEST_HOME/u1.txt" 2>&1)
 rc_user=$?
-(cd "$TEST_HOME" && "$HANDOFF" config --user set default_worker vibe >"$TEST_HOME/u2.txt" 2>&1)
+(cd "$TEST_HOME" && "$HANDOFF" config --user set branch_prefix wip/ >"$TEST_HOME/u2.txt" 2>&1)
 rc_bad=$?
 set -e
 if [[ "$rc_user" -eq 0 && "$rc_bad" -eq 3 ]] &&
   jq -e '.quota.mode == "live"' "$XDG_CONFIG_HOME/handoff/config.json" >/dev/null 2>&1 &&
-  grep -qF "belongs in a repo" "$TEST_HOME/u2.txt"; then
-  printf 'ok   %s\n' "config --user writes the machine-wide quota file"
+  grep -qF "describes one repo" "$TEST_HOME/u2.txt"; then
+  printf 'ok   %s\n' "config --user writes the machine-wide file and refuses a repo key"
   PASS=$((PASS + 1))
 else
   printf 'FAIL config --user writes the machine-wide quota file: %s %s\n' "$rc_user" "$rc_bad"
@@ -1585,6 +1586,120 @@ if [[ "$rc" -eq 3 ]] && grep -qF "quota.mode takes local or live" "$dir/q.txt" &
 else
   printf 'FAIL config writes quota.mode and quota.ttl: exit %s\n' "$rc"
   sed 's/^/    /' "$dir/q.txt" "$dir/.handoff.json"
+  FAIL=$((FAIL + 1))
+fi
+
+# --- credits -----------------------------------------------------------------
+# A subscription has no meter to query, so this is the one place where a number
+# may come from the user. It lives in the machine file, is dated when entered, and
+# falls back to the machine ledger of what handoff itself spent.
+
+cdir="$(new_repo)"
+cmcfg="$(mktemp -d)"
+TMPDIRS+=("$cmcfg")
+mkdir -p "$cmcfg/handoff"
+cstate="$(mktemp -d)"
+TMPDIRS+=("$cstate")
+
+set +e
+(cd "$cdir" && XDG_CONFIG_HOME="$cmcfg" "$HANDOFF" config set credits.mistral.monthly_usd 150 \
+  >"$cdir/cr1.txt" 2>&1)
+rc_repo=$?
+set -e
+(cd "$TEST_HOME" && XDG_CONFIG_HOME="$cmcfg" "$HANDOFF" config --user set \
+  credits.mistral.monthly_usd 150 >/dev/null 2>&1)
+(cd "$TEST_HOME" && XDG_CONFIG_HOME="$cmcfg" "$HANDOFF" config --user set \
+  credits.mistral.used_usd 7 >/dev/null 2>&1)
+(cd "$TEST_HOME" && XDG_CONFIG_HOME="$cmcfg" "$HANDOFF" config --user set \
+  credits.mistral.reset_day 1 >/dev/null 2>&1)
+if [[ "$rc_repo" -eq 3 ]] && grep -qF "describes your account" "$cdir/cr1.txt" &&
+  jq -e '.credits.mistral.monthly_usd == 150 and .credits.mistral.used_usd == 7
+    and (.credits.mistral.used_at | length) > 0 and .credits.mistral.reset_day == 1' \
+    "$cmcfg/handoff/config.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "credits live on the machine, not in a repo"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL credits live on the machine, not in a repo: exit %s\n' "$rc_repo"
+  sed 's/^/    /' "$cdir/cr1.txt" "$cmcfg/handoff/config.json"
+  FAIL=$((FAIL + 1))
+fi
+
+# A typed figure becomes a monthly window: the percentage, what is left, and when
+# the cycle turns over.
+cj="$(cd "$cdir" && XDG_CONFIG_HOME="$cmcfg" XDG_STATE_HOME="$cstate" \
+  "$HANDOFF" quota --json 2>&1)"
+if jq -e '[.workers[] | select(.name == "vibe") | .windows[]
+      | select(.kind == "monthly")] | length == 1' <<<"$cj" >/dev/null 2>&1 &&
+  jq -e '.workers[] | select(.name == "vibe") | .windows[]
+    | select(.kind == "monthly")
+    | .used == 7 and .limit == 150 and .remaining == 143
+      and .unit == "usd" and .manual
+      and (.remaining_percentage - 95.33 | fabs) < 0.02
+      and (.resets_at | test("-01T00:00:00Z$"))
+      and (.note | test("you entered this"))' <<<"$cj" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "a typed figure becomes a monthly window"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL a typed figure becomes a monthly window\n'
+  jq -c '.workers[] | select(.name == "vibe")' <<<"$cj" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# Without a typed figure the machine ledger is summed instead, and it says so.
+ledger="$cstate/handoff/spend.csv"
+mkdir -p "$(dirname "$ledger")"
+printf 'timestamp,repo,worker,provider,model,cost_usd,total_tokens,acceptance\n' >"$ledger"
+printf '%s,%s,vibe,mistral,default,3.5,1000,PASS\n' \
+  "$(date -u +%Y-%m-01T00:00:01Z)" >>"$ledger"
+jq 'del(.credits.mistral.used_usd, .credits.mistral.used_at)' \
+  "$cmcfg/handoff/config.json" >"$cmcfg/c.tmp" && mv "$cmcfg/c.tmp" "$cmcfg/handoff/config.json"
+cj="$(cd "$cdir" && XDG_CONFIG_HOME="$cmcfg" XDG_STATE_HOME="$cstate" \
+  "$HANDOFF" quota --json 2>&1)"
+if jq -e '.workers[] | select(.name == "vibe") | .windows[]
+    | select(.kind == "monthly")
+    | .used == 3.5 and .limit == 150 and (.manual | not)
+      and (.note | test("handoff runs only"))' <<<"$cj" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "without a typed figure the machine ledger is summed"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL without a typed figure the machine ledger is summed\n'
+  jq -c '.workers[] | select(.name == "vibe")' <<<"$cj" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A run writes that ledger, which is what makes the sum possible at all.
+rm -f "$ledger"
+crepo="$(new_repo)"
+cbrief="$(write_brief "true")"
+set +e
+(cd "$crepo" && XDG_STATE_HOME="$cstate" FAKE_MODE=ok PATH="$FAKE_BIN:$PATH" \
+  "$HANDOFF" --worker agy "$cbrief" >"$crepo/out.txt" 2>&1)
+rc_led=$?
+set -e
+if [[ "$rc_led" -eq 0 && -f "$ledger" ]] &&
+  jq -Rn --arg repo "$crepo" '[inputs | select(length > 0) | split(",")
+    | select(.[1] == $repo)] | length > 0' <"$ledger" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "a run appends to the machine ledger"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL a run appends to the machine ledger: exit %s\n' "$rc_led"
+  sed 's/^/    /' "$crepo/out.txt" 2>/dev/null | tail -5
+  cat "$ledger" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# The bar reaches the screen for a subscription too: $3.50 of $150 spent through
+# vibe leaves 97.67%, which the bar draws as 98% left.
+printf '%s,%s,vibe,mistral,default,3.5,1000,PASS\n' \
+  "$(date -u +%Y-%m-01T00:00:01Z)" "$cdir" >>"$ledger"
+cout="$(cd "$cdir" && HANDOFF_ASCII=1 XDG_CONFIG_HOME="$cmcfg" XDG_STATE_HOME="$cstate" \
+  PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump overview 2>&1)"
+if grep -qF "monthly" <<<"$cout" && grep -qF "98%" <<<"$cout"; then
+  printf 'ok   %s\n' "tui draws the monthly credits bar"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui draws the monthly credits bar\n'
+  printf '%s\n' "$cout" | sed -n '/QUOTA/,/USAGE/p' | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi
 

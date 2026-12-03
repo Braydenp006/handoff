@@ -532,11 +532,23 @@ project. They live in one file, `~/.config/handoff/config.json` (or
 `$XDG_CONFIG_HOME`), which needs no repository:
 
 ```bash
-handoff config --user                       # show it
-handoff config --user set quota.mode live    # the default
-handoff config --user set quota.mode local   # never read a credential
-handoff config --user set quota.ttl 120      # reuse a reading for two minutes
+handoff config --user                        # show it
+handoff config --user set quota.mode live     # the default
+handoff config --user set quota.mode local    # never read a credential
+handoff config --user set quota.ttl 120       # reuse a reading for two minutes
 ```
+
+The same file holds every fact that is about the machine rather than the project,
+and a repo's `.handoff.json` overrides any of them key by key:
+
+| machine file (`config --user`) | repo file (`.handoff.json`) |
+| --- | --- |
+| `default_worker`, `workers.*` (command, model, effort, max_turns, max_price, enabled) | `forbidden`, `refuse_if_exists`, `allow_refuse_env` |
+| `timeouts.*`, `continue.*`, `warnings.*`, `preflight.*` | `branch_prefix`, `worker_card` |
+| `quota.*`, `credits.*` | `quota.*` and `workers.*` as deliberate overrides |
+
+Only those keys may travel from the machine file: a stray `forbidden` there could
+never silently protect every repository.
 
 - `mode` — `live` (default) lets `adapter_quota_probe` ask the provider with the
   CLI's own stored credential: the token is read in-process, never printed and
@@ -550,6 +562,43 @@ handoff config --user set quota.ttl 120      # reuse a reading for two minutes
   "no source" for a whole minute.
 - The cache is one file for the machine (`~/.cache/handoff/quota.json`), because
   a second repo must not pay for a second probe.
+
+### Credits: a subscription has no meter to query
+
+`/usage` inside a CLI tells you about a subscription because the CLI asks the
+provider. For a plan whose meter is not published anywhere — a student Mistral
+allowance, an included monthly credit — handoff cannot invent the number. It can
+do three things instead, in order of trust:
+
+1. **Ask, when an adapter can** (OpenRouter's `api/v1/credits`, claude's usage
+   endpoint). Nothing to configure.
+2. **Take the figure you enter**, stamped with the day you entered it:
+   ```bash
+   handoff config --user set credits.mistral.monthly_usd 150   # the allowance
+   handoff config --user set credits.mistral.used_usd 7        # where you are now
+   handoff config --user set credits.mistral.reset_day 1       # cycle start
+   handoff config --user set credits.mistral.note "student plan"
+   ```
+   The `used_usd` write stamps `used_at` automatically, and the row says *you
+   entered this on 2026-12-03* rather than pretending it is live.
+3. **Sum what handoff itself spent**, from a machine ledger every run appends to
+   (`$XDG_STATE_HOME/handoff/spend.csv`, default `~/.local/state/handoff/`). That
+   is a floor, not a meter, and the row says `handoff runs only`.
+
+```text
+worker    left                  %   window   resets in    reading
+vibe      ███████████████████░  95%  monthly  28d 20h      just now · $143.00 of $150.00
+```
+
+`credits.<key>` is keyed by worker name *or* provider name (`vibe` or `mistral`),
+so one account behind two CLIs is counted once; a worker key wins when both
+exist. With no `monthly_usd` there is no bar, only what has been spent. The
+whole block is machine-level, so `handoff config set credits...` in a repo is
+refused — an allowance is a fact about your account, not about a project.
+
+Setting it up by hand is fine for now; a wizard step that asks which plan you are
+on, its allowance and its reset day is planned (see the Planned view and
+`docs/HANDOFF.md` §8).
 
 A repo may still override either key in its own `.handoff.json` — useful for a
 shared checkout that must never probe — but that is the exception, not where the

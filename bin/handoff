@@ -50,6 +50,58 @@ BIN_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 SHARE_DIR="${HANDOFF_SHARE_DIR:-$BIN_DIR/../share}"
 SHARE_DIR="$(cd "$SHARE_DIR" && pwd)"
 
+# --- the machine layer --------------------------------------------------------
+# Two config files, two kinds of fact.
+#
+#   $repo/.handoff.json            what is true of THIS repo: forbidden paths,
+#                                 refuse_if_exists, branch_prefix, worker card.
+#   $XDG_CONFIG_HOME/handoff/config.json
+#                                 what is true of THIS MACHINE: which CLIs are
+#                                 installed, which model each should use, the
+#                                 default worker, timeouts, warnings, preflight
+#                                 limits, quota and credits.
+#
+# The machine file is the base and the repo file overrides it, key by key. Only
+# the keys below may travel that way: a stray "forbidden" in a user file must
+# never silently protect every repository on the machine.
+USER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/handoff/config.json"
+USER_KEYS='["default_worker","workers","timeouts","continue","warnings","preflight","quota","credits"]'
+
+# The repo file with the machine file underneath it. Prints the repo file alone
+# when there is no user file, and never fails a run because one is malformed:
+# doctor reports that instead.
+effective_config() { # <repo config path>
+  local repo_cfg="${1:-}"
+  if [[ -f "$repo_cfg" && -f "$USER_CONFIG" ]]; then
+    jq -s --argjson keys "$USER_KEYS" '
+      (.[0] // {} | with_entries(select(.key as $k | $keys | index($k)))) as $user
+      | (.[1] // {}) as $repo
+      | $user * $repo' "$USER_CONFIG" "$repo_cfg" 2>/dev/null && return 0
+  fi
+  if [[ -f "$repo_cfg" ]]; then
+    cat "$repo_cfg"
+  else
+    printf '{}\n'
+  fi
+}
+
+# One merged file per process, so every existing reader keeps passing a path to
+# jq and none of them has to know there are two configs. Removed by on_exit.
+CFG_MERGED=""
+cfg_merged() { # <repo config path> -> path to the merged view
+  if [[ -z "$CFG_MERGED" ]]; then
+    CFG_MERGED="$(mktemp "${TMPDIR:-/tmp}/handoff-config.XXXXXX" 2>/dev/null)" || {
+      CFG_MERGED=""
+      printf '%s' "$1"
+      return 0
+    }
+    if ! effective_config "$1" >"$CFG_MERGED" 2>/dev/null; then
+      cp "$1" "$CFG_MERGED" 2>/dev/null || printf '{}\n' >"$CFG_MERGED"
+    fi
+  fi
+  printf '%s' "$CFG_MERGED"
+}
+
 usage() {
   cat <<'EOF'
 Usage: handoff [tui]                 open the management interface (a terminal)
@@ -179,6 +231,7 @@ SUBCOMMAND=""
 # init print their own result, so they opt out of the run verdict.
 on_exit() {
   local rc=$?
+  [[ -n "${CFG_MERGED:-}" ]] && rm -f "$CFG_MERGED"
   if [[ -z "$SUBCOMMAND" && "$VERDICT_DONE" -eq 0 && "$rc" -ne 0 ]]; then
     if [[ "$JSON_MODE" -eq 1 ]] && command -v jq >/dev/null 2>&1; then
       jq -n --argjson exit_code "$rc" --arg reason "${VERDICT_REASON:-setup}" \
@@ -273,6 +326,7 @@ cmd_doctor() {
 
   local cfgfile="$repo/.handoff.json"
   local cfg_ok=0
+  local cfg_read=""
   if [[ -n "$repo" ]]; then
     if [[ -f "$cfgfile" ]]; then
       record ok "config" "$cfgfile"
@@ -282,6 +336,16 @@ cmd_doctor() {
       else
         record fail "config json" "$cfgfile is not valid JSON"
       fi
+      # The machine file is the base a run reads under the repo file, so it is
+      # worth a check of its own: a typo there is otherwise silent.
+      if [[ -f "$USER_CONFIG" ]]; then
+        if jq -e . "$USER_CONFIG" >/dev/null 2>&1; then
+          record ok "machine config" "$USER_CONFIG"
+        else
+          record warn "machine config" "$USER_CONFIG is not valid JSON; ignored"
+        fi
+      fi
+      cfg_read="$(cfg_merged "$cfgfile")"
     else
       record fail "config" "missing; run: handoff init"
     fi
@@ -297,20 +361,20 @@ cmd_doctor() {
       record fail "adapters" "no worker adapters in $wdir"
     fi
 
-    dw="$(jq -r '.default_worker // empty' "$cfgfile")"
+    dw="$(jq -r '.default_worker // empty' "$cfg_read")"
     if [[ "$dw" =~ ^[a-z0-9_-]+$ && -f "$wdir/$dw.sh" ]]; then
       record ok "default_worker" "$dw"
     else
       record fail "default_worker" "must name an adapter in $wdir (found: ${dw:-<empty>})"
     fi
 
-    if [[ -n "$dw" ]] && [[ "$(jq -r --arg w "$dw" 'if .workers[$w].enabled == false then "false" else "true" end' "$cfgfile")" == "false" ]]; then
+    if [[ -n "$dw" ]] && [[ "$(jq -r --arg w "$dw" 'if .workers[$w].enabled == false then "false" else "true" end' "$cfg_read")" == "false" ]]; then
       record warn "worker: $dw" "disabled in the config; a run refuses it (handoff config enable $dw)"
     fi
 
     wcmd=""
     if [[ -n "$dw" ]]; then
-      wcmd="$(jq -r --arg w "$dw" '.workers[$w].command // empty' "$cfgfile")"
+      wcmd="$(jq -r --arg w "$dw" '.workers[$w].command // empty' "$cfg_read")"
       wcmd="${wcmd:-$dw}"
       if command -v "$wcmd" >/dev/null 2>&1; then
         record ok "worker: $dw" "$(command -v "$wcmd")"
@@ -335,7 +399,7 @@ cmd_doctor() {
       fi
     fi
 
-    rounds="$(jq -r '.continue.rounds // 0' "$cfgfile")"
+    rounds="$(jq -r '.continue.rounds // 0' "$cfg_read")"
     if [[ "$rounds" =~ ^[0-9]+$ ]] && [[ "$rounds" -gt 0 ]]; then
       local flag="" help=""
       if [[ -f "$wdir/$dw.sh" ]]; then
@@ -362,10 +426,10 @@ cmd_doctor() {
     for path in .timeouts.worker .timeouts.accept .continue.rounds .continue.budget \
       .warnings.files .warnings.cache_read_tokens .preflight.max_lines \
       .preflight.max_read_only .workers.vibe.max_turns; do
-      val="$(jq -r "$path // empty" "$cfgfile")"
+      val="$(jq -r "$path // empty" "$cfg_read")"
       [[ -z "$val" || "$val" =~ ^[0-9]+$ ]] || bad+=" $path=$val"
     done
-    val="$(jq -r '.workers.vibe.max_price // empty' "$cfgfile")"
+    val="$(jq -r '.workers.vibe.max_price // empty' "$cfg_read")"
     [[ -z "$val" || "$val" =~ ^[0-9]+([.][0-9]+)?$ ]] || bad+=" .workers.vibe.max_price=$val"
     if [[ -z "$bad" ]]; then
       record ok "numeric settings" "timeouts, continue, warnings, preflight"
@@ -619,6 +683,9 @@ cmd_init() {
     printf '  3. handoff doctor        then   handoff .handoff/task.md\n'
     printf '\nworkers: one file per CLI in %s; drop a new one there to add a provider\n' \
       "${SHARE_DIR#"$(dirname "$BIN_DIR")"/}/workers"
+    printf '\nmachine: the CLIs, models and allowances that are yours live in one\n'
+    printf 'file, not in this repo: handoff config --user   (%s)\n' \
+      "default_worker, workers.*, quota.*, credits.*"
   fi
 }
 
@@ -779,11 +846,161 @@ QUOTA_DERIVE='
   def epoch: (. // "" | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z"));
   map(. + {age_s: (if .observed_epoch == null then null else ($now - .observed_epoch) end)})
   | map(. + {
-      stale: (.age_s != null and .age_s > $ttl),
+      stale: (.age_s != null and .age_s > $ttl
+              and ([.windows[] | select(.kind != "monthly")] | length) > 0),
       windows: (.windows | map(
         . + {resets_in_s: (if .resets_at == null then null
                            else ((.resets_at | epoch | fromdateiso8601?) as $t
                                  | if $t == null then null else ($t - $now) end) end)}))})'
+
+# --- credits -----------------------------------------------------------------
+# A subscription has no queryable meter, so this is the one place where a number
+# may come from the user instead of from the provider. Order of trust:
+#
+#   1. the provider's own answer (an adapter probe, already a window above)
+#   2. a figure you entered: credits.<key>.used_usd, stamped with the date
+#   3. what handoff itself recorded spending, summed per cycle from the ledger
+#
+# Order 3 is a floor, not a meter: it counts the runs handoff made, so it is
+# always labelled as such. Anything else would be the invented figure this
+# project refuses.
+SPEND_LEDGER="${XDG_STATE_HOME:-$HOME/.local/state}/handoff/spend.csv"
+
+# Append one run to the machine ledger, so a monthly allowance can be summed
+# across repos. Fields are comma-stripped: this is CSV.
+spend_record() { # <repo> <worker> <provider> <model> <cost> <tokens> <acceptance>
+  local dir
+  dir="$(dirname "$SPEND_LEDGER")"
+  mkdir -p "$dir" 2>/dev/null || return 0
+  [[ -f "$SPEND_LEDGER" ]] || printf '%s\n' \
+    'timestamp,repo,worker,provider,model,cost_usd,total_tokens,acceptance' \
+    >>"$SPEND_LEDGER" 2>/dev/null || return 0
+  printf '%s,%s,%s,%s,%s,%s,%s,%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${1//,/ }" "${2//,/ }" "${3//,/ }" "${4//,/ }" \
+    "${5:-0}" "${6:-0}" "${7//,/ }" >>"$SPEND_LEDGER" 2>/dev/null || true
+}
+
+# The cycle a monthly allowance runs on: reset_day (1 to 28, default 1) is the
+# first day of the period. Prints "<cycle start ISO> <next reset ISO>".
+quota_cycle() { # <reset_day>
+  local rd="${1:-1}" today first
+  [[ "$rd" =~ ^[0-9]+$ ]] || rd=1
+  ((rd < 1 || rd > 28)) && rd=1
+  today="$(date -u +%d)"
+  first="$(date -u +%Y-%m)-$(printf '%02d' "$rd" 2>/dev/null || printf '%s' "$rd")"
+  if ((10#$today >= rd)); then
+    printf '%s %s' \
+      "$(date -u -d "$first" +%Y-%m-%dT00:00:00Z 2>/dev/null || true)" \
+      "$(date -u -d "$first +1 month" +%Y-%m-%dT00:00:00Z 2>/dev/null || true)"
+  else
+    printf '%s %s' \
+      "$(date -u -d "$first -1 month" +%Y-%m-%dT00:00:00Z 2>/dev/null || true)" \
+      "$(date -u -d "$first" +%Y-%m-%dT00:00:00Z 2>/dev/null || true)"
+  fi
+}
+
+# What the ledger says this key spent in the cycle. A key is a worker name or a
+# provider name, so one account behind two workers can be summed once.
+quota_spent() { # <key> <cycle start ISO>
+  local key="$1" since="$2"
+  [[ -f "$SPEND_LEDGER" ]] || {
+    printf '0'
+    return 0
+  }
+  jq -Rn --arg k "$key" --arg since "$since" '
+    [inputs | select(length > 0) | split(",")
+     | select(.[0] >= $since)
+     | {w: .[2], p: .[3], c: ((.[5] // "0") | tonumber? // 0)}
+     | select(.w == $k or .p == $k) | .c] | add // 0' <"$SPEND_LEDGER" 2>/dev/null ||
+    printf '0'
+}
+
+# Add a monthly window to every worker a credits.<key> entry names.
+quota_with_credits() { # <entries JSON>
+  local entries="$1" out="$1"
+  [[ -f "$USER_CONFIG" ]] || {
+    printf '%s' "$entries"
+    return 0
+  }
+  local keys key monthly used used_at reset_day note start next spent window
+  keys="$(jq -r '.credits // {} | keys[]' "$USER_CONFIG" 2>/dev/null || true)"
+  [[ -n "$keys" ]] || {
+    printf '%s' "$entries"
+    return 0
+  }
+  # A worker name is more specific than a provider name, so it wins when both are
+  # configured: the first monthly window added is the one that stays.
+  local names ordered name
+  names="$(printf '%s' "$entries" | jq -r '.[].name' 2>/dev/null || true)"
+  ordered=""
+  for name in $names; do
+    grep -qxF -- "$name" <<<"$keys" && ordered+="$name"$'\n'
+  done
+  while IFS= read -r name; do
+    [[ -n "$name" ]] && ! grep -qxF -- "$name" <<<"$ordered" && ordered+="$name"$'\n'
+  done <<<"$keys"
+  while IFS= read -r key; do
+    [[ -n "$key" ]] || continue
+    monthly="$(jq -r --arg k "$key" '.credits[$k].monthly_usd // empty' "$USER_CONFIG" 2>/dev/null || true)"
+    used="$(jq -r --arg k "$key" '.credits[$k].used_usd // empty' "$USER_CONFIG" 2>/dev/null || true)"
+    used_at="$(jq -r --arg k "$key" '.credits[$k].used_at // empty' "$USER_CONFIG" 2>/dev/null || true)"
+    reset_day="$(jq -r --arg k "$key" '.credits[$k].reset_day // 1' "$USER_CONFIG" 2>/dev/null || true)"
+    note="$(jq -r --arg k "$key" '.credits[$k].note // empty' "$USER_CONFIG" 2>/dev/null || true)"
+    read -r start next <<<"$(quota_cycle "$reset_day")" || true
+    spent="$(quota_spent "$key" "$start")"
+    local at_epoch=""
+    [[ -n "$used_at" ]] && at_epoch="$(date -u -d "$used_at" +%s 2>/dev/null || true)"
+    window="$(jq -nc --argjson monthly "${monthly:-0}" --arg used "${used:-}" \
+      --arg used_at "$used_at" --argjson spent "${spent:-0}" \
+      --arg resets "$next" --arg note "$note" --argjson at "${at_epoch:-0}" '
+      ($monthly > 0) as $has_limit
+      | ($used != "") as $manual
+      | (if $manual then (($used | tonumber?) // 0) else $spent end) as $u
+      | {kind: "monthly",
+         label: (if $has_limit then "monthly" else "spend" end),
+         window_s: 2592000,
+         used_percentage: (if $has_limit
+                           then ([($u / $monthly * 100), 0] | max
+                                 | if . > 100 then 100 else . end
+                                 | (. * 100 | round) / 100)
+                           else null end),
+         resets_at: (if $has_limit and $resets != "" then $resets else null end),
+         limit: (if $has_limit then $monthly else null end),
+         used: (($u * 100 | round) / 100),
+         # The same derived field QUOTA_NORMALIZE fills for adapter windows: this
+         # one is appended after that pass, so it fills its own.
+         remaining_percentage: (if $has_limit
+                                then (100 - (([($u / $monthly * 100), 0] | max
+                                             | if . > 100 then 100 else . end
+                                             | (. * 100 | round) / 100)))
+                                else null end),
+         entered_at: $at,
+         remaining: (if $has_limit then ((($monthly - $u) * 100 | round) / 100) else null end),
+         unit: "usd",
+         manual: $manual,
+         note: (if $manual
+                then ("you entered this" +
+                      (if $used_at != "" then " on " + ($used_at | .[0:10]) else "" end) +
+                      "; the provider meter may be higher")
+                elif $has_limit
+                then "handoff runs only; the provider meter may be higher"
+                else ($note | if . == "" then "no monthly limit configured" else . end)
+                end)}')"
+    [[ -n "$window" ]] || continue
+    out="$(jq -c --arg k "$key" --argjson w "$window" --argjson now "$QuotaNow" '
+      map(if (.name == $k or (.provider // "") == $k
+               or ((.model // "") | startswith($k + ":")))
+            and ([.windows[] | select(.kind == "monthly")] | length) == 0
+          then .windows += [$w]
+               | .available = true
+               | .source = (.source // ("credits." + $k))
+               # A figure you entered is as old as the day you entered it; a sum
+               # from the ledger is current by construction.
+               | .observed_epoch = (if $w.manual and $w.entered_at > 0 then $w.entered_at else $now end)
+          else . end)' <<<"$out")"
+  done <<<"$ordered"
+  printf '%s' "$out"
+}
 
 cmd_quota() {
   local json=0 only=""
@@ -834,8 +1051,13 @@ cmd_quota() {
     cfg="$repo/.handoff.json"
     cfg_valid=true
   fi
+  # The facts a run would use: the repo file with the machine file underneath it.
+  cfg_read="$(cfg_merged "$cfg")"
 
-  QuotaRepoCfg="$cfg"
+  # The repo file with the machine file underneath it: a worker configured once
+  # for this machine is configured in every repo.
+  QuotaCfg="$(cfg_merged "$cfg")"
+  QuotaRepoCfg="$QuotaCfg"
   QuotaMode="$(quota_setting mode)"
   [[ -n "$QuotaMode" ]] || QuotaMode="$QUOTA_MODE_DEFAULT"
   QuotaTtl="$(quota_setting ttl)"
@@ -875,10 +1097,10 @@ cmd_quota() {
     configured=false
     enabled=true
     if [[ "$cfg_valid" == true ]]; then
-      model="$(jq -r --arg w "$name" '.workers[$w].model // empty' "$cfg")"
-      command="$(jq -r --arg w "$name" '.workers[$w].command // empty' "$cfg")"
-      [[ "$(jq -r --arg w "$name" '.workers | has($w)' "$cfg")" == "true" ]] && configured=true
-      [[ "$(jq -r --arg w "$name" 'if .workers[$w].enabled == false then "false" else "true" end' "$cfg")" == "false" ]] && enabled=false
+      model="$(jq -r --arg w "$name" '.workers[$w].model // empty' "$QuotaCfg")"
+      command="$(jq -r --arg w "$name" '.workers[$w].command // empty' "$QuotaCfg")"
+      [[ "$(jq -r --arg w "$name" '.workers | has($w)' "$QuotaCfg")" == "true" ]] && configured=true
+      [[ "$(jq -r --arg w "$name" 'if .workers[$w].enabled == false then "false" else "true" end' "$QuotaCfg")" == "false" ]] && enabled=false
     fi
     installed=false
     command -v "${command:-$name}" >/dev/null 2>&1 && installed=true
@@ -909,6 +1131,9 @@ cmd_quota() {
     fi
   fi
 
+  # A subscription's monthly allowance, if the machine has one configured.
+  entries="$(quota_with_credits "$entries")"
+
   local doc
   doc="$(printf '%s' "$entries" |
     jq -c --argjson ttl "$QuotaTtl" --argjson now "$QuotaNow" "$QUOTA_DERIVE" |
@@ -935,7 +1160,7 @@ quota_text() {
     printf 'no workers found in %s/workers\n' "$SHARE_DIR"
     return 0
   fi
-  printf '%-8s %-10s %-40s %-20s %s\n' WORKER PROVIDER ALLOWANCE RESET READING
+  printf '%-8s %-10s %-42s %-20s %s\n' WORKER PROVIDER ALLOWANCE RESET READING
   printf '%s' "$doc" | jq -r '
     def dur($s): if $s >= 86400 then "\($s / 86400 | floor)d\(($s % 86400) / 3600 | floor)h"
       elif $s >= 3600 then "\($s / 3600 | floor)h\(($s % 3600) / 60 | floor)m"
@@ -970,8 +1195,8 @@ quota_text() {
          ((.reason // "unknown") | gsub("\t"; " ")), ""] | @tsv
       end' |
     while IFS=$'\t' read -r worker provider allowance reset reading; do
-      printf '%-8s %-10s %-40s %-20s %s\n' "$worker" "$provider" \
-        "${allowance:0:40}" "${reset:0:20}" "$reading" | sed 's/[[:space:]]*$//'
+      printf '%-8s %-10s %-42s %-20s %s\n' "$worker" "$provider" \
+        "${allowance:0:42}" "${reset:0:20}" "$reading" | sed 's/[[:space:]]*$//'
     done
   # Every row a gap is worth one sentence about what would fill it, rather than
   # leaving a blank table to be interpreted.
@@ -1010,6 +1235,10 @@ cmd_status() {
     [[ "$cfg_exists" == true ]] && jq -e . "$cfg" >/dev/null 2>&1 && cfg_valid=true
   fi
 
+  # The facts a run would use: the repo file with the machine file underneath it.
+  local cfg_read
+  cfg_read="$(cfg_merged "$cfg")"
+
   # Workers: one row per adapter on disk, plus whatever the config says about it.
   local wdir="$SHARE_DIR/workers" wt="" meta="" workers_tsv="" f name
   for f in "$wdir"/*.sh; do
@@ -1021,9 +1250,9 @@ cmd_status() {
     local configured=false model="" used=false
     IFS=$'\x1f' read -r provider resume ready raw effort <<<"$meta"
     if [[ "$cfg_valid" == true ]]; then
-      cfg_cmd="$(jq -r --arg w "$name" '.workers[$w].command // empty' "$cfg")"
-      model="$(jq -r --arg w "$name" '.workers[$w].model // empty' "$cfg")"
-      [[ "$(jq -r --arg w "$name" '.workers | has($w)' "$cfg" 2>/dev/null)" == "true" ]] && configured=true
+      cfg_cmd="$(jq -r --arg w "$name" '.workers[$w].command // empty' "$cfg_read")"
+      model="$(jq -r --arg w "$name" '.workers[$w].model // empty' "$cfg_read")"
+      [[ "$(jq -r --arg w "$name" '.workers | has($w)' "$cfg_read" 2>/dev/null)" == "true" ]] && configured=true
     fi
     [[ -n "$cfg_cmd" ]] && cmd_line="$cfg_cmd" || cmd_line="$name"
     used=false
@@ -1033,8 +1262,8 @@ cmd_status() {
     # the default.
     local enabled=true is_default=false dw
     if [[ "$cfg_valid" == true ]]; then
-      [[ "$(jq -r --arg w "$name" 'if .workers[$w].enabled == false then "false" else "true" end' "$cfg")" == "false" ]] && enabled=false
-      dw="$(jq -r '.default_worker // empty' "$cfg")"
+      [[ "$(jq -r --arg w "$name" 'if .workers[$w].enabled == false then "false" else "true" end' "$cfg_read")" == "false" ]] && enabled=false
+      dw="$(jq -r '.default_worker // empty' "$cfg_read")"
       [[ "$dw" == "$name" ]] && is_default=true
     fi
     workers_tsv+="$name"$'\x1f'"$provider"$'\x1f'"$cmd_line"$'\x1f'"$used"$'\x1f'"$ready"$'\x1f'"$model"$'\x1f'"$resume"$'\x1f'"$raw"$'\x1f'"$effort"$'\x1f'"$configured"$'\x1f'"$enabled"$'\x1f'"$is_default"$'\n'
@@ -1096,7 +1325,7 @@ cmd_status() {
       continue_rounds: (.continue.rounds // 0), continue_budget: (.continue.budget // null),
       timeouts: {worker: (.timeouts.worker // null), accept: (.timeouts.accept // null)},
       forbidden_count: ((.forbidden // []) | length),
-      refuse_if_exists: (.refuse_if_exists // [])}' "$cfg")"
+      refuse_if_exists: (.refuse_if_exists // [])}' "$cfg_read")"
   elif [[ "$cfg_exists" == true ]]; then
     config_json="$(jq -nc --arg p "$cfg" '{path: $p, exists: true, valid: false}')"
   else
@@ -1279,11 +1508,11 @@ cmd_config() {
     }
     local key="$1" value="$2"
     if [[ "$user" -eq 1 ]]; then
+      # branch_prefix names branches in one repository; everything else this
+      # command writes is a fact about the machine (or the account).
       case "$key" in
-      quota.mode | quota.ttl) ;;
-      *)
-        echo "error: $cfg holds quota settings only; $key belongs in a repo's .handoff.json" >&2
-        echo "       keys here: quota.mode, quota.ttl" >&2
+      branch_prefix)
+        echo "error: $key describes one repo; set it in $repo/.handoff.json" >&2
         exit 3
         ;;
       esac
@@ -1319,6 +1548,48 @@ cmd_config() {
       ;;
     preflight.max_read_only)
       write_cfg --argjson v "$(number "$value" preflight.max_read_only)" '.preflight.max_read_only = $v'
+      ;;
+    credits.*.monthly_usd | credits.*.used_usd | credits.*.reset_day | credits.*.note)
+      # An allowance describes the account, so it is written once per machine and
+      # never in a repo's config.
+      [[ "$user" -eq 1 ]] || {
+        echo "error: $key describes your account, not this repo" >&2
+        echo "       write it once per machine: handoff config --user set $key <value>" >&2
+        exit 3
+      }
+      local cremain="${key#credits.}"
+      local cfield="${key##*.}"
+      local cname="${cremain%.*}"
+      [[ "$cname" =~ ^[A-Za-z0-9_.:-]+$ ]] || {
+        echo "error: invalid credits key: $cname" >&2
+        exit 3
+      }
+      if [[ -z "$value" ]]; then
+        write_cfg --arg k "$cname" --arg f "$cfield" 'del(.credits[$k][$f])'
+      elif [[ "$cfield" == "note" ]]; then
+        write_cfg --arg k "$cname" --arg v "$value" \
+          '.credits = ((.credits // {}) + {($k): ((.credits[$k] // {}) + {note: $v})})'
+      elif [[ "$cfield" == "reset_day" ]]; then
+        local rday
+        rday="$(number "$value" "credits.$cname.reset_day")"
+        if ((rday < 1 || rday > 28)); then
+          echo "error: credits.$cname.reset_day must be 1 to 28 (found $value)" >&2
+          exit 3
+        fi
+        write_cfg --arg k "$cname" --argjson v "$rday" \
+          '.credits = ((.credits // {}) + {($k): ((.credits[$k] // {}) + {reset_day: $v})})'
+      elif [[ "$cfield" == "used_usd" ]]; then
+        # Stamped on the way in: a hand-entered figure is only as good as its date,
+        # and the UI shows the age rather than pretending it is live.
+        write_cfg --arg k "$cname" \
+          --argjson v "$(number "$value" "credits.$cname.used_usd")" \
+          --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          '.credits = ((.credits // {}) + {($k): ((.credits[$k] // {}) + {used_usd: $v, used_at: $at})})'
+      else
+        write_cfg --arg k "$cname" --arg f "$cfield" \
+          --argjson v "$(number "$value" "credits.$cname.$cfield")" \
+          '.credits = ((.credits // {}) + {($k): ((.credits[$k] // {}) + {($f): $v})})'
+      fi
       ;;
     quota.mode)
       case "$value" in
@@ -1378,6 +1649,7 @@ cmd_config() {
       echo "             continue.rounds, continue.budget, warnings.files," >&2
       echo "             warnings.cache_read_tokens, preflight.max_lines," >&2
       echo "             preflight.max_read_only, quota.mode, quota.ttl," >&2
+      echo "             credits.<worker|provider>.{monthly_usd,used_usd,reset_day,note}" >&2
       echo "             workers.<name>.{model,command,provider,effort,max_turns,max_price,enabled}" >&2
       exit 3
       ;;
@@ -1738,7 +2010,8 @@ jq -e . "$CONFIG_FILE" >/dev/null 2>&1 || {
   exit 3
 }
 
-cfg() { jq -r "$1 // empty" "$CONFIG_FILE"; }
+CONFIG_READ="$(cfg_merged "$CONFIG_FILE")"
+cfg() { jq -r "$1 // empty" "$CONFIG_READ"; }
 
 DEFAULT_WORKER="$(cfg '.default_worker')"
 DEFAULT_WORKER="${DEFAULT_WORKER:-agy}"
@@ -1769,7 +2042,7 @@ fi
 }
 # A disabled worker is a config fact, not a suggestion: refuse it here rather
 # than letting a TUI toggle become decoration. The fix is one command away.
-WORKER_ENABLED="$(jq -r --arg w "$WORKER" 'if .workers[$w].enabled == false then "no" else "yes" end' "$CONFIG_FILE")"
+WORKER_ENABLED="$(jq -r --arg w "$WORKER" 'if .workers[$w].enabled == false then "no" else "yes" end' "$CONFIG_READ")"
 if [[ "$WORKER_ENABLED" == "no" ]]; then
   echo "error: $WORKER is disabled in $CONFIG_FILE" >&2
   echo "       handoff config enable $WORKER    (or pass --worker with another name)" >&2
@@ -1786,7 +2059,7 @@ adapter_validate() { return 0; }
 source "$WORKER_FILE"
 ADAPTER_RAW="${adapter_raw:-last-run.json}" # where the CLI's stdout lands
 
-WORKER_CMD="$(jq -r --arg w "$WORKER" '.workers[$w].command // empty' "$CONFIG_FILE")"
+WORKER_CMD="$(jq -r --arg w "$WORKER" '.workers[$w].command // empty' "$CONFIG_READ")"
 WORKER_CMD="${WORKER_CMD:-$WORKER}"
 command -v "$WORKER_CMD" >/dev/null || {
   echo "error: $WORKER_CMD is not on PATH" >&2
@@ -1794,18 +2067,18 @@ command -v "$WORKER_CMD" >/dev/null || {
 }
 
 if [[ "$MODEL_SET" -eq 0 ]]; then
-  MODEL="$(jq -r --arg w "$WORKER" '.workers[$w].model // empty' "$CONFIG_FILE")"
+  MODEL="$(jq -r --arg w "$WORKER" '.workers[$w].model // empty' "$CONFIG_READ")"
 fi
 # What we asked for, versus what the worker says it used: they differ when the
 # CLI resolves an alias, and only the pair makes a cost comparison honest.
 MODEL_REQUESTED="${MODEL:-default}"
 # The config may name the provider; otherwise the adapter's own answer stands,
 # and `unknown` is honest rather than a guess.
-PROVIDER_NAME="$(jq -r --arg w "$WORKER" '.workers[$w].provider // empty' "$CONFIG_FILE")"
+PROVIDER_NAME="$(jq -r --arg w "$WORKER" '.workers[$w].provider // empty' "$CONFIG_READ")"
 [[ -n "$PROVIDER_NAME" ]] || PROVIDER_NAME="${adapter_provider:-unknown}"
 PROVIDER_NAME="${PROVIDER_NAME:-unknown}"
 if [[ "$EFFORT_SET" -eq 0 ]]; then
-  EFFORT="$(jq -r --arg w "$WORKER" '.workers[$w].effort // empty' "$CONFIG_FILE")"
+  EFFORT="$(jq -r --arg w "$WORKER" '.workers[$w].effort // empty' "$CONFIG_READ")"
 fi
 if [[ "$TIMEOUT_SET" -eq 0 ]]; then
   TIMEOUT="$(cfg '.timeouts.worker')"
@@ -2499,12 +2772,18 @@ else
     head -1 .handoff/usage.csv | grep -q "$col" || sed -i "1s/$/,$col/" .handoff/usage.csv
   done
 fi
+RUN_COST="$(printf '%s' "${COST_USD:-0}" | awk -F. 'NF > 1 { s = $2; sub(/0+$/, "", s); print (s == "" ? $1 : $1 "." s); next } { print }')"
 printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$BRANCH" "${WORKER}:${MODEL:-default}" "${RUN_STATUS:-UNKNOWN}" "${WORKER_STATUS:-}" \
   "${DURATION:-0}" "${IN_TOKENS:-0}" "${OUT_TOKENS:-0}" "${THINK_TOKENS:-0}" "${TOTAL_TOKENS:-0}" \
   "$((CHANGED_COUNT + UNTRACKED_COUNT))" "$ACCEPT_RESULT" "${CACHE_TOKENS:-0}" "${STEPS:-}" "${ROUNDS_DONE:-1}" \
   "${PROVIDER_NAME:-unknown}" "${MODEL_REQUESTED:-default}" "${MODEL_USED:-${MODEL_REQUESTED:-default}}" \
-  "$(printf '%s' "${COST_USD:-0}" | awk -F. 'NF > 1 { s = $2; sub(/0+$/, "", s); print (s == "" ? $1 : $1 "." s); next } { print }')" >>.handoff/usage.csv
+  "$RUN_COST" >>.handoff/usage.csv
+
+# The same row goes to the machine ledger, which is what a monthly allowance is
+# summed from. A repo's usage.csv stays the record of that repo's runs.
+spend_record "$REPO_ROOT" "$WORKER" "${PROVIDER_NAME:-unknown}" "${MODEL_USED:-${MODEL_REQUESTED:-default}}" \
+  "$RUN_COST" "${TOTAL_TOKENS:-0}" "${ACCEPT_RESULT%% *}"
 
 {
   printf 'handoff: %s %s' "$WORKER" "${RUN_STATUS:-NO_JSON}"
