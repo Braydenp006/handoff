@@ -540,7 +540,7 @@ Two rules make the numbers trustworthy:
 | `codex` | its own rollout JSONL (`token_count` → `rate_limits`) | 5-hour + weekly, exact, offline |
 | `claude` | OAuth `api.oauth/usage` under `--live`; otherwise the last `rate_limit_info` in its newest session files | 5-hour, weekly, monthly credits (when enabled) |
 | `opencode` | OpenRouter's `api/v1/credits`, when its key is in opencode's auth store | prepaid credits, dollars, no reset |
-| `agy` | `antigravity-usage quota --json`, once that helper is installed and logged in | plan credits and the tightest model, with resets — its `n/a` means nothing spent, so that model reads 100% left |
+| `agy` | `antigravity-usage quota --json`, once that helper is installed and logged in | plan credits and the tightest model, with resets — the helper's `n/a` is read as no usage remaining, so that model reads 0% left |
 | `vibe` | `api.mistral.ai/v1/billing/budget` with the key Vibe already uses (`MISTRAL_API_KEY`, else `~/.vibe/.env`) | the plan's monthly budget in dollars, its reset, and a separate window for pay-as-you-go once that is spent |
 | `copilot` | nothing published | stated gap |
 

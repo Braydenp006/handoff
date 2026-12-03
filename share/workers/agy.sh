@@ -75,10 +75,11 @@ adapter_cap() {
 #
 # Only `--method local` (the IDE's own server) fills those in. On `google` - which
 # is what answers when the IDE is not running, and what this machine gets - the
-# snapshot carries `isExhausted` and `resetTime` and NO percentage at all. In this
-# tool n/a means no remaining usage - nothing spent - so the window reads 100% left
-# (never an invented figure in between), keeps its reset, and says so in the note.
-# A field declared in the package's source is not a field the endpoint promises.
+# snapshot carries `isExhausted` and `resetTime` and NO percentage at all. The
+# helper prints N/A for that third state (it prints EXHAUSTED for isExhausted), and
+# this adapter reads N/A as no usage remaining: 100% used, 0% left, with the reset
+# and a note saying the number came from that reading. A field declared in the
+# package's source is not a field the endpoint promises.
 # Without the helper there is still nothing on disk to read, so the offline hook
 # states the gap - and names the one command that would close it.
 adapter_quota() {
@@ -150,23 +151,26 @@ adapter_quota_probe() {
                    + (if .planType then " (" + .planType + ")" else "" end))}
          else empty end),
         (if ($models | length) == 0 then empty else
-           # The model that stops a run first: an exhausted one, else the one
-           # with the least left, else (nothing published) the first.
+           # The model that stops a run first: an exhausted one, then one the
+           # provider sent no number for (n/a reads as nothing left), then the
+           # one with the least left.
            (($models | map(select(.isExhausted == true)) | .[0])
+            // ($models | map(select((.remainingPercentage | type) != "number")) | .[0])
             // ($models | map(select((.remainingPercentage | type) == "number"))
                        | sort_by(.remainingPercentage) | .[0])
             // $models[0]) as $m
            | {kind: "rolling",
               label: ($m.modelId // $m.label // "model"),
               window_s: null,
-              # A model with no percentage and no exhaustion is untouched:
-              # antigravity-usage prints n/a when there is no remaining usage,
-              # so that is 100% left, not an unknown. isExhausted is the only
-              # thing that means 0% left.
+              # The helper prints N/A when the response carried no
+              # remainingFraction. Read as "no usage remaining": a model with
+              # nothing left is what the next run would hit, so it is drawn at
+              # 100% used and the note says the number came from that reading
+              # rather than from a percentage the provider sent.
               used_percentage: (if $m.isExhausted then 100
                                 elif ($m.remainingPercentage | type) == "number"
                                 then pct(1 - $m.remainingPercentage)
-                                else 0 end),
+                                else 100 end),
               resets_at: ($m.resetTime // null),
               limit: null, used: null, remaining: null, unit: null,
               note: ("antigravity-usage \u00b7 "
@@ -174,7 +178,7 @@ adapter_quota_probe() {
                      + " \u00b7 " + ($models | length | tostring) + " model(s)"
                      + (if $m.isExhausted
                           or ($m.remainingPercentage | type) == "number" then ""
-                        else ", n/a \u2192 untouched" end)
+                        else ", n/a \u2192 no quota left" end)
                      + (if $m.isExhausted then ", exhausted" else "" end))}
          end)
       ] | map(select(. != null)))}
