@@ -136,6 +136,14 @@ awk -F, -v since="$SINCE" "$AWK_LIB"'
     if (field("acceptance") ~ /^PASS/) { pass[m]++; totalpass++ }
     files[m] += number("files_changed")
     cache[m] += number("cache_read_tokens")
+    cost[m] += number("cost_usd")
+    req = field("model")
+    sub(/^[^:]*:/, "", req)
+    used = field("model_used")
+    if (used != "" && used != req) {
+      if (!(m in usedseen)) { usedseen[m] = 1; usedof[m] = used }
+      else if (usedof[m] != used) usedof[m] = used "(mixed)"
+    }
     tok[m, ++ntok[m]] = number("total_tokens")
     dur[m, ++ndur[m]] = number("duration_s")
   }
@@ -157,14 +165,23 @@ awk -F, -v since="$SINCE" "$AWK_LIB"'
       order[j + 1] = v
     }
 
-    printf "%-45s %6s %6s %6s %14s %14s %10s\n",
-      "worker:model", "runs", "pass", "rate", "median_tokens", "cache_read", "median_s"
+    printf "%-45s %6s %6s %6s %14s %14s %9s %9s\n",
+      "worker:model", "runs", "pass", "rate", "median_tokens", "cache_read", "median_s", "cost"
     for (i = 1; i <= n; i++) {
       m = order[i]
       rate = runs[m] ? int(pass[m] * 100 / runs[m] + 0.5) : 0
-      printf "%-45s %6d %6d %5d%% %14s %14s %10.1f\n",
+      printf "%-45s %6d %6d %5d%% %14s %14s %9.1f %9s\n",
         m, runs[m], pass[m], rate,
-        commas(median(m, ntok[m], 1)), commas(cache[m]), median(m, ndur[m], 2)
+        commas(median(m, ntok[m], 1)), commas(cache[m]), median(m, ndur[m], 2),
+        (("cost_usd" in col) ? sprintf("$%.2f", cost[m]) : "-")
+    }
+    for (i = 1; i <= n; i++) {
+      m = order[i]
+      if (m in usedof) {
+        req = m
+        sub(/^[^:]*:/, "", req)
+        printf "\n  %s\n    requested: %s\n    used:      %s\n", m, req, usedof[m]
+      }
     }
     printf "\n%d run(s), %d passed, %d failed",
       total, totalpass, total - totalpass
@@ -173,13 +190,17 @@ awk -F, -v since="$SINCE" "$AWK_LIB"'
   }
 ' "$CSV"
 
+HAS_COST=0
+head -1 "$CSV" | grep -q 'cost_usd' && HAS_COST=1
+
 HEAVY="$(
-  awk -F, -v since="$SINCE" "$AWK_LIB"'
+  awk -F, -v since="$SINCE" -v hascost="$HAS_COST" "$AWK_LIB"'
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
     {
-      printf "%s|%s|%d|%d|%d|%s|%s\n", field("timestamp"), field("model"),
+      printf "%s|%s|%d|%d|%d|%s|%s|%s\n", field("timestamp"), field("model"),
         number("total_tokens"), number("cache_read_tokens"),
-        number("files_changed"), field("acceptance"), field("branch")
+        number("files_changed"), field("acceptance"), field("branch"),
+        number("cost_usd")
     }
   ' "$CSV" | sort -t'|' -k3,3nr | head -n "$TOP"
 )"
@@ -196,12 +217,13 @@ if [[ -n "$HEAVY" ]]; then
       return s r
     }
     BEGIN {
-      printf "  %-20s  %-40s %12s %12s %6s  %-8s  %s\n",
-        "timestamp", "worker:model", "total", "cache", "files", "result", "branch"
+      printf "  %-20s  %-40s %12s %12s %6s  %-8s %8s  %s\n",
+        "timestamp", "worker:model", "total", "cache", "files", "result", "cost", "branch"
     }
     {
-      printf "  %-20s  %-40s %12s %12s %6d  %-8s  %s\n",
-        $1, $2, commas($3), commas($4), $5, $6, $7
+      printf "  %-20s  %-40s %12s %12s %6d  %-8s %8s  %s\n",
+        $1, $2, commas($3), commas($4), $5, $6,
+        (hascost ? sprintf("$%.2f", $8) : "-"), $7
     }
   '
 fi

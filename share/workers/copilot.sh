@@ -1,0 +1,41 @@
+# copilot — GitHub Copilot CLI. It prints plain text, so there is no token usage
+# and no structured report: the diff and the acceptance command are the truth.
+#
+# shortcut: these flags come from its docs and were not run here (not installed
+# yet); try --dry-run, then one tiny task, when access arrives.
+
+adapter_provider="github"
+adapter_resume_flag="--resume"
+adapter_effort_flag="" # no such flag
+adapter_raw="last-run.txt"
+
+adapter_validate() {
+  if [[ -n "$EFFORT" ]]; then
+    echo "error: --effort is for agy, vibe and opencode; copilot has no such flag" >&2
+    return 1
+  fi
+  return 0
+}
+
+adapter_args() {
+  local prompt="$1" conv="$2"
+  ARGS=(
+    "$WORKER_CMD"
+    -p "$prompt"
+    --allow-all-tools --no-ask-user --silent
+    --deny-tool='shell(git commit)' --deny-tool='shell(git push)'
+  )
+  [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
+  [[ -n "$conv" ]] && ARGS+=(--resume="$conv")
+  return 0
+}
+
+# No JSON to read: wrap the text so the rest of the harness is unchanged.
+adapter_parse() {
+  local status="ERROR"
+  [[ "${WORKER_EXIT:-1}" -eq 0 ]] && status="SUCCESS"
+  jq -n --rawfile t "$RUN_DIR/last-run.txt" --arg st "$status" \
+    '{status: $st, response: ($t | {status: "done", summary: .[0:1200]} | tojson)}' \
+    >"$RUN_DIR/last-run.json" 2>/dev/null || : >"$RUN_DIR/last-run.json"
+  return 0
+}

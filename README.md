@@ -52,7 +52,7 @@ add `Bash(handoff:*)` and `Bash(handoff-report:*)` to the repo's
 
 - `bash`, `git` and `jq`
 - `timeout` from GNU coreutils (standard on Linux)
-- one worker CLI on `PATH`: `agy`, `vibe` or `copilot`
+- one worker CLI on `PATH`: `agy`, `vibe`, `copilot` or `opencode`
 
 ## Set up a repo
 
@@ -120,10 +120,12 @@ Every repo needs a tracked `.handoff.json` at its root:
     "agy": { "model": "gemini-4-hydrogen-high" },
     "vibe": {
       "model": "deepseek-v4-1-flash-1017",
+      "provider": "mistral",
       "max_turns": 20,
       "max_price": 0.5
     },
-    "copilot": {}
+    "copilot": {},
+    "opencode": { "model": "zai/glm-5-3#high" }
   },
   "timeouts": { "worker": 420, "accept": 600 },
   "continue": { "rounds": 0 },
@@ -137,9 +139,11 @@ Every repo needs a tracked `.handoff.json` at its root:
 - `refuse_if_exists` — paths that must not exist while a run starts, such as
   real user data or secrets. The matching `allow_refuse_env` variable bypasses
   the check for sample data only.
-- `workers` — the adapter name is `agy`, `vibe` or `copilot`. `command`
-  overrides the executable name; `model` is passed to the worker; `effort`,
-  `max_turns` and `max_price` are optional.
+- `workers` — keyed by adapter name (`agy`, `vibe`, `copilot`, `opencode`, or
+  any file in `share/workers/`). `command` overrides the executable name;
+  `model` is passed to the worker; `provider` names who bills it, for the usage
+  log, when the adapter cannot tell; `effort`, `max_turns` and `max_price` are
+  optional.
 - `warnings` — thresholds for the "heavy run" and "large change" warnings.
 - `continue` — `rounds` is how many times a capped worker may be resumed;
   `budget` is the total worker seconds across all rounds. Both can be overridden
@@ -270,6 +274,35 @@ A branch created before worktree isolation has no worktree and cannot be
 reopened in place — the harness says so and prints the `git worktree add` command
 instead of silently reusing it.
 
+## Workers
+
+`--worker` names a file in `share/workers/`, not a hardcoded CLI. Each adapter
+wraps one CLI and the harness knows nothing else about it:
+
+| Adapter | CLI | Resumes with | Effort flag |
+| --- | --- | --- | --- |
+| `agy` | Gemini Hydrogen | `--conversation` | `--effort` |
+| `vibe` | Mistral Vibe | `--resume` | `--thinking` |
+| `copilot` | GitHub Copilot | `--resume` | none |
+| `opencode` | OpenCode | `--session` | none (model variant) |
+
+An adapter sets a little metadata (`adapter_provider`, `adapter_resume_flag`,
+`adapter_effort_flag`, `adapter_raw`) and three functions — `adapter_validate`,
+`adapter_args`, `adapter_parse` — plus an optional `adapter_cap`. Adding a
+provider means adding a file; `handoff init` then scaffolds it in new repos and
+`handoff doctor` lists it. The full contract is in
+[`share/workers/README.md`](share/workers/README.md).
+
+`opencode` was written from `opencode run --help` (v2.4.3) and its `--format
+json` event stream: text from `text` events, tokens and cost from `step_finish`.
+It is parsed defensively, so a renamed field degrades to zero rather than a
+crash, but treat its first real run as the verification. `copilot` is in the
+same position: documented flags, not yet run here.
+
+A repo can ship its own adapter at `.handoff/workers/<name>.sh`, but it is only
+read with `HANDOFF_ALLOW_REPO_WORKERS=1`: sourcing one runs that repository's
+shell with your permissions.
+
 ## Report
 
 ```bash
@@ -280,9 +313,15 @@ handoff-report --fails
 ```
 
 `handoff-report` reads `.handoff/usage.csv` and groups runs by worker and
-model: runs, pass rate, median total tokens, cache reads and median duration.
-It also lists the heaviest runs (default 5, `--top N`) and the five most recent
-failures. `--fails` prints every failed run instead of the summary. Columns are
+model: runs, pass rate, median total tokens, cache reads, median duration and
+cost. It also lists the heaviest runs (default 5, `--top N`) and the five most
+recent failures, and prints `requested` versus `used` whenever the CLI resolved
+the model to something else.
+
+Cost comes from the worker, so it is only there when the provider reports it:
+rows written before the column existed print `-`, a free model prints `$0.00`,
+and nothing is estimated. That is why the model, the provider and the actual cost
+are recorded on every row even when the cost is zero. `--fails` prints every failed run instead of the summary. Columns are
 looked up by header name, so rows written before `cache_read_tokens`, `steps`
 or `rounds` existed still count.
 
@@ -329,6 +368,7 @@ bin/handoff                      harness (on PATH while the plugin is enabled)
 bin/handoff-report               usage summary
 commands/handoff.md              /handoff:handoff workflow
 share/worker-card.md             instructions prepended to every brief
+share/workers/<name>.sh          one adapter per worker CLI
 share/report.schema.json         worker report shape
 share/hooks/                     git hooks that refuse commit and push
 examples/.handoff.json           starting config for a new repo
@@ -352,4 +392,5 @@ writes, no-op runs, worker failure, report-vs-diff warnings,
 (the round cap, hard errors, a missing conversation id, and vibe's resume), the
 `handoff-report` summary, `doctor`/`init`, and worktree isolation (the user's
 tree untouched, revision reuse, `--commit`, two runs in parallel, a legacy
-branch, and `prune`).
+branch, and `prune`), the cost columns and requested-vs-used reporting, and the
+adapter contract (including an OpenCode event stream parsed without the CLI).

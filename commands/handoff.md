@@ -5,7 +5,9 @@ disable-model-invocation: true
 ---
 
 Hand execution to a cheaper worker (Gemini Hydrogen through `agy`, Mistral Vibe
-through `--worker vibe`, or GitHub Copilot through `--worker copilot`). Claude
+through `--worker vibe`, GitHub Copilot through `--worker copilot`, OpenCode
+through `--worker opencode`). Workers are adapter files in `share/workers/`, so
+another CLI is another file. Claude
 keeps the plan, the brief and the review; the worker reads the repo, edits files
 and runs tests.
 
@@ -96,8 +98,11 @@ Quota is spent by round trips, not by brief length: each step re-sends the
 whole conversation. Batch several related screens into one brief rather than
 one brief per screen, and check `cache_read_tokens` in `.handoff/usage.csv`
 after a run: over a million means the worker explored far more than it needed.
-`handoff-report` ranks runs by token use and lists recent failures, which is
-the quickest way to see whether a worker is getting cheaper over time.
+`handoff-report` ranks runs by token use and lists recent failures, with cost
+per worker and model, which is the quickest way to see whether a worker is
+getting cheaper over time. Where the CLI resolved the requested model to
+something else, it says so: compare `requested` with `used` before drawing
+conclusions about a model's price or quality.
 
 The wrapper runs workers with their non-interactive permission flags, in a git
 worktree of its own under `.handoff/worktrees/`, so your working tree is never

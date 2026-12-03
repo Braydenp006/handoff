@@ -48,9 +48,13 @@ fi
 
 write_export() {
   local outcome="$1" steps="$2" in_tokens="$3" out_tokens="$4" cache="$5"
+  # config.active_model is what the CLI resolved the alias to, which is not the
+  # same string the caller asked for; the harness records both.
+  local used="${FAKE_MODEL_USED:-${MODEL:-fake-model}}"
   mkdir -p "$OUTDIR"
   jq -n --arg outcome "$outcome" --argjson steps "$steps" \
-    --argjson in "$in_tokens" --argjson out "$out_tokens" --argjson cache "$cache" '{
+    --argjson in "$in_tokens" --argjson out "$out_tokens" --argjson cache "$cache" \
+    --arg used "$used" --argjson cost "${FAKE_COST:-0}" '{
       outcome: $outcome,
       stop_reason: null,
       session_id: "vibe-1",
@@ -61,7 +65,8 @@ write_export() {
         cached_input_tokens: $cache,
         total_tokens: ($in + $out)
       },
-      cost_usd: 0
+      config: { active_model: $used },
+      cost_usd: $cost
     }' >"$OUTDIR/export.json"
 }
 

@@ -14,10 +14,12 @@
     },
     "vibe": {
       "model": "deepseek-v4-1-flash-1017",
+      "provider": "mistral",
       "max_turns": 20,
       "max_price": 0.5
     },
-    "copilot": {}
+    "copilot": {},
+    "opencode": { "model": "zai/glm-5-3#high" }
   },
   "timeouts": {
     "worker": 420,

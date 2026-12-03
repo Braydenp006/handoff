@@ -718,5 +718,182 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# --- Cost: provider, requested vs used model, and real cost ------------------
+# The CLI resolves aliases, so the model asked for and the model used differ;
+# both are recorded, and cost only counts when the provider actually bills.
+dir="$(new_repo)"
+set_config "$dir" '.workers.vibe.provider = "zai"'
+brief="$(write_brief "test -f hello.txt")"
+set +e
+(cd "$dir" && FAKE_MODE=ok FAKE_COST=0.42 FAKE_MODEL_USED=glm-5-3 \
+  PATH="$FAKE_BIN:$PATH" "$HANDOFF" --worker vibe --model glm-5 \
+  --json "$brief" >"$dir/out.json" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 0 ]] &&
+  jq -e '.provider == "zai" and .model_requested == "glm-5"
+         and .model_used == "glm-5-3" and .cost_usd == 0.42' "$dir/out.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "cost json fields"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL cost json fields: exit %s\n' "$rc"
+  sed 's/^/    /' "$dir/out.json"
+  FAIL=$((FAIL + 1))
+fi
+
+# The prose report names the difference instead of hiding it behind the request.
+if grep -qF "used: glm-5-3" "$dir"/.handoff/runs/*/last-report.md &&
+  grep -qF "provider: zai" "$dir"/.handoff/runs/*/last-report.md &&
+  grep -qF "cost: \$0.42" "$dir"/.handoff/runs/*/last-report.md; then
+  printf 'ok   %s\n' "cost in the report"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL cost in the report\n'
+  sed 's/^/    /' "$dir"/.handoff/runs/*/last-report.md
+  FAIL=$((FAIL + 1))
+fi
+
+# usage.csv carries the four new columns, in order, with the values above.
+header="$(head -1 "$dir/.handoff/usage.csv")"
+row="$(tail -1 "$dir/.handoff/usage.csv")"
+costcols="$(printf '%s' "$row" | awk -F, '{print $(NF-3) ", " $(NF-2) ", " $(NF-1) ", " $NF}')"
+if [[ "$header" == *,provider,model_requested,model_used,cost_usd ]] &&
+  [[ "$costcols" == "zai, glm-5, glm-5-3, 0.42" ]]; then
+  printf 'ok   %s\n' "usage csv cost columns"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL usage csv cost columns\n'
+  printf '    header: %s\n    row: %s\n' "$header" "$row"
+  FAIL=$((FAIL + 1))
+fi
+
+# handoff-report reads them: cost per worker:model, and the alias difference.
+set +e
+(cd "$dir" && "$ROOT/bin/handoff-report" >"$dir/rep.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 0 ]] &&
+  grep -qF '$0.42' "$dir/rep.txt" &&
+  grep -qF "requested: glm-5" "$dir/rep.txt" &&
+  grep -qF "used:      glm-5-3" "$dir/rep.txt"; then
+  printf 'ok   %s\n' "report shows cost and alias"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL report shows cost and alias: exit %s\n' "$rc"
+  sed 's/^/    /' "$dir/rep.txt"
+  FAIL=$((FAIL + 1))
+fi
+
+# --- Adapters ----------------------------------------------------------------
+# Every adapter must expose the same contract, whatever CLI it wraps.
+missing=""
+for f in "$ROOT"/share/workers/*.sh; do
+  name="$(basename "$f" .sh)"
+  for fn in adapter_validate adapter_args adapter_parse; do
+    grep -q "^$fn()" "$f" || missing+=" $name:$fn"
+  done
+  grep -q '^adapter_raw=' "$f" || missing+=" $name:adapter_raw"
+done
+if [[ -z "$missing" ]]; then
+  printf 'ok   %s\n' "adapter contract"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL adapter contract: missing%s\n' "$missing"
+  FAIL=$((FAIL + 1))
+fi
+
+# opencode's parse reads its event stream; feed it a synthetic one so the
+# contract is tested without the real CLI or a login.
+dir="$(mktemp -d)"
+TMPDIRS+=("$dir")
+mkdir -p "$dir/run"
+cat >"$dir/run/last-run.events.json" <<'EV'
+{"type":"step_start","sessionID":"ses_1","part":{}}
+{"type":"text","sessionID":"ses_1","part":{"text":"did the thing"}}
+{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{"input":10,"output":5,"reasoning":2,"cache":{"read":3,"write":0}},"cost":0.02}}
+EV
+set +e
+RUN_DIR="$dir/run" WORKER_EXIT=0 MODEL="zai/glm-5#high" bash -c '
+  source "$1/share/workers/opencode.sh"
+  adapter_parse
+' _ "$ROOT" >/dev/null 2>&1
+rc=$?
+set -e
+# The event stream has no provider, so it comes from the "provider/model" the
+# caller asked for; without one it stays empty rather than guessed.
+if [[ "$rc" -eq 0 ]] && jq -e '
+  .status == "SUCCESS" and .response == "did the thing"
+  and .conversation_id == "ses_1" and .steps == 1
+  and .usage.input_tokens == 10 and .usage.output_tokens == 5
+  and .usage.cache_read_tokens == 3 and .usage.thinking_tokens == 2
+  and .cost_usd == 0.02 and .provider == "zai"' "$dir/run/last-run.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "opencode parse"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL opencode parse: exit %s\n' "$rc"
+  sed 's/^/    /' "$dir/run/last-run.json" 2>/dev/null
+  FAIL=$((FAIL + 1))
+fi
+
+# An unknown worker names the adapters that do exist.
+dir="$(new_repo)"
+brief="$(write_brief "test -f hello.txt")"
+set_config "$dir" '.default_worker = "coder"'
+set +e
+(cd "$dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" "$brief" >"$dir/out.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 3 ]] &&
+  grep -qF "no adapter for --worker coder" "$dir/out.txt" &&
+  grep -qF "available: agy copilot opencode vibe" "$dir/out.txt"; then
+  printf 'ok   %s\n' "adapter discovery error"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL adapter discovery error: exit %s\n' "$rc"
+  sed 's/^/    /' "$dir/out.txt"
+  FAIL=$((FAIL + 1))
+fi
+
+# A repo may ship adapters, but sourcing one runs that repo's shell: opt-in only.
+dir="$(new_repo)"
+brief="$(write_brief "test -f hello.txt")"
+mkdir -p "$dir/.handoff/workers"
+printf 'adapter_raw="last-run.json"\nadapter_args() { return 0; }\n' >"$dir/.handoff/workers/coder.sh"
+set +e
+(cd "$dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" --worker coder "$brief" >"$dir/out.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 3 ]] &&
+  grep -qF "ignoring" "$dir/out.txt" &&
+  grep -qF "HANDOFF_ALLOW_REPO_WORKERS=1" "$dir/out.txt"; then
+  printf 'ok   %s\n' "repo adapters need opt-in"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL repo adapters need opt-in: exit %s\n' "$rc"
+  sed 's/^/    /' "$dir/out.txt"
+  FAIL=$((FAIL + 1))
+fi
+
+# init scaffolds every adapter it ships, so a new provider needs no config work.
+dir="$(mktemp -d)"
+TMPDIRS+=("$dir")
+git -C "$dir" init -q
+git -C "$dir" config user.email test@example.com
+git -C "$dir" config user.name Test
+printf 'hello\n' >"$dir/hello.txt"
+git -C "$dir" add .
+git -C "$dir" commit -qm init
+(cd "$dir" && "$HANDOFF" init >/dev/null 2>&1) || true
+if jq -e '.workers | has("agy") and has("vibe") and has("copilot") and has("opencode")' \
+  "$dir/.handoff.json" >/dev/null 2>&1 &&
+  jq -e '.default_worker | IN("agy","vibe","copilot","opencode")' "$dir/.handoff.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "init scaffolds adapters"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL init scaffolds adapters\n'
+  sed 's/^/    /' "$dir/.handoff.json" 2>/dev/null
+  FAIL=$((FAIL + 1))
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

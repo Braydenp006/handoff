@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # handoff — hand a scoped coding task to a worker CLI.
 #
-# Workers: `agy` (Gemini Hydrogen), `vibe` (Mistral Vibe CLI) and `copilot`.
-# The brief, the guards and the report are the same for all three.
+# Workers: one adapter file per CLI under share/workers/ — `agy` (Gemini
+# Hydrogen), `vibe` (Mistral Vibe), `copilot` (GitHub Copilot) and `opencode`
+# (OpenCode). The brief, the guards and the report are the same for all of them,
+# and adding a provider means adding a file, not editing this script.
 #
 # Per-repo config: .handoff.json at the repo root. It defines the forbidden
 # paths, paths that must not exist, worker models, timeouts and warnings.
@@ -73,7 +75,8 @@ Subcommands:
                         --force says otherwise.
 
 Options:
-  --worker <agy|vibe|copilot> which CLI does the work (default: .handoff.json)
+  --worker <name>       which CLI does the work: agy, vibe, copilot, opencode
+                        (default: .handoff.json)
   --model <id>          worker model (default: .handoff.json)
   --effort <level>      reasoning effort: low|medium|high|xhigh|max
   --max-turns <n>       vibe only: stop after n assistant turns
@@ -250,11 +253,19 @@ cmd_doctor() {
 
   if [[ "$cfg_ok" -eq 1 ]]; then
     local dw wcmd rounds card aenv n bad
+    local wdir="$SHARE_DIR/workers" wnames=""
+    wnames="$(cd "$wdir" 2>/dev/null && ls *.sh 2>/dev/null | sed 's/[.]sh$//' | paste -sd' ')"
+    if [[ -n "$wnames" ]]; then
+      record ok "adapters" "$wnames"
+    else
+      record fail "adapters" "no worker adapters in $wdir"
+    fi
+
     dw="$(jq -r '.default_worker // empty' "$cfgfile")"
-    if [[ "$dw" =~ ^(agy|vibe|copilot)$ ]]; then
+    if [[ "$dw" =~ ^[a-z0-9_-]+$ && -f "$wdir/$dw.sh" ]]; then
       record ok "default_worker" "$dw"
     else
-      record fail "default_worker" "must be agy, vibe or copilot (found: ${dw:-<empty>})"
+      record fail "default_worker" "must name an adapter in $wdir (found: ${dw:-<empty>})"
     fi
 
     wcmd=""
@@ -273,18 +284,19 @@ cmd_doctor() {
     # for the flag rather than trusting the promise. Copilot has no resume path.
     rounds="$(jq -r '.continue.rounds // 0' "$cfgfile")"
     if [[ "$rounds" =~ ^[0-9]+$ ]] && [[ "$rounds" -gt 0 ]]; then
+      local flag=""
+      if [[ -f "$wdir/$dw.sh" ]]; then
+        flag="$(source "$wdir/$dw.sh" >/dev/null 2>&1; printf '%s' "${adapter_resume_flag:-}")"
+      fi
       if [[ "$rounds" -gt 9 ]]; then
         record fail "continue rounds" "must be 0 to 9 (found $rounds)"
-      elif [[ "$dw" == "copilot" ]]; then
-        record fail "continue rounds" "copilot has no resume path; set continue.rounds to 0"
-      elif [[ -n "$wcmd" ]]; then
-        local flag="--resume"
-        [[ "$dw" == "agy" ]] && flag="--conversation"
-        if timeout 10 "$wcmd" --help 2>/dev/null | grep -q -- "$flag"; then
-          record ok "continue rounds" "$rounds round(s); $wcmd supports $flag"
-        else
-          record fail "continue rounds" "$wcmd --help does not list $flag"
-        fi
+      elif [[ -z "$flag" ]]; then
+        record fail "continue rounds" "the $dw adapter has no resume flag; set continue.rounds to 0"
+      elif [[ -n "$wcmd" ]] &&
+        ! timeout 10 "$wcmd" --help 2>/dev/null | grep -q -- "$flag"; then
+        record fail "continue rounds" "$wcmd --help does not list $flag"
+      else
+        record ok "continue rounds" "$rounds round(s); $dw resumes with $flag"
       fi
     fi
 
@@ -479,27 +491,35 @@ cmd_init() {
   if [[ -f "$cfg" && "$force" -eq 0 ]]; then
     kept+=(".handoff.json exists; left it alone (--force replaces it)")
   else
+    # Scaffold every adapter that ships here, so a new provider costs a new file
+    # and nothing else. The default is the first adapter whose binary is on PATH.
+    local w map="{}" picked="" f
+    for f in "$SHARE_DIR"/workers/*.sh; do
+      [[ -f "$f" ]] || continue
+      w="$(basename "$f" .sh)"
+      map="$(jq -c --arg w "$w" '. + {($w): {}}' <<<"$map")"
+      if [[ -z "$picked" ]] && command -v "$w" >/dev/null 2>&1; then picked="$w"; fi
+    done
+    [[ -n "$picked" ]] || picked="agy"
+    if jq -e '.vibe' <<<"$map" >/dev/null 2>&1; then
+      map="$(jq -c '.vibe = {max_turns: 20, max_price: 0.5}' <<<"$map")"
+    fi
+
     local tmp="$cfg.tmp.$$"
-    cat >"$tmp" <<'JSON'
-{
-  "forbidden": [".handoff.json"],
-  "refuse_if_exists": [".env"],
-  "allow_refuse_env": "HANDOFF_ALLOW_DATA",
-  "branch_prefix": "handoff/",
-  "default_worker": "agy",
-  "workers": {
-    "agy": {},
-    "vibe": { "max_turns": 20, "max_price": 0.5 },
-    "copilot": {}
-  },
-  "timeouts": { "worker": 420, "accept": 600 },
-  "continue": { "rounds": 0 },
-  "warnings": { "files": 25, "cache_read_tokens": 1000000 },
-  "preflight": { "max_lines": 30, "max_read_only": 12 }
-}
-JSON
+    jq -n --arg dw "$picked" --argjson w "$map" '{
+      forbidden: [".handoff.json"],
+      refuse_if_exists: [".env"],
+      allow_refuse_env: "HANDOFF_ALLOW_DATA",
+      branch_prefix: "handoff/",
+      default_worker: $dw,
+      workers: $w,
+      timeouts: {worker: 420, accept: 600},
+      continue: {rounds: 0},
+      warnings: {files: 25, cache_read_tokens: 1000000},
+      preflight: {max_lines: 30, max_read_only: 12}
+    }' >"$tmp"
     mv "$tmp" "$cfg"
-    created+=(".handoff.json")
+    created+=(".handoff.json (default_worker: $picked)")
   fi
 
   if [[ -f "$gi" ]] && grep -qE '^[[:space:]]*\.handoff/?[[:space:]]*$' "$gi"; then
@@ -528,6 +548,8 @@ JSON
     printf '  1. add the code the worker must never touch to forbidden[] in .handoff.json\n'
     printf '  2. write a brief with Scope:, Read only:, Acceptance: (see examples/task.md)\n'
     printf '  3. handoff doctor        then   handoff .handoff/task.md\n'
+    printf '\nworkers: one file per CLI in %s; drop a new one there to add a provider\n' \
+      "${SHARE_DIR#"$(dirname "$BIN_DIR")"/}/workers"
   fi
 }
 
@@ -751,13 +773,37 @@ DEFAULT_WORKER="${DEFAULT_WORKER:-agy}"
 if [[ "$WORKER_SET" -eq 0 ]]; then
   WORKER="$DEFAULT_WORKER"
 fi
-case "$WORKER" in
-agy | vibe | copilot) ;;
-*)
-  echo "error: --worker must be agy, vibe or copilot (or set default_worker in .handoff.json)" >&2
+# The worker is whichever adapter file matches the name, so a new CLI is a new
+# file under share/workers/ and no change here. A repo may ship its own, but only
+# with an explicit opt-in: sourcing one runs that repo's shell with your rights.
+WORKER_DIR="${HANDOFF_WORKERS_DIR:-$SHARE_DIR/workers}"
+[[ "$WORKER" =~ ^[a-z0-9_-]+$ ]] || {
+  echo "error: invalid worker name: $WORKER" >&2
   exit 3
-  ;;
-esac
+}
+REPO_WORKER="$REPO_ROOT/.handoff/workers/$WORKER.sh"
+WORKER_FILE="$WORKER_DIR/$WORKER.sh"
+if [[ -f "$REPO_WORKER" ]]; then
+  if [[ "${HANDOFF_ALLOW_REPO_WORKERS:-0}" == "1" ]]; then
+    WORKER_FILE="$REPO_WORKER"
+  else
+    echo "note: ignoring $REPO_WORKER; set HANDOFF_ALLOW_REPO_WORKERS=1 to trust this repo's adapters." >&2
+  fi
+fi
+[[ -f "$WORKER_FILE" ]] || {
+  echo "error: no adapter for --worker $WORKER (looked for $WORKER_FILE)" >&2
+  echo "       available: $(cd "$WORKER_DIR" 2>/dev/null && ls *.sh 2>/dev/null | sed 's/[.]sh$//' | paste -sd' ')" >&2
+  exit 3
+}
+# Defaults an adapter may override. cap detection and flag validation are
+# optional: a worker with nothing to add simply inherits these.
+adapter_sandbox_flag=""
+adapter_cap() { return 1; }
+adapter_validate() { return 0; }
+
+# shellcheck source=/dev/null
+source "$WORKER_FILE"
+ADAPTER_RAW="${adapter_raw:-last-run.json}" # where the CLI's stdout lands
 
 WORKER_CMD="$(jq -r --arg w "$WORKER" '.workers[$w].command // empty' "$CONFIG_FILE")"
 WORKER_CMD="${WORKER_CMD:-$WORKER}"
@@ -769,6 +815,14 @@ command -v "$WORKER_CMD" >/dev/null || {
 if [[ "$MODEL_SET" -eq 0 ]]; then
   MODEL="$(jq -r --arg w "$WORKER" '.workers[$w].model // empty' "$CONFIG_FILE")"
 fi
+# What we asked for, versus what the worker says it used: they differ when the
+# CLI resolves an alias, and only the pair makes a cost comparison honest.
+MODEL_REQUESTED="${MODEL:-default}"
+# The config may name the provider; otherwise the adapter's own answer stands,
+# and `unknown` is honest rather than a guess.
+PROVIDER_NAME="$(jq -r --arg w "$WORKER" '.workers[$w].provider // empty' "$CONFIG_FILE")"
+[[ -n "$PROVIDER_NAME" ]] || PROVIDER_NAME="${adapter_provider:-unknown}"
+PROVIDER_NAME="${PROVIDER_NAME:-unknown}"
 if [[ "$EFFORT_SET" -eq 0 ]]; then
   EFFORT="$(jq -r --arg w "$WORKER" '.workers[$w].effort // empty' "$CONFIG_FILE")"
 fi
@@ -843,16 +897,6 @@ fi
   echo "error: allow_refuse_env must be a variable name" >&2
   exit 3
 }
-if [[ "$WORKER" == "vibe" ]]; then
-  [[ "$MAX_TURNS" =~ ^[0-9]+$ ]] || {
-    echo "error: --max-turns must be a whole number" >&2
-    exit 3
-  }
-  [[ "$MAX_PRICE" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
-    echo "error: --max-price must be a dollar amount, such as 0.50" >&2
-    exit 3
-  }
-fi
 case "$EFFORT" in
 "" | low | medium | high | xhigh | max) ;;
 *)
@@ -860,18 +904,25 @@ case "$EFFORT" in
   exit 3
   ;;
 esac
-if [[ "$WORKER" == "copilot" && -n "$EFFORT" ]]; then
-  echo "error: --effort is for agy and vibe; copilot has no such flag" >&2
+# Generic rules the harness owns: no resume flag means no resume rounds, and a
+# worker without a sandbox flag cannot be sandboxed. Everything else about a
+# worker's flags belongs in its adapter.
+if [[ -n "$EFFORT" && -z "${adapter_effort_flag:-}" ]]; then
+  echo "error: $WORKER has no effort flag" >&2
   exit 3
 fi
-if [[ "$WORKER" != "vibe" && ("$MAX_TURNS_SET" -eq 1 || "$MAX_PRICE_SET" -eq 1) ]]; then
-  echo "error: --max-turns and --max-price are for vibe only" >&2
+if [[ "$CONTINUE_ROUNDS" -gt 0 && -z "${adapter_resume_flag:-}" ]]; then
+  echo "error: --continue-rounds needs a worker that can resume a session; $WORKER cannot" >&2
   exit 3
 fi
-if [[ "$WORKER" != "agy" && "$SANDBOX" -eq 1 ]]; then
-  echo "error: --sandbox is for agy only" >&2
+if [[ "$SANDBOX" -eq 1 && -z "${adapter_sandbox_flag:-}" ]]; then
+  echo "error: --sandbox is for a worker with a sandbox flag; $WORKER has none" >&2
   exit 3
 fi
+adapter_validate || {
+  VERDICT_REASON="worker-flags"
+  exit 3
+}
 
 # .handoff/ holds briefs, reports and the usage log; it must never be tracked.
 # Create it first so git check-ignore can see it is a directory.
@@ -1155,64 +1206,6 @@ HOOKS_DIR="$SHARE_DIR/hooks"
 WORKER_ENV=(env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$HOOKS_DIR")
 SHARE_HASH_BEFORE="$(share_hash)"
 
-# Build the worker command for one round. A resume passes a short continuation
-# prompt and the session id; Vibe fixes the model and thinking level when the
-# session starts, so passing either on a resume is a usage error.
-build_args() {
-  local prompt="$1" conv="$2"
-  ARGS=()
-  if [[ "$WORKER" == "agy" ]]; then
-    ARGS=(
-      "$WORKER_CMD"
-      -p "$prompt"
-      --mode accept-edits
-      --dangerously-skip-permissions
-      --output-format json
-      --json-schema "$SCHEMA"
-      --print-timeout "${ROUND_TIMEOUT}s"
-    )
-    [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
-    [[ -n "$EFFORT" ]] && ARGS+=(--effort "$EFFORT")
-    [[ -n "$conv" ]] && ARGS+=(--conversation "$conv")
-    [[ "$SANDBOX" -eq 1 ]] && ARGS+=(--sandbox)
-  elif [[ "$WORKER" == "vibe" ]]; then
-    # Vibe may count turns over the whole session, so raise the cap by one
-    # MAX_TURNS for every resumed round; a per-run count still stops at the cap.
-    # Its --max-price is a no-op while the model's catalogue price is 0, which
-    # is the case for every Mistral-hosted model here, so --max-turns and
-    # --time-limit are the brakes that actually hold. --auto-approve is
-    # required: without it a headless tool call is silently denied.
-    ARGS=(
-      "$WORKER_CMD"
-      -p "$prompt"
-      --auto-approve
-      --output json
-      --output-dir "$RUN_DIR/vibe-out"
-      --max-turns "$ROUND_MAX_TURNS"
-      --time-limit "$ROUND_TIMEOUT"
-    )
-    if [[ -n "$conv" ]]; then
-      ARGS+=(--resume "$conv")
-    else
-      [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
-      [[ -n "$EFFORT" ]] && ARGS+=(--thinking "$EFFORT")
-    fi
-    [[ -n "$MAX_PRICE" ]] && ARGS+=(--max-price "$MAX_PRICE")
-  else
-    # shortcut: copilot's flags come from its docs and were not run here (not installed yet); try --dry-run, then one tiny task, when access arrives.
-    # It prints plain text, so there is no token usage and no structured report: the diff and the acceptance command are the truth.
-    ARGS=(
-      "$WORKER_CMD"
-      -p "$prompt"
-      --allow-all-tools --no-ask-user --silent
-      --deny-tool='shell(git commit)' --deny-tool='shell(git push)'
-    )
-    [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
-    [[ -n "$conv" ]] && ARGS+=(--resume="$conv")
-  fi
-  return 0
-}
-
 json_get() {
   jq -r "$1 // empty" "$RUN_DIR/last-run.json" 2>/dev/null || true
 }
@@ -1235,11 +1228,9 @@ cap_reason() {
     return 0
     ;;
   esac
-  if [[ "$WORKER_EXIT" -ne 0 ]] && grep -qiE 'print.?timeout|timed out|deadline exceeded' "$RUN_DIR/last-run.stderr" "$RUN_DIR/last-run.json" 2>/dev/null; then
-    printf 'time limit'
-    return 0
-  fi
-  return 1
+  # Anything else that looks like a resumable stop is the adapter's call: it
+  # knows its CLI's wording, the harness does not.
+  adapter_cap
 }
 
 add_int() {
@@ -1283,67 +1274,29 @@ while :; do
   if [[ "$REMAINING" -lt "$ROUND_TIMEOUT" ]]; then ROUND_TIMEOUT="$REMAINING"; fi
   [[ "$ROUND_TIMEOUT" -ge 1 ]] || ROUND_TIMEOUT=1
   ROUND_MAX_TURNS=$((MAX_TURNS * ROUND_INDEX))
-  build_args "$ROUND_PROMPT" "$ROUND_CONV"
+  adapter_args "$ROUND_PROMPT" "$ROUND_CONV"
 
-  # A stale export.json from an earlier round would be read as this one's result.
-  if [[ "$WORKER" == "vibe" ]]; then rm -rf "$RUN_DIR/vibe-out"; fi
+  # adapter_parse may read side files the CLI wrote (vibe's export.json), and a
+  # stale one from an earlier round would be read as this round's result.
+  if [[ -d "$RUN_DIR/vibe-out" ]]; then rm -rf "$RUN_DIR/vibe-out"; fi
+  rm -f "$RUN_DIR/$ADAPTER_RAW" "$RUN_DIR/last-run.json"
 
   RUN_T0=$SECONDS
   set +e
-  if [[ "$WORKER" == "vibe" ]]; then
-    (cd "$WT_PATH" && exec timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}") \
-      >"$RUN_DIR/last-run.raw.json" 2>"$RUN_DIR/last-run.stderr"
-  elif [[ "$WORKER" == "agy" ]]; then
-    (cd "$WT_PATH" && exec timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}") \
-      >"$RUN_DIR/last-run.json" 2>"$RUN_DIR/last-run.stderr"
-  else
-    (cd "$WT_PATH" && exec timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}") \
-      >"$RUN_DIR/last-run.txt" 2>"$RUN_DIR/last-run.stderr"
-  fi
+  (cd "$WT_PATH" && exec timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}") \
+    >"$RUN_DIR/$ADAPTER_RAW" 2>"$RUN_DIR/last-run.stderr"
   WORKER_EXIT=$?
   RUN_ELAPSED=$((SECONDS - RUN_T0))
   set -e
   ROUNDS_DONE=$ROUND_INDEX
 
-  if [[ "$WORKER" == "copilot" ]]; then
-    # No JSON from copilot: wrap its text so the rest of the script is the same.
-    jq -n --rawfile t "$RUN_DIR/last-run.txt" --arg ok "$([[ $WORKER_EXIT -eq 0 ]] && echo SUCCESS || echo ERROR)" \
-      '{status: $ok, response: ($t | {status: "done", summary: .[0:1200]} | tojson)}' >"$RUN_DIR/last-run.json" 2>/dev/null || : >"$RUN_DIR/last-run.json"
-  elif [[ "$WORKER" == "vibe" ]]; then
-    # Vibe's --output json is the message log; export.json (from --output-dir)
-    # holds usage, steps, cost and the outcome. Fold both into the shape the rest
-    # of this script reads, so the guards and the report stay worker-agnostic.
-    if [[ -f "$RUN_DIR/vibe-out/export.json" ]]; then
-      jq -n --argjson dur "$RUN_ELAPSED" --slurpfile ex "$RUN_DIR/vibe-out/export.json" --slurpfile run "$RUN_DIR/last-run.raw.json" '
-        ($ex[0] // {}) as $e
-        | ($run[0] // []) as $m
-        | (($m | map(select(.type == "message" and .role == "assistant")) | last) // {content: []}) as $last
-        | {
-            status: (if ($e.outcome // "") == "finished" then "SUCCESS" else "ERROR" end),
-            response: ($last.content | map(select(.type == "text") | .text) | join("\n")),
-            usage: {
-              input_tokens: ($e.usage.input_tokens // 0),
-              cache_read_tokens: ($e.usage.cached_input_tokens // 0),
-              output_tokens: ($e.usage.output_tokens // 0),
-              total_tokens: ($e.usage.total_tokens // 0)
-            },
-            conversation_id: ($e.session_id // ""),
-            duration_seconds: $dur,
-            steps: ($e.steps // 0),
-            cost_usd: ($e.cost_usd // 0),
-            outcome: ($e.outcome // ""),
-            stop_reason: ($e.stop_reason // "")
-          }' >"$RUN_DIR/last-run.json" 2>/dev/null || : >"$RUN_DIR/last-run.json"
-    else
-      # No export.json means the run never started (auth or config error): its
-      # stderr is the whole story, so put it where the report looks for a summary.
-      jq -n --rawfile err "$RUN_DIR/last-run.stderr" '{status: "ERROR", response: ($err | .[0:1200])}' \
-        >"$RUN_DIR/last-run.json" 2>/dev/null || : >"$RUN_DIR/last-run.json"
-    fi
-  fi
+  # The adapter folds whatever the CLI printed into one canonical object.
+  adapter_parse
 
   RUN_STATUS="$(json_get '.status')"
   DURATION="$(json_get '.duration_seconds')"
+  # Not every CLI reports its own duration; the harness always knows it.
+  [[ -n "$DURATION" ]] || DURATION="$RUN_ELAPSED"
   IN_TOKENS="$(json_get '.usage.input_tokens')"
   CACHE_TOKENS="$(json_get '.usage.cache_read_tokens')"
   OUT_TOKENS="$(json_get '.usage.output_tokens')"
@@ -1353,6 +1306,10 @@ while :; do
   STEPS="$(json_get '.steps')"
   COST_USD="$(json_get '.cost_usd')"
   OUTCOME="$(json_get '.outcome')"
+  ROUND_MODEL_USED="$(json_get '.model_used')"
+  ROUND_PROVIDER="$(json_get '.provider')"
+  if [[ -n "$ROUND_MODEL_USED" ]]; then MODEL_USED="$ROUND_MODEL_USED"; fi
+  if [[ -n "$ROUND_PROVIDER" ]]; then PROVIDER_NAME="$ROUND_PROVIDER"; fi
   RESPONSE="$(json_get '.response')"
   [[ -n "$RESPONSE" ]] || RESPONSE="$(json_get '.structured')"
   [[ -n "$RESPONSE" ]] || RESPONSE="$(json_get '.result')"
@@ -1552,19 +1509,21 @@ elif [[ "$COMMIT" -eq 1 ]]; then
   WARNINGS+=("--commit skipped: the run did not pass")
 fi
 
-# cache_read_tokens and steps are appended at the end on purpose: rows written
-# before 2026-12-01 keep their twelve fields and simply have no value for them.
+# New columns are appended at the end on purpose: old rows keep their fields and
+# simply have no value for them, and handoff-report looks columns up by name.
 if [[ ! -f .handoff/usage.csv ]]; then
-  printf 'timestamp,branch,model,agy_status,worker_status,duration_s,input_tokens,output_tokens,thinking_tokens,total_tokens,files_changed,acceptance,cache_read_tokens,steps,rounds\n' >.handoff/usage.csv
+  printf 'timestamp,branch,model,agy_status,worker_status,duration_s,input_tokens,output_tokens,thinking_tokens,total_tokens,files_changed,acceptance,cache_read_tokens,steps,rounds,provider,model_requested,model_used,cost_usd\n' >.handoff/usage.csv
 else
-  head -1 .handoff/usage.csv | grep -q 'cache_read_tokens' || sed -i '1s/$/,cache_read_tokens/' .handoff/usage.csv
-  head -1 .handoff/usage.csv | grep -q 'steps' || sed -i '1s/$/,steps/' .handoff/usage.csv
-  head -1 .handoff/usage.csv | grep -q 'rounds' || sed -i '1s/$/,rounds/' .handoff/usage.csv
+  for col in cache_read_tokens steps rounds provider model_requested model_used cost_usd; do
+    head -1 .handoff/usage.csv | grep -q "$col" || sed -i "1s/$/,$col/" .handoff/usage.csv
+  done
 fi
-printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$BRANCH" "${WORKER}:${MODEL:-default}" "${RUN_STATUS:-UNKNOWN}" "${WORKER_STATUS:-}" \
   "${DURATION:-0}" "${IN_TOKENS:-0}" "${OUT_TOKENS:-0}" "${THINK_TOKENS:-0}" "${TOTAL_TOKENS:-0}" \
-  "$((CHANGED_COUNT + UNTRACKED_COUNT))" "$ACCEPT_RESULT" "${CACHE_TOKENS:-0}" "${STEPS:-}" "${ROUNDS_DONE:-1}" >>.handoff/usage.csv
+  "$((CHANGED_COUNT + UNTRACKED_COUNT))" "$ACCEPT_RESULT" "${CACHE_TOKENS:-0}" "${STEPS:-}" "${ROUNDS_DONE:-1}" \
+  "${PROVIDER_NAME:-unknown}" "${MODEL_REQUESTED:-default}" "${MODEL_USED:-${MODEL_REQUESTED:-default}}" \
+  "$(printf '%s' "${COST_USD:-0}" | awk -F. 'NF > 1 { s = $2; sub(/0+$/, "", s); print (s == "" ? $1 : $1 "." s); next } { print }')" >>.handoff/usage.csv
 
 {
   printf 'handoff: %s %s' "$WORKER" "${RUN_STATUS:-NO_JSON}"
@@ -1572,7 +1531,13 @@ printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
   printf '\n'
   printf 'branch: %s   from: %s\n' "$BRANCH" "${BASE_SHA:0:8}"
   printf 'worktree: %s%s\n' "${WT_PATH#"$REPO_ROOT"/}" "$([[ "$REVISION" -eq 1 ]] && printf '   (revision of the same worktree)')"
-  printf 'worker: %s %s   duration: %ss' "$WORKER" "${MODEL:-default}" "${DURATION:-?}"
+  printf 'worker: %s %s   duration: %ss' "$WORKER" "${MODEL_REQUESTED:-default}" "${DURATION:-?}"
+  if [[ -n "${MODEL_USED:-}" && "${MODEL_USED}" != "${MODEL_REQUESTED:-default}" ]]; then
+    printf '   used: %s' "$MODEL_USED"
+  fi
+  if [[ -n "${PROVIDER_NAME:-}" && "${PROVIDER_NAME}" != "unknown" ]]; then
+    printf '   provider: %s' "$PROVIDER_NAME"
+  fi
   if [[ -n "$STEPS" ]]; then printf '   steps: %s' "$STEPS"; fi
   if [[ -n "$COST_USD" ]]; then
     if [[ "$WORKER" == "vibe" && "$COST_USD" =~ ^0([.]0+)?$ ]]; then
@@ -1669,6 +1634,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
     --arg verdict "$VERDICT" --argjson exit_code "$EXIT_CODE" --arg reason "$VERDICT_REASON" \
     --arg branch "$BRANCH" --arg worker "$WORKER" --arg model "${MODEL:-default}" \
     --arg worktree "${WT_PATH#"$REPO_ROOT"/}" --arg commit_sha "$COMMIT_SHA" \
+    --arg provider "${PROVIDER_NAME:-unknown}" --arg model_requested "${MODEL_REQUESTED:-default}" \
+    --arg model_used "${MODEL_USED:-${MODEL_REQUESTED:-default}}" \
     --arg worker_status "$WORKER_STATUS" --arg run_status "${RUN_STATUS:-}" \
     --arg acceptance "$ACCEPT_RESULT" --argjson acceptance_exit "$ACCEPT_EXIT" \
     --arg acceptance_cmd "$ACCEPT" \
@@ -1683,6 +1650,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
     '{verdict: $verdict, exit_code: $exit_code, reason: $reason,
       branch: $branch, worker: $worker, model: $model,
       worktree: $worktree, commit: $commit_sha,
+      provider: $provider, model_requested: $model_requested, model_used: $model_used,
       worker_status: $worker_status, run_status: $run_status,
       acceptance: {result: $acceptance, exit_code: $acceptance_exit, command: $acceptance_cmd},
       files_changed: $files_changed, changed: $changed,
