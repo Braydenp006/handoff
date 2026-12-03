@@ -17,6 +17,9 @@ the file must define:
 | `adapter_resume_flag` | string | the flag that resumes a session, `""` if the CLI cannot |
 | `adapter_effort_flag` | string | the flag that sets reasoning effort, `""` if the CLI cannot |
 | `adapter_raw` | string | file under the run directory that receives the CLI's stdout |
+| `adapter_sandbox_flag` | string | the sandbox flag, `""` if the CLI has none |
+| `adapter_help` | string | a subcommand whose `--help` lists the resume token (codex: `exec`) |
+| `adapter_ready` | `0`/`1` | `0` refuses to run: use it while the file is still a template |
 | `adapter_validate` | function | refuse incompatible flags; print to stderr and `return 1` |
 | `adapter_args` | function | set the `ARGS` array for one round |
 | `adapter_parse` | function | write the canonical `last-run.json` (no-op if stdout is already it) |
@@ -56,6 +59,14 @@ worse than a missing one.
 `status` is `SUCCESS` only when the round finished on its own. `outcome` carries
 the CLI's own vocabulary; the harness resumes a session only on `turn_limit` or
 `deadline`, because a context limit or a spent budget would just fail again.
+
+## Starting points
+
+`templates/_template.sh` is the skeleton; `templates/<provider>.sh` are presets
+for providers reached through a shipped CLI, and `templates/commandcode.sh` is an
+unfinished skeleton that refuses to run. See
+[templates/README.md](templates/README.md) for the provider matrix and the
+five-minute checklist.
 
 ## Repo-local adapters
 

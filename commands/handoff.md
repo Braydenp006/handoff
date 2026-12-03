@@ -4,10 +4,11 @@ argument-hint: [goal or task file]
 disable-model-invocation: true
 ---
 
-Hand execution to a cheaper worker (Gemini Hydrogen through `agy`, Mistral Vibe
-through `--worker vibe`, GitHub Copilot through `--worker copilot`, OpenCode
-through `--worker opencode`). Workers are adapter files in `share/workers/`, so
-another CLI is another file. Claude
+Hand execution to a cheaper worker: `agy` (Gemini Hydrogen), `vibe` (Mistral
+Vibe), `copilot`, `opencode`, `codex` (OpenAI) or `claude` (Claude Code). Workers
+are adapter files in `share/workers/`, so another CLI is another file, and
+`share/workers/templates/` holds the skeleton plus provider presets for
+OpenRouter, xAI/Grok and Meta/Llama models. Claude
 keeps the plan, the brief and the review; the worker reads the repo, edits files
 and runs tests.
 

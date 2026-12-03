@@ -285,6 +285,8 @@ wraps one CLI and the harness knows nothing else about it:
 | `vibe` | Mistral Vibe | `--resume` | `--thinking` |
 | `copilot` | GitHub Copilot | `--resume` | none |
 | `opencode` | OpenCode | `--session` | none (model variant) |
+| `codex` | OpenAI Codex CLI | `resume` subcommand | `-c model_reasoning_effort` |
+| `claude` | Claude Code | `--resume` | `--effort` |
 
 An adapter sets a little metadata (`adapter_provider`, `adapter_resume_flag`,
 `adapter_effort_flag`, `adapter_raw`) and three functions — `adapter_validate`,
@@ -293,11 +295,22 @@ provider means adding a file; `handoff init` then scaffolds it in new repos and
 `handoff doctor` lists it. The full contract is in
 [`share/workers/README.md`](share/workers/README.md).
 
-`opencode` was written from `opencode run --help` (v2.4.3) and its `--format
-json` event stream: text from `text` events, tokens and cost from `step_finish`.
-It is parsed defensively, so a renamed field degrades to zero rather than a
-crash, but treat its first real run as the verification. `copilot` is in the
-same position: documented flags, not yet run here.
+`opencode` was verified end to end: `opencode run --help` (v2.4.3) for the flags,
+then a real headless run through the harness for the `--format json` event
+stream. `codex` and `claude` have flags verified from `codex exec --help`
+(0.172.0) and `claude --help` (2.1.332) with output parsed defensively;
+`copilot` is documented flags only, not yet run here.
+
+**Providers are not workers.** OpenRouter, xAI, Meta/Llama and any router have no
+agent loop of their own, so there is nothing to wrap. Either set
+`--model provider/model` on an adapter that already exists, or copy a preset from
+`share/workers/templates/` — `openrouter.sh`, `grok.sh` and `meta.sh` are thin
+aliases over the verified `opencode` adapter, so they cannot rot on their own
+parser. A new *CLI* is a copy of `templates/_template.sh`: the checklist, the
+canonical result shape and the provider matrix are in
+[`share/workers/templates/README.md`](share/workers/templates/README.md).
+Templates start with `adapter_ready=0` and refuse to run, and `handoff doctor`
+reports one as a warning, so an unfinished adapter cannot pass for a working one.
 
 A repo can ship its own adapter at `.handoff/workers/<name>.sh`, but it is only
 read with `HANDOFF_ALLOW_REPO_WORKERS=1`: sourcing one runs that repository's
@@ -369,6 +382,7 @@ bin/handoff-report               usage summary
 commands/handoff.md              /handoff:handoff workflow
 share/worker-card.md             instructions prepended to every brief
 share/workers/<name>.sh          one adapter per worker CLI
+share/workers/templates/         skeleton + provider presets for new workers
 share/report.schema.json         worker report shape
 share/hooks/                     git hooks that refuse commit and push
 examples/.handoff.json           starting config for a new repo
@@ -393,4 +407,6 @@ writes, no-op runs, worker failure, report-vs-diff warnings,
 `handoff-report` summary, `doctor`/`init`, and worktree isolation (the user's
 tree untouched, revision reuse, `--commit`, two runs in parallel, a legacy
 branch, and `prune`), the cost columns and requested-vs-used reporting, and the
-adapter contract (including an OpenCode event stream parsed without the CLI).
+adapter contract (including an OpenCode event stream parsed without the CLI),
+templates that refuse to run until finished, a provider preset delegating to
+opencode, and codex dropping `--json` on a resumed round.

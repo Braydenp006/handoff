@@ -282,19 +282,35 @@ cmd_doctor() {
 
     # --continue-rounds only works if the worker can resume a session, so check
     # for the flag rather than trusting the promise. Copilot has no resume path.
+    # An adapter that is still a template must not look installed. Resolve the
+    # same file a run would use, including a repo-local one under opt-in.
+    local adfile="$wdir/$dw.sh"
+    if [[ "${HANDOFF_ALLOW_REPO_WORKERS:-0}" == "1" && -f "$repo/.handoff/workers/$dw.sh" ]]; then
+      adfile="$repo/.handoff/workers/$dw.sh"
+      record ok "repo adapter" "${adfile#"$repo"/} (HANDOFF_ALLOW_REPO_WORKERS=1)"
+    fi
+    if [[ -f "$adfile" ]]; then
+      if [[ "$(source "$adfile" >/dev/null 2>&1; printf '%s' "${adapter_ready:-1}")" != "1" ]]; then
+        record warn "$dw adapter" "still a template; edit it before running"
+      fi
+    fi
+
     rounds="$(jq -r '.continue.rounds // 0' "$cfgfile")"
     if [[ "$rounds" =~ ^[0-9]+$ ]] && [[ "$rounds" -gt 0 ]]; then
-      local flag=""
+      local flag="" help=""
       if [[ -f "$wdir/$dw.sh" ]]; then
-        flag="$(source "$wdir/$dw.sh" >/dev/null 2>&1; printf '%s' "${adapter_resume_flag:-}")"
+        # adapter_help names the subcommand whose help page lists the resume
+        # token: codex resumes with a subcommand, not a flag.
+        help="$(source "$adfile" >/dev/null 2>&1; printf '%s' "${adapter_help:-}")"
+        flag="$(source "$adfile" >/dev/null 2>&1; printf '%s' "${adapter_resume_flag:-}")"
       fi
       if [[ "$rounds" -gt 9 ]]; then
         record fail "continue rounds" "must be 0 to 9 (found $rounds)"
       elif [[ -z "$flag" ]]; then
-        record fail "continue rounds" "the $dw adapter has no resume flag; set continue.rounds to 0"
+        record fail "continue rounds" "the $dw adapter has no resume token; set continue.rounds to 0"
       elif [[ -n "$wcmd" ]] &&
-        ! timeout 10 "$wcmd" --help 2>/dev/null | grep -q -- "$flag"; then
-        record fail "continue rounds" "$wcmd --help does not list $flag"
+        ! timeout 10 "$wcmd" ${help:+$help} --help 2>/dev/null | grep -q -- "$flag"; then
+        record fail "continue rounds" "$wcmd ${help:+$help }--help does not mention $flag"
       else
         record ok "continue rounds" "$rounds round(s); $dw resumes with $flag"
       fi

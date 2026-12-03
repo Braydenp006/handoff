@@ -19,7 +19,8 @@
       "max_price": 0.5
     },
     "copilot": {},
-    "opencode": { "model": "zai/glm-5-3#high" }
+    "opencode": { "model": "zai/glm-5-3#high" },
+    "codex": { "model": "o3" }
   },
   "timeouts": {
     "worker": 420,
