@@ -1268,6 +1268,264 @@ fi
 
 # The interactive path needs a terminal, so drive it through one. This is how the
 # addnwstr() bottom-right crash was found: --dump never touches curses.
+# --- quota -------------------------------------------------------------------
+# Every reading here comes from a file the CLI would have written, or from a fake
+# `curl` on PATH. No test touches the network, a real credential or a real quota.
+
+# A PATH directory whose `curl` answers with $FAKE_CURL_BODY and counts calls,
+# so the probe mapping and the cache can be tested without a provider.
+quota_curl_bin() {
+  local dir
+  dir="$(mktemp -d)"
+  TMPDIRS+=("$dir")
+  cat >"$dir/curl" <<'SH'
+#!/usr/bin/env bash
+if [[ -n "${FAKE_CURL_LOG:-}" ]]; then printf 'call\n' >>"$FAKE_CURL_LOG"; fi
+cat "${FAKE_CURL_BODY:?}"
+printf '\n%s\n' "${FAKE_CURL_CODE:-200}"
+SH
+  chmod +x "$dir/curl"
+  printf '%s\n' "$dir"
+}
+
+# One codex rollout carrying the provider's own rate-limit snapshot: the exact
+# fields codex-cli 0.172.0 writes (used_percent, window_minutes, resets_at).
+quota_codex_home() {
+  local home day
+  home="$(mktemp -d)"
+  TMPDIRS+=("$home")
+  mkdir -p "$home/sessions/2026/12/03"
+  cat >"$home/sessions/2026/12/03/rollout-2026-12-03T10-00-00-test.jsonl" <<'JSON'
+{"timestamp":"2026-12-03T10:00:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":37.0,"window_minutes":300,"resets_at":1796310000},"secondary":{"used_percent":88.0,"window_minutes":10080,"resets_at":1796700000}}}}
+JSON
+  printf '%s\n' "$home"
+}
+
+dir="$(new_repo)"
+codex_home="$(quota_codex_home)"
+
+# An offline reading: the 5-hour and weekly windows, from codex's own file.
+qjson="$(cd "$dir" && CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" "$HANDOFF" quota --json 2>&1)"
+if jq -e '
+    (.workers | length) > 0
+    and (.workers | map(.name) | index("codex"))
+    and (.workers[] | select(.name == "codex")
+         | .available and .source == "codex rollout"
+           and (.windows | map(.label) | index("5h"))
+           and (.windows | map(.label) | index("weekly"))
+           and (.windows[] | select(.label == "5h") | .remaining_percentage == 63)
+           and (.windows[] | select(.label == "weekly") | .remaining_percentage == 12)
+           and (.windows[] | select(.label == "5h") | .resets_at | test("Z$")))
+    and (.workers[] | select(.name == "agy") | .available == false and (.reason | length) > 0)' \
+  <<<"$qjson" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "quota reads codex's own rate limits"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL quota reads codex'"'"'s own rate limits\n'
+  jq -c '.workers[] | {name, available, source, windows}' <<<"$qjson" 2>/dev/null | sed 's/^/    /' ||
+    printf '%s\n' "$qjson" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A worker with no source says so; it never gets an invented zero.
+if jq -e '.workers[] | select(.name == "vibe") | .available == false
+    and .reason == "vibe reports per-run cost, not plan windows"' <<<"$qjson" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "quota states a gap instead of a zero"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL quota states a gap instead of a zero\n'
+  jq -c '.workers[] | select(.name == "vibe")' <<<"$qjson" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# The reading is cached: a second call inside the ttl must not redo the work, and
+# --refresh must. The probe counter is the proof.
+cfg_home="$(mktemp -d)"
+TMPDIRS+=("$cfg_home")
+mkdir -p "$cfg_home/projects/x"
+printf '{"claudeAiOauth":{"accessToken":"fake-token-not-a-secret","expiresAt":99999999999999}}\n' \
+  >"$cfg_home/.credentials.json"
+cbody="$(mktemp)"
+TMPDIRS+=("$cbody")
+cat >"$cbody" <<'JSON'
+{"five_hour":{"utilization":12.0,"utilization_precise":12.5,"resets_at":"2026-12-04T18:00:00+00:00"},
+ "seven_day":{"utilization":90.0,"utilization_precise":90.6,"resets_at":"2026-12-05T18:00:00+00:00"},
+ "extra_usage":{"is_enabled":true,"monthly_limit":20.0,"used_credits":5.5,"utilization":27.5,"currency":"usd"}}
+JSON
+clog="$(mktemp)"
+TMPDIRS+=("$clog")
+qbin="$(quota_curl_bin)"
+probe() {
+  (cd "$dir" && CLAUDE_CONFIG_DIR="$cfg_home" FAKE_CURL_BODY="$cbody" \
+    FAKE_CURL_LOG="$clog" PATH="$qbin:$PATH" "$HANDOFF" quota --json "$@" 2>&1)
+}
+qjson="$(probe --live --worker claude)"
+probe --live --worker claude >/dev/null 2>&1
+calls_before="$(wc -l <"$clog")"
+probe --live --worker claude --refresh >/dev/null 2>&1
+calls_after="$(wc -l <"$clog")"
+if jq -e '
+    .mode == "live"
+    and (.workers | length) == 1
+    and (.workers[0] | .name == "claude" and .available and .source == "api.anthropic.com/api/oauth/usage")
+    and (.workers[0].windows | length) == 3
+    and (.workers[0].windows[] | select(.label == "5h") | .remaining_percentage == 87.5)
+    and (.workers[0].windows[] | select(.label == "weekly") | .remaining_percentage == 9.4)
+    and (.workers[0].windows[] | select(.label == "monthly") | .unit == "usd" and .limit == 20 and .used == 5.5)' \
+  <<<"$qjson" >/dev/null 2>&1 &&
+  [[ "$calls_before" -eq 1 && "$calls_after" -eq 2 ]] &&
+  ! grep -q "fake-token-not-a-secret" <<<"$qjson"; then
+  printf 'ok   %s\n' "quota probe maps the claude windows and caches them ($calls_before/$calls_after calls)"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL quota probe maps the claude windows and caches them (calls %s then %s)\n' \
+    "$calls_before" "$calls_after"
+  jq -c '.workers[0] // .' <<<"$qjson" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A probe failure is reported as one, and the on-disk reading is not hidden.
+cbody_bad="$(mktemp)"
+TMPDIRS+=("$cbody_bad")
+printf '{"error":"unauthorized"}\n' >"$cbody_bad"
+qjson="$( (cd "$dir" && CLAUDE_CONFIG_DIR="$cfg_home" FAKE_CURL_BODY="$cbody_bad" \
+  FAKE_CURL_CODE=401 PATH="$qbin:$PATH" "$HANDOFF" quota --json --live --refresh --worker claude 2>&1) )"
+if jq -e '.workers[0].available == false and (.workers[0].reason | test("401|not a quota"))' \
+  <<<"$qjson" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "quota reports a failed probe instead of guessing"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL quota reports a failed probe instead of guessing\n'
+  jq -c '.workers[0] // .' <<<"$qjson" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# status carries the same object, because the TUI reads nothing else.
+if (cd "$dir" && CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" "$HANDOFF" status --json 2>/dev/null |
+  jq -e '.quota.workers | map(.name) | index("codex")' >/dev/null 2>&1); then
+  printf 'ok   %s\n' "status carries the quota object"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL status carries the quota object\n'
+  FAIL=$((FAIL + 1))
+fi
+
+# Outside a repo the cache moves to the user cache dir, and the command still works.
+bare="$(mktemp -d)"
+TMPDIRS+=("$bare")
+if (cd "$bare" && XDG_CACHE_HOME="$bare/cache" "$HANDOFF" quota --json 2>/dev/null |
+  jq -e '(.workers | length) > 0' >/dev/null 2>&1) &&
+  [[ -f "$bare/cache/handoff/quota.json" ]]; then
+  printf 'ok   %s\n' "quota works outside a repo"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL quota works outside a repo\n'
+  FAIL=$((FAIL + 1))
+fi
+
+# The bar reaches the screen: a bar with blocks, the percentage, and the reset.
+out="$(cd "$dir" && CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" "$HANDOFF" quota 2>&1)"
+if grep -qE "#{6}" <<<"$out" && grep -qF "63% left" <<<"$out" &&
+  grep -qF "resets in" <<<"$out" && grep -qF "no quota source" <<<"$out"; then
+  printf 'ok   %s\n' "quota prints a bar, a percentage and a reset"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL quota prints a bar, a percentage and a reset\n'
+  printf '%s\n' "$out" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# The TUI draws the same numbers, and falls back to ASCII when told to.
+out="$(cd "$dir" && HANDOFF_ASCII=1 CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" \
+  "$HANDOFF" tui --dump overview 2>&1)"
+if grep -qF "QUOTA" <<<"$out" && grep -qE "#{6}" <<<"$out" &&
+  grep -qF "63%" <<<"$out" && grep -qF "weekly" <<<"$out"; then
+  printf 'ok   %s\n' "tui overview draws the quota bars"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui overview draws the quota bars\n'
+  printf '%s\n' "$out" | sed -n '/QUOTA/,/USAGE/p' | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# The Workers panel explains the selected worker's allowance. A dump can only
+# show the first worker (agy, which publishes nothing), so this proves the gap
+# wording; the full reading is exercised directly below.
+out="$(cd "$dir" && CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" \
+  "$HANDOFF" tui --dump workers 2>&1)"
+if grep -qF "QUOTA" <<<"$out" && grep -qF "nothing published" <<<"$out" &&
+  grep -qF "agy shows quota only in its own" <<<"$out"; then
+  printf 'ok   %s\n' "tui workers panel names the gap"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui workers panel names the gap\n'
+  printf '%s\n' "$out" | sed -n '/QUOTA/,$p' | head -12 | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# The panel's bar, percentage and source, called directly: this is the one place
+# a reading with numbers can be rendered without a terminal or a live worker.
+panel="$(python3 - "$ROOT/bin/handoff-tui" <<'PY'
+import importlib.util
+import sys
+import time
+from importlib.machinery import SourceFileLoader
+
+sys.dont_write_bytecode = True  # no bin/__pycache__ in the repository
+
+# SourceFileLoader, not spec_from_file_location: the file has no .py suffix.
+loader = SourceFileLoader("tui", sys.argv[1])
+tui = importlib.util.module_from_spec(importlib.util.spec_from_loader("tui", loader))
+loader.exec_module(tui)
+quota = {"mode": "live", "workers": [{
+    "name": "codex", "source": "codex rollout", "available": True,
+    "observed_epoch": time.time(), "stale": False,
+    "windows": [{"label": "5h", "used_percentage": 37.0,
+                 "remaining_percentage": 63.0, "resets_at": None}]}]}
+print("\n".join(tui.strip_marks(tui.worker_quota("codex", quota, 100))))
+PY
+)"
+if grep -qF "codex rollout" <<<"$panel" && grep -qF "63% left" <<<"$panel" &&
+  grep -qF "5h" <<<"$panel" && grep -qF "live" <<<"$panel"; then
+  printf 'ok   %s\n' "workers panel renders a reading with its source"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL workers panel renders a reading with its source\n'
+  printf '%s\n' "$panel" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A worker name with no adapter is a usage error, not an empty table.
+set +e
+(cd "$dir" && "$HANDOFF" quota --worker nosuch >"$dir/qn.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 3 ]] && grep -qF "no adapter for nosuch" "$dir/qn.txt"; then
+  printf 'ok   %s\n' "quota refuses an unknown worker"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL quota refuses an unknown worker: exit %s\n' "$rc"
+  sed 's/^/    /' "$dir/qn.txt"
+  FAIL=$((FAIL + 1))
+fi
+
+# An unknown key is refused rather than written, like every other config key.
+set +e
+(cd "$dir" && "$HANDOFF" config set quota.mode sideways >"$dir/q.txt" 2>&1)
+rc=$?
+set -e
+(cd "$dir" && "$HANDOFF" config set quota.mode live >/dev/null 2>&1)
+(cd "$dir" && "$HANDOFF" config set quota.ttl 90 >/dev/null 2>&1)
+if [[ "$rc" -eq 3 ]] && grep -qF "quota.mode takes local or live" "$dir/q.txt" &&
+  jq -e '.quota.mode == "live" and .quota.ttl == 90' "$dir/.handoff.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "config writes quota.mode and quota.ttl"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL config writes quota.mode and quota.ttl: exit %s\n' "$rc"
+  sed 's/^/    /' "$dir/q.txt" "$dir/.handoff.json"
+  FAIL=$((FAIL + 1))
+fi
+
 if command -v script >/dev/null 2>&1; then
   out="$(printf 'q' | TERM=xterm-256color timeout 30 script -qec \
     "$ROOT/bin/handoff-tui" /dev/null 2>&1 | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"

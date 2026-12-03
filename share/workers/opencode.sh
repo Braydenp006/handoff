@@ -74,3 +74,52 @@ adapter_parse() {
   fi
   return 0
 }
+
+# --- quota -------------------------------------------------------------------
+# OpenCode has no plan windows of its own: the worker is whatever provider the
+# model names. OpenRouter is the one that publishes a documented credit endpoint,
+# so that is the only allowance this adapter can report, and only when its key is
+# in opencode's own auth store. Nothing here guesses at OpenAI or Google billing.
+adapter_quota_probe() {
+  local auth="" key body
+  local candidates=(
+    "${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json"
+    "$HOME/.config/opencode/auth.json"
+  )
+  local c
+  for c in "${candidates[@]}"; do
+    if [[ -f "$c" ]]; then
+      auth="$c"
+      break
+    fi
+  done
+  [[ -n "$auth" ]] || {
+    echo "no opencode auth store (looked in ${candidates[0]})" >&2
+    return 1
+  }
+  key="$(jq -r '.openrouter.key // empty' "$auth" 2>/dev/null)"
+  [[ -n "$key" ]] || {
+    echo "opencode has no openrouter key" >&2
+    return 1
+  }
+  command -v curl >/dev/null 2>&1 || {
+    echo "curl is not on PATH" >&2
+    return 1
+  }
+  body="$(curl -sS -m 10 -H "Authorization: Bearer $key" \
+    https://openrouter.ai/api/v1/credits 2>/dev/null)" || {
+    echo "openrouter did not answer" >&2
+    return 1
+  }
+  printf '%s' "$body" | jq -ce '
+    if (.data.total_credits | type) != "number" then error("no credits in the payload")
+    else
+      {source: "openrouter.ai/api/v1/credits", observed_at: null,
+       windows: [{kind: "prepaid", label: "credits", window_s: null,
+         used_percentage: null, resets_at: null,
+         limit: .data.total_credits, used: .data.total_usage,
+         remaining: ((.data.total_credits - (.data.total_usage // 0)) * 100 | round / 100),
+         unit: "usd", note: "prepaid credits; they have no reset window"}]}
+    end
+  '
+}

@@ -21,11 +21,16 @@ Usage:
                              print one frame as text (tests, pipes, no TTY)
     handoff-tui --json       print the status object it would render
 
+Usage left is drawn from `handoff quota` (the core, never a guess here): a bar,
+the percentage left and when each window resets, on tab 1 and for the selected
+worker on tab 2.
+
 Keys: 1-6 or ←/→ switch views · ↑/↓ move · r refresh · d doctor · p prune ·
 ? what is not built. In Run: enter resolves the plan, y runs it. In Workers:
 d default, e enable/disable, m model, a add, x remove from the config.
 """
 
+import datetime
 import json
 import locale
 import os
@@ -43,13 +48,20 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 # this process without bound.
 LOG_LINES = 4000
 
+# How often the quota object alone is fetched while a view shows it. The core's
+# own ttl decides whether that costs a probe or nothing, so this is only the
+# screen's patience, not a second source of truth.
+QUOTA_REFRESH_S = 30
+
 # Style markers. A view prefixes a line with one, so a single text renderer
 # serves both the screen (marker -> attribute) and --dump (marker stripped).
 S_HEAD, S_OK, S_BAD, S_WARN, S_DIM, S_STRONG = "\x01\x02\x03\x04\x05\x06"
 MARKS = (S_HEAD, S_OK, S_BAD, S_WARN, S_DIM, S_STRONG)
 
-UNICODE = {"rule": "─", "sep": "│", "dot": "·", "ell": "…", "tri": "▸"}
-ASCII = {"rule": "-", "sep": "|", "dot": "-", "ell": "...", "tri": ">"}
+UNICODE = {"rule": "─", "sep": "│", "dot": "·", "ell": "…", "tri": "▸",
+           "full": "█", "empty": "░"}
+ASCII = {"rule": "-", "sep": "|", "dot": "-", "ell": "...", "tri": ">",
+         "full": "#", "empty": "."}
 
 
 _ASCII_ONLY = None
@@ -303,6 +315,116 @@ def when(stamp):
     return text[:16] if text else "-"
 
 
+def iso_epoch(stamp):
+    """Epoch seconds for an ISO-8601 stamp, or None.
+
+    A timezone is never invented: an offset in the stamp is honoured, and a stamp
+    that cannot be parsed yields None so the caller prints nothing rather than a
+    guess. Both the fraction and the offset are optional in what providers send.
+    """
+    text = (stamp or "").strip()
+    if not text:
+        return None
+    text = text.replace("Z", "+00:00")
+    try:
+        return datetime.datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        pass
+    head, _sep, tail = text.partition(".")
+    offset = ""
+    for i, ch in enumerate(tail):
+        if ch in "+-":
+            offset = tail[i:]
+            break
+    if not tail:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(head + offset).timestamp()
+    except ValueError:
+        return None
+
+
+def countdown(seconds_left):
+    """A countdown, or why there is not one."""
+    if seconds_left is None:
+        return ""
+    if seconds_left < 0:
+        return "rolled over"
+    total = int(seconds_left)
+    if total >= 86400:
+        return f"{total // 86400}d {total % 86400 // 3600}h"
+    if total >= 3600:
+        return f"{total // 3600}h {total % 3600 // 60}m"
+    if total >= 60:
+        return f"{total // 60}m"
+    return f"{total}s"
+
+
+def bar(left, width=20):
+    """A bar for a percentage left. Unknown is not zero: it gets no fill."""
+    if left is None:
+        return "-" * width
+    share = max(0.0, min(100.0, float(left))) / 100.0
+    filled = int(round(share * width))
+    g = glyphs()
+    return g["full"] * filled + g["empty"] * (width - filled)
+
+
+def window_left(window):
+    """Percent left in one window, or None when the source gave no percentage."""
+    value = window.get("remaining_percentage")
+    if value is None:
+        used = window.get("used_percentage")
+        value = None if used is None else 100.0 - float(used)
+    try:
+        return max(0.0, min(100.0, float(value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def window_reset(window):
+    """How long until this window resets, from its own timestamp.
+
+    Recomputed on every frame, so the countdown moves while the reading does not
+    have to be fetched again.
+    """
+    stamp = iso_epoch(window.get("resets_at"))
+    if stamp is not None:
+        return stamp - time.time()
+    value = window.get("resets_in_s")
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def age_label(worker):
+    """How old this reading is, from its own stamp, in words."""
+    stamp = worker.get("observed_epoch")
+    try:
+        age = time.time() - float(stamp)
+    except (TypeError, ValueError):
+        return "age unknown"
+    if age < 90:
+        return "live"
+    if age < 5400:
+        return f"{int(age // 60)}m ago"
+    if age < 172800:
+        return f"{int(age // 3600)}h ago"
+    return f"{int(age // 86400)}d ago"
+
+
+def quota_severity(left):
+    """Colour by what is left, and never colour an unknown as if it were fine."""
+    if left is None:
+        return S_DIM
+    if left >= 50:
+        return S_OK
+    if left >= 10:
+        return S_WARN
+    return S_BAD
+
+
 def section(title, width=100):
     """A section rule that fills the row, so the eye lands on the section."""
     rule = glyphs()["rule"]
@@ -440,6 +562,108 @@ def doctor_summary(diag):
             f"{diag.get('warnings', 0)} warning(s)")
 
 
+# --- quota ------------------------------------------------------------------
+
+def quota_of(doc, state):
+    """The quota object to render.
+
+    The TUI refreshes only this object on its own timer (it is the one thing that
+    changes while you watch), so a fresher copy in the state wins over the one
+    inside the status object. Both come from `handoff quota --json`.
+    """
+    live = (state or {}).get("quota")
+    if live:
+        return live
+    return (doc or {}).get("quota") or {}
+
+
+def quota_section(quota, width=100):
+    """One row per window: the bar, the percentage left, and when it resets."""
+    workers = quota.get("workers") or []
+    lines = ["", section("quota", width)]
+    if not workers:
+        return lines + [S_DIM + "    handoff quota reported nothing"]
+
+    bar_width = 20 if width >= 92 else (14 if width >= 76 else 8)
+    rows = []
+    for worker in workers:
+        name = worker.get("name") or "?"
+        windows = worker.get("windows") or []
+        if not windows:
+            # A gap is a fact here, not a blank: name it and move on.
+            rows.append((S_DIM, [name, "-" * bar_width, "-", "-", "-",
+                                 clip(worker.get("reason") or "no quota source",
+                                      max(14, min(38, width - 52)))]))
+            continue
+        age = age_label(worker)
+        for window in windows:
+            left = window_left(window)
+            if left is None and window.get("unit") == "usd" and \
+                    window.get("remaining") is not None:
+                amount = f"${float(window['remaining']):.2f}"
+                rows.append((S_DIM, [name, "-" * bar_width, amount, "-",
+                                     "no reset window", age]))
+                continue
+            reset = window_reset(window)
+            rows.append((quota_severity(left), [
+                name,
+                bar(left, bar_width),
+                "n/a" if left is None else f"{left:.0f}%",
+                window.get("label") or "window",
+                ("no reset time" if reset is None
+                 else ("rolled over" if reset < 0 else countdown(reset))),
+                age,
+            ]))
+    lines += table(["worker", "left", "%", "window", "resets in", "reading"],
+                   rows, aligns="lllrll", width=width)
+    mode = quota.get("mode") or "local"
+    ttl = quota.get("ttl")
+    hint = ("live probes on" if mode == "live"
+            else "on-disk readings; quota.mode=live in .handoff.json turns probes on")
+    lines += [S_DIM + f"    {hint}" +
+              (f" {glyphs()['dot']} refresh {ttl}s" if ttl else "")]
+    return lines
+
+
+def worker_quota(name, quota, width=100):
+    """The selected worker's allowance in full, with where the number came from."""
+    worker = next((w for w in (quota.get("workers") or [])
+                   if w.get("name") == name), None)
+    lines = ["", section(f"{name} quota", width)]
+    if worker is None:
+        return lines + [S_DIM + "    handoff quota has no entry for this worker"]
+    windows = worker.get("windows") or []
+    if not windows:
+        # A gap is not a zero: there is no reading to be fresh or stale.
+        lines += facts([("source", "none"),
+                        ("reading", "nothing published")], width, label=9)
+        return lines + [S_DIM + "    "
+                        + clip(worker.get("reason") or "no quota source", width - 6)]
+    lines += facts([("source", worker.get("source") or "none"),
+                    ("reading", age_label(worker)
+                     + (" (stale)" if worker.get("stale") else ""))],
+                   width, label=9)
+    for window in windows:
+        left = window_left(window)
+        reset = window_reset(window)
+        part = bar(left, 20) + " "
+        part += "n/a" if left is None else f"{left:.0f}% left"
+        part += f" {glyphs()['dot']} {window.get('label') or 'window'}"
+        if reset is not None:
+            part += (f" {glyphs()['dot']} " +
+                     ("reset passed" if reset < 0
+                      else "resets in " + countdown(reset)))
+        if window.get("limit") is not None:
+            part += (f" {glyphs()['dot']} {window.get('remaining')}"
+                     f"/{window.get('limit')} {window.get('unit') or ''}").rstrip()
+        lines.append(quota_severity(left) + "    " + part)
+        if window.get("note"):
+            lines.append(S_DIM + "      " + clip(window["note"], width - 8))
+    if worker.get("reason"):
+        lines += [S_DIM + "    " + clip(worker["reason"], width - 6)]
+    return lines
+
+
 # --- views -------------------------------------------------------------------
 
 def view_overview(doc, state=None, width=100):
@@ -449,6 +673,7 @@ def view_overview(doc, state=None, width=100):
     usage = doc.get("usage") or {}
     diag = doc.get("diagnostics") or {}
     workers = doc.get("workers") or []
+    quota = quota_of(doc, state)
     groups = usage.get("groups") or []
     totals = usage.get("totals") or {}
     cost = usage.get("cost") or {}
@@ -501,6 +726,8 @@ def view_overview(doc, state=None, width=100):
     lines += [S_DIM + "    * marks the default worker "
                     f"{glyphs()['dot']} tab 2 manages them {glyphs()['dot']} "
                     "tab 4 runs a brief"]
+
+    lines += quota_section(quota, width)
 
     lines += ["", section("usage", width)]
     if not groups:
@@ -626,6 +853,7 @@ def view_workers(doc, state=None, width=100):
             f"{branch_short(r.get('branch'), 18)} {'PASS' if (r.get('acceptance') or '').startswith('PASS') else 'FAIL'}"
             for r in mine))]
     lines += facts(pairs, width)
+    lines += worker_quota(name, quota_of(doc, state), width)
     lines += ["", S_DIM + "    credentials stay in the worker's own CLI; "
                           "handoff never stores them"]
     lines += [S_DIM + "    d set default · e enable/disable · m set model · "
@@ -708,9 +936,10 @@ def view_planned(doc, state=None, width=100):
         "                  Needs the benchmark runner and a price table.",
         "  Wizard          `handoff init` step by step, resumable and idempotent.",
         "                  Today init writes the config and doctor checks it.",
-        "  Quotas          per-worker quota and reset windows. No CLI reports it,",
-        "                  so a number here would be invented.",
         "",
+        "  Quotas are built: see the quota section of tab 1 (and tab 2 for the",
+        "  selected worker). It shows only what a CLI actually reports, so agy,",
+        "  vibe, copilot and opencode say so instead of drawing a number.",
         S_DIM + "    Next in the design: the benchmark runner, then its comparison",
         S_DIM + "    view, then the wizard.",
     ]
@@ -823,12 +1052,46 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
 
     state = {"doc": None, "error": None, "view": 0, "offset": 0, "message": "",
              "rows": 20, "worker": 0, "run": new_run(initial_brief), "style": None,
-             "confirm_remove": ""}
+             "confirm_remove": "", "quota": None, "quota_at": 0.0,
+             "quota_thread": None}
 
     def load():
         state["doc"], state["error"] = status()
+        # status carries the same quota object; adopting it keeps the timer and
+        # the screen from disagreeing after a manual refresh.
+        state["quota"] = (state["doc"] or {}).get("quota") or state.get("quota")
+        state["quota_at"] = time.time()
         if VIEWS[state["view"]] not in ("Run", "Workers"):
             state["offset"] = 0
+
+    def refresh_quota():
+        """Fetch the quota object alone, on a timer.
+
+        A percentage and a countdown move while the screen is open. Reloading the
+        whole status object for that would re-run doctor and git every thirty
+        seconds, so this asks the one command that has the numbers and leaves the
+        rest of the frame alone. Nothing is computed here: the core decides what
+        counts as a reading and how old it is.
+        """
+        if VIEWS[state["view"]] not in ("Overview", "Workers"):
+            return
+        if time.time() - state.get("quota_at", 0) < QUOTA_REFRESH_S:
+            return
+        thread = state.get("quota_thread")
+        if thread is not None and thread.is_alive():
+            return
+
+        def work():
+            code, out, _err = handoff("quota", "--json", timeout=120)
+            if code == 0 and out.strip():
+                try:
+                    state["quota"] = json.loads(out)
+                except json.JSONDecodeError:
+                    pass
+            state["quota_at"] = time.time()
+
+        state["quota_thread"] = threading.Thread(target=work, daemon=True)
+        state["quota_thread"].start()
 
     def init_style():
         """The terminal's own colours, on its own background.
@@ -1152,7 +1415,9 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
         load()
         while True:
             # While a worker runs, wake up every 200ms so the log keeps moving.
-            screen.timeout(200 if run_is_busy(state) else -1)
+            # Idle, wake up once a second: the reset countdowns are drawn from
+            # their own timestamps, so a still screen would still be a stale one.
+            screen.timeout(200 if run_is_busy(state) else 1000)
             run = state["run"]
             if run["stage"] == "done" and not run["reloaded"]:
                 run["reloaded"] = True
@@ -1161,6 +1426,8 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
             frame(screen)
             key = screen.getch()
             if key == -1:
+                # A tick, not a keystroke: nothing to handle but the clock.
+                refresh_quota()
                 continue
             view = VIEWS[state["view"]]
             if view == "Workers" and worker_keys(screen, key):

@@ -82,3 +82,11 @@ adapter_parse() {
   fi
   return 0
 }
+
+# --- quota -------------------------------------------------------------------
+# Vibe reports what a run cost (export.json), never how much of a plan is left:
+# there is no window, credit or reset surface in the CLI or on disk. So this is a
+# stated gap rather than a number nobody published.
+adapter_quota() {
+  printf '%s' '{"reason": "vibe reports per-run cost, not plan windows"}'
+}

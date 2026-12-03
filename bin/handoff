@@ -55,6 +55,7 @@ usage() {
 Usage: handoff [tui]                 open the management interface (a terminal)
        handoff <task-file> [options]  run one brief
        handoff status [--json]
+       handoff quota [--json] [--live] [--refresh] [--worker NAME]
        handoff config [<action>]      read or edit .handoff.json
        handoff report [--json] [--since DATE] [--fails] [--top N]
        handoff doctor [--json]
@@ -74,6 +75,12 @@ Subcommands:
                         for a brief and runs it only if you confirm.
   status                one object describing this repo: config, workers, git,
                         worktrees, usage and diagnostics. The TUI reads it.
+  quota                 how much of each worker's allowance is left, from what the
+                        CLI itself reports: a bar, the percentage left and when
+                        the window resets. --live asks the provider (also enabled
+                        by quota.mode=live in .handoff.json); --refresh ignores a
+                        cached reading. A worker with no published source says so
+                        rather than showing a number.
   report                use the run log (handoff-report): pass rate, tokens, cost.
   doctor                check git, jq, the config, the worker CLI, the hooks
                         and the .gitignore rule in one pass, before spending
@@ -94,6 +101,7 @@ Subcommands:
                           handoff config enable|disable <name>
                         Keys: default_worker, branch_prefix, timeouts.*,
                         continue.*, warnings.*, preflight.*,
+                        quota.mode, quota.ttl,
                         workers.<name>.{model,command,provider,effort,
                         max_turns,max_price,enabled}
 
@@ -403,6 +411,19 @@ cmd_doctor() {
     fi
   fi
 
+  # Quota is a reporting surface, never a precondition for a run, so this check
+  # records rather than judges: it says which workers can show an allowance.
+  local quota_doc="" quota_have=0 quota_all=0 quota_mode="local"
+  quota_doc="$("$BIN_DIR/handoff" quota --json 2>/dev/null || true)"
+  if [[ -n "$quota_doc" ]]; then
+    quota_have="$(printf '%s' "$quota_doc" | jq -r '[.workers[] | select(.available)] | length' 2>/dev/null || echo 0)"
+    quota_all="$(printf '%s' "$quota_doc" | jq -r '.workers | length' 2>/dev/null || echo 0)"
+    quota_mode="$(printf '%s' "$quota_doc" | jq -r '.mode // "local"' 2>/dev/null || echo local)"
+    record ok "quota" "$quota_have of $quota_all worker(s) report an allowance ($quota_mode)"
+  else
+    record warn "quota" "handoff quota printed nothing"
+  fi
+
   if [[ -f "$SHARE_DIR/report.schema.json" ]]; then
     record ok "report schema" "$SHARE_DIR"
   else
@@ -596,6 +617,329 @@ cmd_init() {
   fi
 }
 
+# --- quota -------------------------------------------------------------------
+# What each worker CLI says about its own remaining allowance, and nothing else.
+#
+# Three rules, and they are why this lives in the core rather than the TUI:
+#
+#   1. A number is only ever reported from a source that published it. An adapter
+#      that cannot read one says so; the bar is absent, not estimated.
+#   2. Offline first. `adapter_quota` reads files the CLI already wrote. A probe
+#      (`adapter_quota_probe`) needs quota.mode = live or --live, because it spends
+#      a request and reads the CLI's own stored credential.
+#   3. Every reading carries observed_at and its age. A percentage from three hours
+#      ago shown as if it were current would be the one lie this project refuses.
+
+# Normalise an adapter's snapshot: clamp percentages, derive what follows from
+# them, and never let a string masquerade as a number.
+QUOTA_NORMALIZE='
+  def num: if type == "number" then . elif type == "string" then (tonumber? // null) else null end;
+  def win:
+    { kind: (.kind // "rolling"),
+      label: (.label // "window"),
+      window_s: (.window_s | num),
+      used_percentage: ((.used_percentage | num) as $u
+                        | if $u == null then null
+                          else ([$u, 0] | max | if . > 100 then 100 else . end) end),
+      resets_at: (.resets_at // null),
+      limit: (.limit | num), used: (.used | num), remaining: (.remaining | num),
+      unit: (.unit // null), note: (.note // null) }
+    | .remaining_percentage = (if .used_percentage == null then null
+                               else (((100 - .used_percentage) * 100 | round) / 100) end);
+  { source: (.source // null), observed_at: (.observed_at // null),
+    reason: (.reason // null),
+    windows: ((.windows // []) | map(win)) }'
+
+# Run one optional adapter hook. Its exit code is the interface: 4 means the
+# adapter has no such hook, which is a stated gap and not a failure.
+quota_hook() { # <file> <hook> <seconds>
+  timeout "$3" bash -c '
+    source "$1" >/dev/null 2>&1 || exit 3
+    declare -F "$2" >/dev/null 2>&1 || exit 4
+    "$2"' handoff-quota "$1" "$2"
+}
+
+# One worker's entry, in its own subshell so that one slow probe cannot hold the
+# rest of the table back. It writes a quota object (possibly only a reason).
+quota_worker() { # <name> <adapter file> <out file>
+  local name="$1" file="$2" out="$3"
+  local entry="" raw="" rc=0 at="" epoch="" source="" note="" local_raw=""
+
+  if [[ "$QuotaRefresh" -eq 0 && -f "$QuotaCache" ]]; then
+    entry="$(jq -c --arg w "$name" --argjson now "$QuotaNow" --argjson ttl "$QuotaTtl" \
+      '.workers[$w] // empty | select((.observed_epoch // 0) + $ttl > $now)' \
+      "$QuotaCache" 2>/dev/null || true)"
+    if [[ -n "$entry" ]]; then
+      printf '%s' "$entry" | jq -c '. + {cached: true}' >"$out"
+      return 0
+    fi
+  fi
+
+  if [[ "$QuotaLive" -eq 1 ]]; then
+    # The assignment is guarded: a hook that exits 4 (no such hook) or 124
+    # (timeout) is a normal answer, not an error that should end the subshell.
+    rc=0
+    raw="$(quota_hook "$file" adapter_quota_probe 20 2>/dev/null)" || rc=$?
+    if [[ "$rc" -eq 0 && -n "$raw" ]]; then
+      source="probe"
+    else
+      raw=""
+      if [[ "$rc" -eq 4 ]]; then
+        # No probe is not a failure: the adapter simply reports from disk, and
+        # its own reason (if it has one) is the better sentence.
+        note=""
+      else
+        # Keep what the probe said, so a 401 reads as a 401, not as "unknown".
+        # pipefail makes the pipeline inherit the hook's failure, so it needs
+        # its own guard: the message is the point, not the exit code.
+        note="$(quota_hook "$file" adapter_quota_probe 20 2>&1 >/dev/null |
+          head -1 | cut -c1-160)" || true
+        [[ -n "$note" ]] || note="the live probe failed"
+      fi
+    fi
+  fi
+  if [[ -z "$raw" ]]; then
+    rc=0
+    local_raw="$(quota_hook "$file" adapter_quota 6 2>/dev/null)" || rc=$?
+    if [[ "$rc" -eq 0 && -n "$local_raw" ]]; then
+      raw="$local_raw"
+      source="local"
+    fi
+  fi
+
+  if [[ -z "$raw" ]]; then
+    entry="$(jq -nc --arg r "${note:-no quota source}" \
+      '{source: null, observed_at: null, reason: $r, windows: []}')"
+  else
+    entry="$(printf '%s' "$raw" | jq -c "$QUOTA_NORMALIZE" 2>/dev/null || true)"
+    if [[ -z "$entry" ]]; then
+      entry="$(jq -nc '{source: null, observed_at: null, windows: [],
+        reason: "the adapter printed something that is not a quota object"}')"
+    fi
+    # A probe just ran, so its reading is now; a file reader carries its own stamp.
+    at="$(printf '%s' "$entry" | jq -r '.observed_at // empty')"
+    if [[ "$source" == "probe" || -z "$at" ]]; then
+      at="$(date -u -d "@$QuotaNow" +%Y-%m-%dT%H:%M:%SZ)"
+      entry="$(printf '%s' "$entry" | jq -c --arg at "$at" '.observed_at = $at')"
+    fi
+    # A probe wins over an old file, but a failed probe must not hide the file.
+    if [[ "$source" == "local" && -n "$note" ]]; then
+      entry="$(printf '%s' "$entry" | jq -c --arg n "$note" \
+        '.reason = ("live probe failed: " + $n + "; showing the on-disk reading")')"
+    fi
+  fi
+
+  at="$(printf '%s' "$entry" | jq -r '.observed_at // empty')"
+  epoch=""
+  [[ -n "$at" ]] && epoch="$(date -u -d "$at" +%s 2>/dev/null || true)"
+  printf '%s' "$entry" | jq -c --argjson e "${epoch:-$QuotaNow}" \
+    '. + {observed_epoch: $e}' >"$out"
+  return 0
+}
+
+# Fill the derived fields every rendering needs: how old the reading is, and how
+# long until the window resets. Both are recomputed from the timestamp, so a bar
+# drawn twice a second never shows a countdown that has stopped.
+QUOTA_DERIVE='
+  def epoch: (. // "" | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z"));
+  map(. + {age_s: (if .observed_epoch == null then null else ($now - .observed_epoch) end)})
+  | map(. + {
+      stale: (.age_s != null and .age_s > $ttl),
+      windows: (.windows | map(
+        . + {resets_in_s: (if .resets_at == null then null
+                           else ((.resets_at | epoch | fromdateiso8601?) as $t
+                                 | if $t == null then null else ($t - $now) end) end)}))})'
+
+cmd_quota() {
+  local json=0 only=""
+  QuotaLive=0
+  QuotaRefresh=0
+  QuotaMode="local"
+  QuotaTtl=60
+  QuotaNow="$(date +%s)"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --json)
+      json=1
+      shift
+      ;;
+    --live)
+      QuotaLive=1
+      shift
+      ;;
+    --local)
+      QuotaLive=0
+      QuotaMode="local"
+      shift
+      ;;
+    --refresh)
+      QuotaRefresh=1
+      shift
+      ;;
+    --worker)
+      only="${2:?--worker needs a worker name}"
+      shift 2
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: quota takes --json, --live, --local, --refresh, --worker and --help (got: $1)" >&2
+      exit 3
+      ;;
+    esac
+  done
+
+  local repo="" cfg="" cfg_valid=false
+  repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  if [[ -n "$repo" && -f "$repo/.handoff.json" ]] && jq -e . "$repo/.handoff.json" >/dev/null 2>&1; then
+    cfg="$repo/.handoff.json"
+    cfg_valid=true
+  fi
+
+  if [[ "$cfg_valid" == true ]]; then
+    QuotaMode="$(jq -r '.quota.mode // "local"' "$cfg")"
+    QuotaTtl="$(jq -r '.quota.ttl // 60' "$cfg")"
+  fi
+  [[ "$QuotaTtl" =~ ^[0-9]+$ ]] || QuotaTtl=60
+  # --local was passed explicitly: it wins over the config.
+  if [[ "$QuotaLive" -eq 0 && "$QuotaMode" == "live" ]]; then QuotaLive=1; fi
+
+  if [[ -n "$repo" ]]; then
+    QuotaCache="$repo/.handoff/quota.json"
+  else
+    QuotaCache="${XDG_CACHE_HOME:-$HOME/.cache}/handoff/quota.json"
+  fi
+
+  if [[ -n "$only" && ! -f "$SHARE_DIR/workers/$only.sh" ]]; then
+    echo "error: no adapter for $only" >&2
+    echo "       available: $(cd "$SHARE_DIR/workers" 2>/dev/null && ls *.sh 2>/dev/null | sed 's/[.]sh$//' | paste -sd' ')" >&2
+    exit 3
+  fi
+
+  local tmp
+  tmp="$(mktemp -d)"
+  local f name
+  local names=()
+  for f in "$SHARE_DIR"/workers/*.sh; do
+    [[ -f "$f" ]] || continue
+    name="$(basename "$f" .sh)"
+    [[ -n "$only" && "$name" != "$only" ]] && continue
+    names+=("$name")
+    quota_worker "$name" "$f" "$tmp/$name.json" &
+  done
+  wait
+
+  local entries='[]' entry provider model command installed enabled configured
+  for name in "${names[@]}"; do
+    [[ -s "$tmp/$name.json" ]] || continue
+    provider="$(source "$SHARE_DIR/workers/$name.sh" >/dev/null 2>&1; printf '%s' "${adapter_provider:-}")"
+    model=""
+    command=""
+    configured=false
+    enabled=true
+    if [[ "$cfg_valid" == true ]]; then
+      model="$(jq -r --arg w "$name" '.workers[$w].model // empty' "$cfg")"
+      command="$(jq -r --arg w "$name" '.workers[$w].command // empty' "$cfg")"
+      [[ "$(jq -r --arg w "$name" '.workers | has($w)' "$cfg")" == "true" ]] && configured=true
+      [[ "$(jq -r --arg w "$name" 'if .workers[$w].enabled == false then "false" else "true" end' "$cfg")" == "false" ]] && enabled=false
+    fi
+    installed=false
+    command -v "${command:-$name}" >/dev/null 2>&1 && installed=true
+    entry="$(jq -c --arg n "$name" --arg p "$provider" --arg m "$model" \
+      --argjson i "$installed" --argjson e "$enabled" --argjson c "$configured" \
+      '. + {name: $n, provider: (if $p == "" then null else $p end),
+            model: (if $m == "" then null else $m end),
+            installed: $i, enabled: $e, configured: $c,
+            available: ((.windows | length) > 0)}' "$tmp/$name.json")"
+    entries="$(jq -c --argjson e "$entry" '. + [$e]' <<<"$entries")"
+  done
+  rm -rf "$tmp"
+
+  # Remember what was read: a repaint inside the ttl costs nothing, and a dead
+  # endpoint is not hammered. Failures are cached too, with their reason.
+  if mkdir -p "$(dirname "$QuotaCache")" 2>/dev/null; then
+    local base=""
+    [[ -f "$QuotaCache" ]] && base="$(cat "$QuotaCache" 2>/dev/null || true)"
+    [[ -n "$base" ]] || base='{"version":1,"workers":{}}'
+    if printf '%s' "$entries" | jq -c --argjson base "$base" '
+        (map(select(.cached != true))
+         | map({key: .name, value: (del(.cached))}) | from_entries) as $add
+        | $base | .version = 1 | .workers = ((.workers // {}) + $add)' \
+      >"$QuotaCache.tmp" 2>/dev/null; then
+      mv "$QuotaCache.tmp" "$QuotaCache" 2>/dev/null || rm -f "$QuotaCache.tmp"
+    else
+      rm -f "$QuotaCache.tmp"
+    fi
+  fi
+
+  local doc
+  doc="$(printf '%s' "$entries" |
+    jq -c --argjson ttl "$QuotaTtl" --argjson now "$QuotaNow" "$QUOTA_DERIVE" |
+    jq -c --argjson now "$QuotaNow" --argjson ttl "$QuotaTtl" \
+      --arg mode "$([[ "$QuotaLive" -eq 1 ]] && printf live || printf local)" \
+      --arg cache "$QuotaCache" '
+      {generated_at: ($now | todate), mode: $mode, ttl: $ttl,
+       cache: $cache, workers: .}')"
+
+  if [[ "$json" -eq 1 ]]; then
+    printf '%s\n' "$doc"
+    return 0
+  fi
+  quota_text "$doc"
+}
+
+# The CLI rendering. Bars here are ASCII on purpose: this output is often piped or
+# read on a console whose encoding the script cannot check. The TUI draws blocks
+# when the terminal can encode them.
+quota_text() {
+  local doc="$1" count
+  count="$(printf '%s' "$doc" | jq -r '.workers | length')"
+  if [[ "$count" -eq 0 ]]; then
+    printf 'no workers found in %s/workers\n' "$SHARE_DIR"
+    return 0
+  fi
+  printf '%-8s %-10s %-40s %-20s %s\n' WORKER PROVIDER ALLOWANCE RESET READING
+  printf '%s' "$doc" | jq -r '
+    def dur($s): if $s >= 86400 then "\($s / 86400 | floor)d\(($s % 86400) / 3600 | floor)h"
+      elif $s >= 3600 then "\($s / 3600 | floor)h\(($s % 3600) / 60 | floor)m"
+      elif $s >= 60 then "\($s / 60 | floor)m"
+      else "\($s | floor)s" end;
+    def ago($s): if $s == null then "age unknown"
+      elif $s < 90 then "just now"
+      elif $s < 5400 then "\($s / 60 | floor)m ago"
+      elif $s < 172800 then "\($s / 3600 | floor)h ago"
+      else "\($s / 86400 | floor)d ago" end;
+    .workers[]
+    | . as $w
+    | if .available then
+        (.windows[] | . as $win
+         | (if $win.used_percentage == null then ["-" * 20, "n/a"]
+            else (($win.remaining_percentage | round) as $left
+                  | ([($left / 5 | floor), 0] | max) as $fill
+                  | [("#" * $fill) + ("-" * (20 - $fill)), "\($left)% left"]) end) as $bar
+         | [$w.name,
+            ($w.provider // "-"),
+            "\($bar[0]) \($bar[1]) \($win.label)",
+            (if $win.resets_in_s == null then "no reset time given"
+             elif $win.resets_in_s < 0 then "window rolled over"
+             else "resets in " + dur($win.resets_in_s) end),
+            ([ago($w.age_s),
+              (if $w.stale then "stale" else "fresh" end),
+              (if $win.unit == "usd" and $win.remaining != null
+                 then "\($win.remaining) usd left" else empty end)]
+             | join(" \u00b7 "))] | @tsv)
+      else
+        [$w.name, ($w.provider // "-"), "-- no quota source",
+         ((.reason // "unknown") | gsub("\t"; " ")), ""] | @tsv
+      end' |
+    while IFS=$'\t' read -r worker provider allowance reset reading; do
+      printf '%-8s %-10s %-40s %-20s %s\n' "$worker" "$provider" \
+        "${allowance:0:40}" "${reset:0:20}" "$reading" | sed 's/[[:space:]]*$//'
+    done
+}
+
 # status: the shared interface every interface reads. The TUI must not
 # reimplement any of this, so it asks for this object and shells out for actions.
 cmd_status() {
@@ -697,6 +1041,13 @@ cmd_status() {
   diagnostics="$("$BIN_DIR/handoff" doctor --json 2>/dev/null || true)"
   [[ -n "$diagnostics" ]] || diagnostics='null'
 
+  # The same object `handoff quota --json` prints: one aggregation, two
+  # renderings. It honours the cache ttl, so a repaint is free and a probe is not
+  # repeated once a second.
+  local quota='null'
+  quota="$("$BIN_DIR/handoff" quota --json 2>/dev/null || true)"
+  [[ -n "$quota" ]] || quota='null'
+
   local config_json='null'
   if [[ "$cfg_valid" == true ]]; then
     config_json="$(jq -c '{path: "'"$cfg"'", exists: true, valid: true,
@@ -720,6 +1071,7 @@ cmd_status() {
     --arg version "$version" --arg repo "$repo" \
     --argjson config "$config_json" --argjson git "$git_json" \
     --argjson usage "$usage" --argjson diagnostics "$diagnostics" \
+    --argjson quota "$quota" \
     --argjson workers "$(printf '%s' "$workers_tsv" | jq -Rn '
       [inputs | select(length > 0) | split("\u001f")
        | {name: .[0], provider: (.[1] // ""), command: .[2], installed: (.[3] == "true"),
@@ -729,7 +1081,7 @@ cmd_status() {
     '{version: $version,
       repo: (if $repo == "" then null else $repo end),
       config: $config, workers: $workers, git: $git,
-      usage: $usage, diagnostics: $diagnostics}')"
+      usage: $usage, quota: $quota, diagnostics: $diagnostics}')"
 
   if [[ "$json" -eq 1 ]]; then
     printf '%s\n' "$doc"
@@ -893,6 +1245,18 @@ cmd_config() {
     preflight.max_read_only)
       write_cfg --argjson v "$(number "$value" preflight.max_read_only)" '.preflight.max_read_only = $v'
       ;;
+    quota.mode)
+      case "$value" in
+      local | live) write_cfg --arg v "$value" '.quota.mode = $v' ;;
+      *)
+        echo "error: quota.mode takes local or live, got: $value" >&2
+        exit 3
+        ;;
+      esac
+      ;;
+    quota.ttl)
+      write_cfg --argjson v "$(number "$value" quota.ttl)" '.quota.ttl = $v'
+      ;;
     workers.*.model | workers.*.command | workers.*.provider | workers.*.effort | \
       workers.*.max_turns | workers.*.max_price | workers.*.enabled)
       # Three declarations, not one: under `set -u`, `local a=.. b=$a` expands
@@ -938,7 +1302,7 @@ cmd_config() {
       echo "       keys: default_worker, branch_prefix, timeouts.worker, timeouts.accept," >&2
       echo "             continue.rounds, continue.budget, warnings.files," >&2
       echo "             warnings.cache_read_tokens, preflight.max_lines," >&2
-      echo "             preflight.max_read_only," >&2
+      echo "             preflight.max_read_only, quota.mode, quota.ttl," >&2
       echo "             workers.<name>.{model,command,provider,effort,max_turns,max_price,enabled}" >&2
       exit 3
       ;;
@@ -1138,6 +1502,12 @@ if [[ $# -gt 0 ]]; then
     SUBCOMMAND=status
     shift
     cmd_status "$@"
+    exit $?
+    ;;
+  quota)
+    SUBCOMMAND=quota
+    shift
+    cmd_quota "$@"
     exit $?
     ;;
   report)

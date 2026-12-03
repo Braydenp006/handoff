@@ -52,3 +52,12 @@ adapter_cap() {
     "$RUN_DIR/last-run.stderr" "$RUN_DIR/last-run.json" 2>/dev/null || return 1
   printf 'time limit'
 }
+
+# --- quota -------------------------------------------------------------------
+# agy keeps its allowance to itself: the CLI refreshes it over gRPC
+# (fetchQuotaStatus / retrieveUserQuotaSummary) for its own /usage screen and
+# writes neither the numbers nor a reset time to disk. Reading them would mean
+# reimplementing a private protocol, so this is a stated gap.
+adapter_quota() {
+  printf '%s' '{"reason": "agy shows quota only in its own /usage screen"}'
+}

@@ -24,6 +24,50 @@ the file must define:
 | `adapter_args` | function | set the `ARGS` array for one round |
 | `adapter_parse` | function | write the canonical `last-run.json` (no-op if stdout is already it) |
 | `adapter_cap` | function | optional: print the cap name if this round stopped on one |
+| `adapter_quota` | function | optional: print what this CLI says is left, read from disk |
+| `adapter_quota_probe` | function | optional: same object, but asking the provider over the network |
+
+## Quota hooks
+
+`handoff quota` (and the TUI's quota section) calls these. Both are optional: an
+adapter without them is a worker with no published allowance, which is a stated
+gap and not an error. Each prints **one JSON object** and nothing else:
+
+```json
+{
+  "source": "where this came from, in a few words",
+  "observed_at": "2026-12-03T10:00:00Z",
+  "reason": null,
+  "windows": [
+    {
+      "kind": "rolling",          // rolling | monthly | prepaid
+      "label": "5h",
+      "window_s": 18000,
+      "used_percentage": 37.0,    // null when the source gives no percentage
+      "resets_at": "2026-12-03T15:00:00Z",
+      "limit": null, "used": null, "remaining": null, "unit": null,
+      "note": "as of the last token_count event"
+    }
+  ]
+}
+```
+
+`{"reason": "..."}` with no windows is the honest answer for a CLI that
+publishes nothing. The harness fills `remaining_percentage`, `age_s`, `stale`,
+`resets_in_s` and the worker's own config facts, so an adapter never computes
+them. Rules that matter:
+
+- **`adapter_quota` reads files, never the network.** `codex.sh` reads its own
+  rollout JSONL; `claude.sh` reads the last `rate_limit_info` it logged.
+- **`adapter_quota_probe` is only called when quota mode is `live`** (`--live`
+  or `quota.mode` in `.handoff.json`), because it spends a request. If it uses
+  the CLI's stored credential, read it, pass it as a header, and never print it:
+  a failure belongs on stderr as one sentence.
+- **Exit 0 with output, or non-zero with a message.** Exit codes 3/4 mean "no
+  such hook" and are treated as a gap, and a failed probe falls back to the
+  on-disk reading with the failure as its `reason`.
+- Timestamps are ISO-8601 with a `Z` or an offset. Nothing is invented: an
+  unknown percentage stays `null` and the bar is not drawn.
 
 ## Globals the harness provides
 

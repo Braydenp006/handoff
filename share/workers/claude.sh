@@ -63,3 +63,120 @@ adapter_parse() {
   fi
   return 0
 }
+
+# --- quota -------------------------------------------------------------------
+# Two sources, and they are not equivalent:
+#
+#   adapter_quota        offline. Claude Code writes rate_limit_info (resetsAt as
+#                        epoch seconds, rateLimitType) only when a limit is
+#                        actually hit, so this gives a reset time and no
+#                        percentage. Read-only, no credential.
+#   adapter_quota_probe  live. The OAuth usage endpoint returns utilisation and
+#                        resets_at for both windows, which is exactly what
+#                        /usage shows. Undocumented, so a failure is reported and
+#                        never guessed at.
+adapter_quota() {
+  local dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" f item best=""
+  [[ -d "$dir" ]] || return 0
+  # A limit hit older than two weeks says nothing about the current window, so
+  # only recent files are searched, and grep picks them before jq parses them.
+  while IFS= read -r f; do
+    item="$(jq -c -R 'fromjson? | select(.timestamp? != null)
+      | select((.quotaLimits? // .apiErrorParams.rate_limit_info?) != null)
+      | {at: .timestamp, info: (.quotaLimits // .apiErrorParams.rate_limit_info)}' \
+      "$f" 2>/dev/null | tail -1)"
+    [[ -n "$item" ]] || continue
+    if [[ -z "$best" ]] ||
+      [[ "$(printf '%s' "$item" | jq -r '.at')" > "$(printf '%s' "$best" | jq -r '.at')" ]]; then
+      best="$item"
+    fi
+  done < <(find "$dir" -type f -name '*.jsonl' -mtime -14 2>/dev/null |
+    xargs grep -l -m1 'rate_limit_info' 2>/dev/null |
+    while IFS= read -r f; do printf '%s\t%s\n' "$(stat -c %Y "$f" 2>/dev/null || echo 0)" "$f"; done |
+    sort -rn | head -3 | cut -f2-)
+  [[ -n "$best" ]] || return 0
+  printf '%s' "$best" | jq -c '
+    def wlabel($t):
+      if $t == null then "window"
+      elif ($t | test("five")) then "5h"
+      elif ($t | test("seven")) then "weekly"
+      else ($t | gsub("_"; " ")) end;
+    {source: "claude sessions (last rate_limit_info)", observed_at: .at,
+     windows: [{kind: "rolling", label: wlabel(.info.rateLimitType),
+       window_s: (if (.info.rateLimitType // "") == "five_hour" then 18000
+                  elif (.info.rateLimitType // "") == "seven_day" then 604800 else null end),
+       used_percentage: null,
+       resets_at: (if (.info.resetsAt | type) == "number" then (.info.resetsAt | todate) else null end),
+       limit: null, used: null, remaining: null, unit: null,
+       note: "the last limit claude reported; no percentage is written to disk"}]}
+  '
+}
+
+adapter_quota_probe() {
+  local cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" cred token exp now body code
+  cred="$cfg/.credentials.json"
+  [[ -f "$cred" ]] || {
+    echo "no credential file at $cred" >&2
+    return 1
+  }
+  command -v curl >/dev/null 2>&1 || {
+    echo "curl is not on PATH" >&2
+    return 1
+  }
+  token="$(jq -r '.claudeAiOauth.accessToken // empty' "$cred" 2>/dev/null)"
+  [[ -n "$token" ]] || {
+    echo "no claudeAiOauth.accessToken in $cred" >&2
+    return 1
+  }
+  exp="$(jq -r '.claudeAiOauth.expiresAt // 0' "$cred" 2>/dev/null)"
+  now="$(($(date +%s) * 1000))"
+  if [[ "$exp" =~ ^[0-9]+$ && "$exp" -gt 0 && "$exp" -lt $((now + 60000)) ]]; then
+    echo "claude's stored token has expired; open claude once to refresh it" >&2
+    return 1
+  fi
+  # The token is passed as a header and never printed: a failed probe says why,
+  # not with what.
+  body="$(curl -sS -m 10 -w '\n%{http_code}' https://api.anthropic.com/api/oauth/usage \
+    -H "Authorization: Bearer $token" -H "anthropic-beta: oauth-2025-04-20" 2>/dev/null)" || {
+    echo "the usage endpoint did not answer" >&2
+    return 1
+  }
+  code="${body##*$'\n'}"
+  body="${body%$'\n'*}"
+  [[ "$code" == "200" ]] || {
+    echo "usage endpoint returned HTTP $code" >&2
+    return 1
+  }
+  printf '%s' "$body" | jq -ce '
+    def pct($o):
+      ($o.utilization_precise // $o.utilization)
+      | if type == "number" then . else null end;
+    def win($o; $name; $seconds; $kind):
+      if $o == null then empty else
+        {kind: $kind, label: $name, window_s: $seconds,
+         used_percentage: pct($o),
+         resets_at: ($o.resets_at // null),
+         limit: ($o.limit_dollars // $o.monthly_limit),
+         used: ($o.used_dollars // $o.used_credits),
+         remaining: ($o.remaining_dollars
+                     // (if ($o.monthly_limit != null and $o.used_credits != null)
+                         then ($o.monthly_limit - $o.used_credits) else null end)),
+         unit: (if ($o.limit_dollars // $o.monthly_limit) != null then "usd" else null end),
+         note: null}
+      end;
+    {source: "api.anthropic.com/api/oauth/usage", observed_at: null,
+     windows: ([win(.five_hour; "5h"; 18000; "rolling"),
+                win(.seven_day; "weekly"; 604800; "rolling"),
+                (if (.extra_usage.monthly_limit // null) != null
+                   then {kind: "monthly", label: "monthly", window_s: 2592000,
+                         used_percentage: (.extra_usage.utilization
+                                           | if type == "number" then . else null end),
+                         resets_at: null,
+                         limit: .extra_usage.monthly_limit,
+                         used: .extra_usage.used_credits,
+                         remaining: ((.extra_usage.monthly_limit - .extra_usage.used_credits)
+                                     | if type == "number" then . else null end),
+                         unit: "usd", note: "included usage credits"}
+                   else empty end)] | map(select(. != null)))}
+  '
+}

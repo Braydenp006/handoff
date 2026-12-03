@@ -39,3 +39,9 @@ adapter_parse() {
     >"$RUN_DIR/last-run.json" 2>/dev/null || : >"$RUN_DIR/last-run.json"
   return 0
 }
+
+# --- quota -------------------------------------------------------------------
+# The Copilot CLI prints plain text and has no usage or quota surface at all.
+adapter_quota() {
+  printf '%s' '{"reason": "copilot reports no quota"}'
+}

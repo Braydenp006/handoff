@@ -90,3 +90,51 @@ adapter_parse() {
   fi
   return 0
 }
+
+# --- quota -------------------------------------------------------------------
+# Codex writes the provider's own rate-limit snapshot into every rollout file as
+# a token_count event: rate_limits.primary and .secondary each carry used_percent,
+# window_minutes and resets_at (epoch seconds), plus a credits block. So the 5-hour
+# and weekly windows are readable offline, with no credential and no network call.
+#
+# Field names were checked against the strings in codex-cli 0.172.0. This machine
+# has no ~/.codex/sessions, so the mapping has not been seen against a real event;
+# that is what the "note" on each window is for.
+adapter_quota() {
+  local home="${CODEX_HOME:-$HOME/.codex}" file snap
+  file="$(find "$home/sessions" -type f -name 'rollout-*.jsonl' -printf '%T@\t%p\n' 2>/dev/null |
+    sort -n | tail -1 | cut -f2-)"
+  [[ -n "$file" && -f "$file" ]] || return 0
+  snap="$(jq -c -R 'fromjson? | select((.payload.rate_limits? // .rate_limits?) != null)
+    | {at: (.timestamp // null), rl: (.payload.rate_limits // .rate_limits),
+       credits: (.credits // .payload.credits // .payload.rate_limits.credits
+                 // .rate_limits.credits)}' "$file" 2>/dev/null | tail -1)"
+  [[ -n "$snap" ]] || return 0
+  printf '%s' "$snap" | jq -c --arg src "codex rollout" '
+    def wlabel($m):
+      if $m == null then "window"
+      elif $m == 300 then "5h"
+      elif $m == 10080 then "weekly"
+      elif ($m % 1440) == 0 then "\(($m / 1440) | floor)d"
+      elif ($m % 60) == 0 then "\(($m / 60) | floor)h"
+      else "\($m)m" end;
+    def win($o; $fallback; $at):
+      if $o == null then empty else
+        {kind: "rolling",
+         label: wlabel($o.window_minutes // $fallback),
+         window_s: (($o.window_minutes // $fallback) as $w | if $w == null then null else $w * 60 end),
+         used_percentage: (if ($o.used_percent | type) == "number" then $o.used_percent else null end),
+         resets_at: (if ($o.resets_at | type) == "number" then ($o.resets_at | todate) else null end),
+         limit: null, used: null, remaining: null, unit: null,
+         note: "as of the last token_count event"}
+      end;
+    {source: $src, observed_at: .at,
+     windows: ([win(.rl.primary; 300; .at), win(.rl.secondary; 10080; .at),
+       (if (.credits.balance | type) == "number" then
+          {kind: "prepaid", label: "credits", window_s: null, used_percentage: null,
+           resets_at: null, limit: null, used: null, remaining: .credits.balance,
+           unit: "credits",
+           note: (if .credits.unlimited then "unlimited plan" else "prepaid; no reset window" end)}
+        else empty end)] | map(select(. != null)))}
+  '
+}

@@ -81,6 +81,14 @@ handoff-tui --plan .handoff/task.md     # the plan Run would ask you to confirm
       copilot   not on PATH    github     default         -     -     -
       vibe      ready          mistral    default         3   67%  $0.00
 
+  QUOTA ───────────────────────────────────────────────────────────────
+    worker    left                  %   window  resets in    reading
+    ────────  ────────────────────  ───  ──────  ───────────  ───────────
+    claude    ────────────────────  n/a  weekly  rolled over  5d ago
+    codex     █████████████░░░░░░░  63%      5h  12h 35m      live
+    codex     ██░░░░░░░░░░░░░░░░░░  12%  weekly  5d 0h        live
+    agy       ────────────────────  -         -  -            no quota source
+
   USAGE ───────────────────────────────────────────────────────────────
     worker  model             runs  pass  median tok  took  cost
     ──────  ────────────────  ────  ────  ──────────  ────  ────
@@ -96,8 +104,10 @@ view renders `handoff status --json`; every action is a CLI call:
 `handoff config`, which is the only thing that writes `.handoff.json`. Nothing
 can drift, and `handoff status` stays useful on its own for scripts and CI.
 
-**Overview** is the landing screen and carries system, workers and usage
-together, because those are the three things a first look is for. A worker's
+**Overview** is the landing screen and carries system, workers, quota and usage
+together, because those are the four things a first look is for. The quota rows
+draw `handoff quota`'s own numbers — a bar, the percentage left and the reset
+countdown — and refresh themselves while the screen is open. A worker's
 row already merges its usage; a run's row is one line in *recent*, and the whole
 log is one keypress away in History.
 
@@ -111,8 +121,10 @@ log is one keypress away in History.
 | `a` | add it to the config | `handoff config add-worker <name>` |
 | `x` ×2 | remove it from the config (the adapter file stays) | `handoff config remove-worker <name>` |
 
-Credentials are never touched: authentication lives in the worker's own CLI, and
-handoff does not store it.
+Credentials are never copied: authentication lives in the worker's own CLI, and
+handoff does not store it. A quota probe (`quota.mode=live`, and only then) reads
+that CLI's own stored token in-process to ask the provider what is left; it is
+never printed, logged or written anywhere.
 
 **Run** is the view that spends anything, and it does so in three steps:
 
@@ -225,7 +237,8 @@ Every repo needs a tracked `.handoff.json` at its root:
   "timeouts": { "worker": 420, "accept": 600 },
   "continue": { "rounds": 0 },
   "warnings": { "files": 25, "cache_read_tokens": 1000000 },
-  "preflight": { "max_lines": 30, "max_read_only": 12 }
+  "preflight": { "max_lines": 30, "max_read_only": 12 },
+  "quota": { "mode": "local", "ttl": 60 }
 }
 ```
 
@@ -249,6 +262,9 @@ Every repo needs a tracked `.handoff.json` at its root:
 - `preflight` — warn when a brief is longer than `max_lines` or its `Read only:`
   names more than `max_read_only` entries. `Scope:` is required, and any
   `Requires:` command is checked before branching.
+- `quota` — `mode` is `local` (read what the CLI already wrote, the default) or
+  `live` (let an adapter ask the provider with the CLI's own credential); `ttl`
+  is how long a reading is reused. See [Quota](#quota).
 
 Add `.handoff/` to `.gitignore`; it holds briefs, reports, `usage.csv`, the
 run artifacts under `runs/<branch>/` and the worktrees under `worktrees/`.
@@ -468,6 +484,69 @@ HANDOFF: FAILED 1 acceptance
 `rounds`, `warnings`, `summary` and `conversation`. Setup failures print a smaller object with
 `verdict`, `exit_code` and `reason`; the diagnostic stays on stderr.
 
+## Quota
+
+`/usage` in a worker CLI tells you what is left. `handoff quota` asks the same
+question of every configured worker, in one table, without spending anything:
+
+```bash
+handoff quota                      # bar, percentage left, reset countdown
+handoff quota --json               # one object for scripts and the TUI
+handoff quota --live               # ask the provider, not only the disk
+handoff quota --refresh            # ignore a cached reading
+handoff quota --worker claude      # one worker
+```
+
+```text
+WORKER   PROVIDER   ALLOWANCE                                RESET                READING
+claude   anthropic  #################### 100% left 5h        no reset time given  just now · fresh
+claude   anthropic  #-------------------    9% left weekly  resets in 1d15h      just now · fresh
+codex    openai     ############--------   63% left 5h      resets in 12h35m     just now · fresh
+agy      google     -- no quota source                       agy shows quota only in its own /usage screen
+vibe     mistral    -- no quota source                       vibe reports per-run cost, not plan windows
+```
+
+Two rules make the numbers trustworthy:
+
+1. **A reading comes from a source that published it.** Each adapter either reads
+   a file its CLI already wrote, or (with `--live`) asks the provider with the
+   CLI's own credential. A worker that publishes nothing shows
+   `no quota source` and a reason. There is no estimate, no interpolation and no
+   zero standing in for "unknown".
+2. **Every reading says how old it is.** A percentage from three hours ago is
+   labelled `3h ago · stale`. The reset countdown is recomputed from its own
+   timestamp on every frame, so the clock keeps moving even when the reading
+   does not.
+
+| worker | source | windows |
+| --- | --- | --- |
+| `codex` | its own rollout JSONL (`token_count` → `rate_limits`) | 5-hour + weekly, exact, offline |
+| `claude` | OAuth `api.oauth/usage` under `--live`; otherwise the last `rate_limit_info` it logged | 5-hour, weekly, monthly credits (when enabled) |
+| `opencode` | OpenRouter's `api/v1/credits`, when its key is in opencode's auth store | prepaid credits, dollars, no reset |
+| `agy`, `vibe`, `copilot` | nothing published | stated gap |
+
+`quota.mode` decides whether a probe is allowed at all:
+
+```json
+{ "quota": { "mode": "local", "ttl": 60 } }
+```
+
+- `local` (default) — only files on disk. No credential is read, no request is
+  made. Set it with `handoff config set quota.mode local|live`.
+- `live` — `adapter_quota_probe` may use the CLI's own stored credential to ask
+  the provider. The token is read in-process, never printed, never written
+  anywhere by handoff, and a failed probe is reported as a failure.
+- `ttl` — how long a reading is reused before the next ask (`handoff config set
+  quota.ttl 120`). A repaint inside the ttl costs nothing, so the TUI cannot turn
+  into a request per second.
+
+The same object is inside `handoff status --json` as `quota`, and the TUI's
+Overview and Workers panel draw it: `mode`, `ttl`, and per worker `name`,
+`available`, `source`, `observed_at`, `age_s`, `stale`, `reason` and `windows[]`
+with `kind` (`rolling` | `monthly` | `prepaid`), `label`, `window_s`,
+`used_percentage`, `remaining_percentage`, `resets_at`, `resets_in_s`, `limit`,
+`used`, `remaining` and `unit`. Fields are appended, never renamed.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -530,7 +609,13 @@ adapter contract (including an OpenCode event stream parsed without the CLI),
 templates that refuse to run until finished, a provider preset delegating to
 opencode, codex dropping `--json` on a resumed round, the `status` object (with
 and without a config, and with usage), every TUI view rendered through `--dump`,
-and that `handoff-report --json` agrees with its own prose table.
+and that `handoff-report --json` agrees with its own prose table, and quota:
+codex's own rate limits read from a fixture rollout, a gap stated rather than
+zeroed, the Claude probe mapped through a fake `curl` (5-hour, weekly and monthly
+credits) including the ttl cache and a 401 reported as a 401, `status` carrying
+the same object, the cache falling back to the user cache dir outside a repo,
+`quota.mode`/`quota.ttl` written through `config`, and the bar reaching both the
+CLI table and the TUI's Overview and Workers panel.
 
 The Run view is covered twice over: `handoff-tui --plan` must be the core's own
 dry run (a plan leaves no worktree and no usage row), and under a pty the
