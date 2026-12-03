@@ -193,6 +193,18 @@ cmd_doctor() {
   else
     record fail "jq" "not on PATH; every handoff run needs it"
   fi
+  # timeout is the only brake that holds on a hung worker, and the share hash is
+  # how a worker that edits the harness gets caught.
+  if command -v timeout >/dev/null 2>&1; then
+    record ok "timeout" "$(timeout --version 2>/dev/null | head -1 | sed 's/^timeout //')"
+  else
+    record fail "timeout" "not on PATH (GNU coreutils); the worker could hang forever"
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    record ok "sha256sum" "share/ is hashed before and after each run"
+  else
+    record warn "sha256sum" "missing; a worker that edits share/ would go unnoticed"
+  fi
 
   local repo=""
   if repo="$(git rev-parse --show-toplevel 2>/dev/null)" && [[ -n "$repo" ]]; then

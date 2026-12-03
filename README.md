@@ -54,6 +54,57 @@ add `Bash(handoff:*)` and `Bash(handoff-report:*)` to the repo's
 - `timeout` from GNU coreutils (standard on Linux)
 - one worker CLI on `PATH`: `agy`, `vibe` or `copilot`
 
+## Set up a repo
+
+Two subcommands cover the setup, and neither spends quota:
+
+```bash
+handoff init     # starter .handoff.json + the .handoff/ ignore rule
+handoff doctor   # check everything a run assumes, in one pass
+```
+
+`handoff init` writes `.handoff.json` (never over an existing one without
+`--force`), appends `.handoff/` to `.gitignore`, and creates `.handoff/`. It
+cannot know which files are protected, so the starter protects only the config
+itself — add your own paths to `forbidden[]` before the first run.
+
+`handoff doctor` prints one line per check and exits 1 if a required one fails:
+
+```text
+handoff doctor
+  ✓ git                  2.56.1
+  ✓ jq                   jq-1.8.2
+  ✓ timeout              (GNU coreutils) 9.12
+  ✓ sha256sum            share/ is hashed before and after each run
+  ✓ repository           /home/you/app
+  ✓ first commit         999b5a8
+  ✓ config               /home/you/app/.handoff.json
+  ✓ config json          valid
+  ✓ default_worker       agy
+  ✓ worker: agy          /usr/local/bin/agy
+  ✓ numeric settings     timeouts, continue, warnings, preflight
+  ✓ forbidden            3 path(s)
+  ! forbidden paths      not in the tree: src/protected/
+  ✓ .handoff ignored     git ignores .handoff/
+  ...
+DOCTOR: OK
+```
+
+It checks git, jq and GNU `timeout` (the only brake on a hung worker), that the
+repo has a commit, that the config parses, that `default_worker` is a real
+adapter whose binary is on `PATH`, that the numbers the script validates by hand
+are numbers, that `continue.rounds` is 0–9 and the worker actually supports the
+resume flag it needs, that the worker card, schema and hooks exist and are
+executable, and that git ignores `.handoff/`. A `!` is a warning: a
+`refuse_if_exists` path that is present, a `forbidden[]` entry that does not
+exist (a typo is a path you think is protected but is not), a missing
+`sha256sum` (the share/ tamper check would be off), or an old `usage.csv` header
+the next run will migrate.
+
+Failures say what to do (`missing; run: handoff init`). `--json` prints one
+object with `ok`, `passed`, `failed`, `warnings` and a `checks` array, for CI:
+`handoff doctor --json | jq -e .ok`.
+
 ## Per-repo config
 
 Every repo needs a tracked `.handoff.json` at its root:
@@ -232,6 +283,7 @@ share/worker-card.md             instructions prepended to every brief
 share/report.schema.json         worker report shape
 share/hooks/                     git hooks that refuse commit and push
 examples/.handoff.json           starting config for a new repo
+examples/task.md                 annotated brief template
 test/                            fake-worker tests
 install.sh                       shell install (binaries + /handoff)
 LICENSE                          MIT
@@ -243,8 +295,10 @@ LICENSE                          MIT
 test/run.sh
 ```
 
-The tests use a fake `agy` on `PATH`; they do not call a real model. They cover
-success, acceptance failure, forbidden scope, forbidden writes, no-op runs,
-worker failure, report-vs-diff warnings, `refuse_if_exists`, missing `Requires:`
-commands, preflight lint, `--json` (including early failures), `--dry-run` and
-shared-harness tampering.
+The tests use fake `agy` and `vibe` binaries on `PATH`; they do not call a real
+model. They cover success, acceptance failure, forbidden scope, forbidden
+writes, no-op runs, worker failure, report-vs-diff warnings,
+`refuse_if_exists`, missing `Requires:` commands, preflight lint, `--json`
+(including early failures), `--dry-run`, shared-harness tampering, auto-continue
+(the round cap, hard errors, a missing conversation id, and vibe's resume), the
+`handoff-report` summary, and `doctor`/`init`.

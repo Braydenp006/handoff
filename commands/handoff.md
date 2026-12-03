@@ -14,6 +14,11 @@ models. The wrapper enforces it: a brief whose Scope names a forbidden path is
 refused, and a run that touches one exits 4. Never edit `.handoff.json` to get a
 task through.
 
+On a repo that has no `.handoff.json`, run `handoff init` first, then add the
+protected paths to `forbidden[]`. Run `handoff doctor` when a handoff fails
+before it starts (it exits 1 and names the missing piece), or once after
+switching worker CLIs or editing the config. Neither spends quota.
+
 **Never hand off** work the repo marks as protected (sync, merging, deletes,
 pairing, keys, TLS, login, or whatever `.handoff.json` forbids). **Do not
 delegate an unsettled plan.** If the design or the approach is still open, stop
