@@ -65,6 +65,11 @@ them. Rules that matter:
   `handoff config --user set quota.mode local` turns it off. If it uses the CLI's
   stored credential, read it, pass it as a header, and never print it: a failure
   belongs on stderr as one sentence.
+- **A probe may shell out to a helper CLI.** `agy` has no on-disk write of its
+  own, so its probe runs `antigravity-usage --json` (npm) and converts the
+  fractions it prints. Two rules for that: install nothing — say the command
+  instead, in the `reason` ("… is not installed; npm install -g …") — and treat
+  the helper as untrusted input, since a missing field must stay `null`.
 - **Exit 0 with output, or non-zero with a message.** Exit codes 3/4 mean "no
   such hook" and are treated as a gap, and a failed probe falls back to the
   on-disk reading with the failure as its `reason`.

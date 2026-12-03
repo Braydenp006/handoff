@@ -54,10 +54,96 @@ adapter_cap() {
 }
 
 # --- quota -------------------------------------------------------------------
-# agy keeps its allowance to itself: the CLI refreshes it over gRPC
+# agy itself keeps its allowance to itself: it refreshes it over gRPC
 # (fetchQuotaStatus / retrieveUserQuotaSummary) for its own /usage screen and
-# writes neither the numbers nor a reset time to disk. Reading them would mean
-# reimplementing a private protocol, so this is a stated gap.
+# writes neither the numbers nor a reset time to disk.
+#
+# But the numbers are reachable through a small third-party CLI, `antigravity-usage`
+# (npm, MIT), which reads the same account - from the IDE's local server when it is
+# running, otherwise from the Google Cloud Code API. If it is installed, this probe
+# asks it for --json and maps its answer; if it is not, the gap is stated with the
+# command that would fill it, rather than installing anything behind your back.
+#
+# The JSON it prints (version 0.2.9):
+#   { "email", "planType",
+#     "promptCredits": { "available", "monthly", "usedPercentage", "remainingPercentage" },
+#     "models": [ { "modelId", "label", "remainingPercentage", "isExhausted",
+#                   "resetTime", "timeUntilResetMs" } ] }
+# Both percentages are FRACTIONS (0..1), not percentages, and promptCredits is the
+# plan-level monthly allowance - which is why it becomes a monthly window.
+# Without the helper there is still nothing on disk to read, so the offline hook
+# states the gap - and names the one command that would close it.
 adapter_quota() {
-  printf '%s' '{"reason": "agy shows quota only in its own /usage screen"}'
+  jq -nc '{source: null, observed_at: null, windows: [],
+    reason: "agy shows quota only in its own /usage; antigravity-usage can read it (npm install -g antigravity-usage)"}'
+}
+
+adapter_quota_probe() {
+  local tool="" cand
+  for cand in antigravity-usage antigravity_usage; do
+    if command -v "$cand" >/dev/null 2>&1; then
+      tool="$cand"
+      break
+    fi
+  done
+  [[ -n "$tool" ]] || {
+    echo "antigravity-usage is not installed; npm install -g antigravity-usage" >&2
+    return 1
+  }
+  command -v node >/dev/null 2>&1 || {
+    echo "$tool needs node on PATH" >&2
+    return 1
+  }
+  local body
+  body="$("$tool" --json 2>/dev/null)" || {
+    echo "$tool --json failed (is Antigravity running, or run: $tool login)" >&2
+    return 1
+  }
+  printf '%s' "$body" | jq -ce '
+    # Fractions in, percentages out, and nothing invented when a field is missing.
+    def pct($f): if ($f | type) == "number" then ((($f * 100) * 100 | round) / 100) else null end;
+    (.models // [] | map(select((.remainingPercentage | type) == "number"))) as $models
+    | {
+      source: "antigravity-usage",
+      observed_at: (.timestamp // null),
+      windows: ([
+        (if (.promptCredits.remainingPercentage | type) == "number"
+            or (.promptCredits.monthly | type) == "number" then
+           {kind: "monthly", label: "plan credits", window_s: null,
+            used_percentage: (if (.promptCredits.usedPercentage | type) == "number"
+                              then pct(.promptCredits.usedPercentage)
+                              elif (.promptCredits.remainingPercentage | type) == "number"
+                              then pct(1 - .promptCredits.remainingPercentage)
+                              else null end),
+            resets_at: null,
+            limit: (.promptCredits.monthly | if type == "number" then . else null end),
+            used: (if (.promptCredits.monthly | type) == "number"
+                     and (.promptCredits.available | type) == "number"
+                   then (.promptCredits.monthly - .promptCredits.available) else null end),
+            remaining: (.promptCredits.available | if type == "number" then . else null end),
+            unit: "credits",
+            note: ("antigravity-usage " + (.email // "current account")
+                   + (if .planType then " (" + .planType + ")" else "" end))}
+         else empty end),
+        (if ($models | length) == 0 then empty else
+           ($models | sort_by(.remainingPercentage) | .[0]) as $m
+           | {kind: "rolling",
+              label: ($m.modelId // $m.label // "model"),
+              window_s: null,
+              # The tightest model is the one that will stop this worker first.
+              used_percentage: (if $m.isExhausted then 100
+                                else pct(1 - $m.remainingPercentage) end),
+              resets_at: ($m.resetTime // null),
+              limit: null, used: null, remaining: null, unit: null,
+              note: ("antigravity-usage \u00b7 tightest of "
+                     + ($models | length | tostring) + " model(s): "
+                     + ($m.label // $m.modelId // "?"))}
+         end)
+      ] | map(select(. != null)))}
+    | if (.windows | length) == 0
+      then error("antigravity-usage printed no quota fields") else . end
+  ' || {
+    echo "antigravity-usage printed something unexpected" >&2
+    return 1
+  }
 }

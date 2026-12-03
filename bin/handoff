@@ -829,9 +829,14 @@ quota_worker() { # <name> <adapter file> <out file>
       entry="$(printf '%s' "$entry" | jq -c --arg at "$at" '.observed_at = $at')"
     fi
     # A probe wins over an old file, but a failed probe must not hide the file.
+    # When the file had nothing either, the probe's own sentence is the reason -
+    # "… is not installed" is more use than "…; showing the on-disk reading" when
+    # there was no reading to show.
     if [[ "$source" == "local" && -n "$note" ]]; then
       entry="$(printf '%s' "$entry" | jq -c --arg n "$note" \
-        '.reason = ("live probe failed: " + $n + "; showing the on-disk reading")')"
+        'if ((.windows // []) | length) > 0
+         then .reason = ("live probe failed: " + $n + "; showing the on-disk reading")
+         else .reason = ("live probe failed: " + $n) end')"
     fi
   fi
 
@@ -1200,20 +1205,27 @@ quota_text() {
               (if $w.stale then "stale" else "fresh" end),
               (if $win.unit == "usd" and $win.remaining != null
                  then "\($win.remaining) usd left" else empty end)]
-             | join(" \u00b7 "))] | @tsv)
+             | join(" \u00b7 "))] | join("\u001f"))
       else
-        [$w.name, ($w.provider // "-"), "-- no quota source",
-         ((.reason // "unknown") | gsub("\t"; " ")), ""] | @tsv
+        # The reason goes in READING, not RESET: a sentence like "npm install -g
+        # antigravity-usage" is the useful part, and RESET is 20 columns wide.
+        [$w.name, ($w.provider // "-"), "-- no quota source", "",
+         ((.reason // "unknown") | gsub("[\t\u001f]"; " "))] | join("\u001f")
       end' |
-    while IFS=$'\t' read -r worker provider allowance reset reading; do
+    while IFS=$'\x1f' read -r worker provider allowance reset reading; do
       printf '%-8s %-10s %-42s %-20s %s\n' "$worker" "$provider" \
         "${allowance:0:42}" "${reset:0:20}" "$reading" | sed 's/[[:space:]]*$//'
     done
   # Every row a gap is worth one sentence about what would fill it, rather than
   # leaving a blank table to be interpreted.
   if [[ "$(printf '%s' "$doc" | jq -r '[.workers[] | select(.available)] | length')" -eq 0 ]]; then
-    printf '\nnone of these published an allowance. Try: handoff quota --live\n'
-    printf 'a worker that has never logged in on this machine has nothing to read.\n'
+    printf '\nnone of these published an allowance.\n'
+    if [[ "$QuotaLive" -eq 1 ]]; then
+      printf 'each reason above says why; a probe can only read an account that has\n'
+      printf 'logged in on this machine, and sometimes needs a helper CLI installed.\n'
+    else
+      printf 'Try: handoff quota --live  (or  handoff config --user set quota.mode live)\n'
+    fi
   fi
 }
 

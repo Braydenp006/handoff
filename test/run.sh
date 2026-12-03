@@ -1339,6 +1339,56 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# agy's allowance is reachable through a third-party CLI (antigravity-usage). The
+# fake on PATH prints the documented --json shape, so the mapping is tested without
+# touching Google, and the percentages are FRACTIONS there: 0.246 is 24.6%.
+agbin="$(mktemp -d)"
+TMPDIRS+=("$agbin")
+cat >"$agbin/antigravity-usage" <<'SH'
+#!/usr/bin/env bash
+cat "${FAKE_AGY_USAGE_JSON:?}"
+SH
+chmod +x "$agbin/antigravity-usage"
+agjson="$(mktemp)"
+TMPDIRS+=("$agjson")
+cat >"$agjson" <<'JSON'
+{"timestamp":"2026-12-03T03:20:00Z","method":"google","email":"me@example.com","planType":"Pro",
+ "promptCredits":{"available":3770,"monthly":5000,"usedPercentage":0.246,"remainingPercentage":0.754},
+ "models":[{"modelId":"claude-sonnet-4-5","label":"Claude Sonnet 4.5","remainingPercentage":0.62,"isExhausted":false,"resetTime":"2026-12-03T08:10:00Z"},
+           {"modelId":"gemini-3-flash","label":"Gemini 3 Flash","remainingPercentage":0.15,"isExhausted":false,"resetTime":"2026-12-03T08:20:00Z"}]}
+JSON
+agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" FAKE_AGY_USAGE_JSON="$agjson" \
+  PATH="$agbin:$FAKE_BIN:$PATH" "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
+if jq -e '.workers[0] | .available and .source == "antigravity-usage"
+    and ([.windows[] | select(.kind == "monthly")] | length) == 1
+    and ([.windows[] | select(.label == "plan credits")][0]
+         | .used_percentage == 24.6 and .limit == 5000 and .remaining == 3770
+           and .unit == "credits" and (.note | test("me@example.com")))
+    and ([.windows[] | select(.label == "gemini-3-flash")][0]
+         | .used_percentage == 85 and .resets_at == "2026-12-03T08:20:00Z")' \
+  <<<"$agq" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "agy reads antigravity-usage and converts its fractions"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL agy reads antigravity-usage and converts its fractions\n'
+  jq -c '.workers[0]' <<<"$qjson" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# Without the helper it states the command that would fill the gap, rather than
+# installing anything or inventing a number.
+agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" PATH="$FAKE_BIN:$PATH" \
+  "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
+if jq -e '.workers[0] | (.available | not)
+    and (.reason | test("npm install -g antigravity-usage"))' <<<"$agq" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "agy names the install command when the helper is missing"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL agy names the install command when the helper is missing\n'
+  jq -c '.workers[0]' <<<"$qjson" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
 # A worker with no source says so; it never gets an invented zero.
 if jq -e '.workers[] | select(.name == "vibe") | .available == false
     and .reason == "vibe reports per-run cost, not plan windows"' <<<"$qjson" >/dev/null 2>&1; then

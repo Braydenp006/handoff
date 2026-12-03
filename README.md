@@ -503,7 +503,7 @@ WORKER   PROVIDER   ALLOWANCE                                RESET              
 claude   anthropic  #################### 100% left 5h        no reset time given  just now · fresh
 claude   anthropic  #-------------------    9% left weekly  resets in 1d15h      just now · fresh
 codex    openai     ############--------   63% left 5h      resets in 12h35m     just now · fresh
-agy      google     -- no quota source                       agy shows quota only in its own /usage screen
+agy      google     -- no quota source                       agy shows quota only in its own /usage; antigravity-usage…
 vibe     mistral    -- no quota source                       vibe reports per-run cost, not plan windows
 ```
 
@@ -514,6 +514,9 @@ Two rules make the numbers trustworthy:
    CLI's own credential. A worker that publishes nothing shows
    `no quota source` and a reason. There is no estimate, no interpolation and no
    zero standing in for "unknown".
+   A probe may run a helper CLI to get there (agy's numbers come from
+   `antigravity-usage`), and when that helper is missing the row says which
+   command would install it — handoff never installs anything for you.
 2. **Every reading says how old it is.** A percentage from three hours ago is
    labelled `3h ago · stale`. The reset countdown is recomputed from its own
    timestamp on every frame, so the clock keeps moving even when the reading
@@ -524,7 +527,8 @@ Two rules make the numbers trustworthy:
 | `codex` | its own rollout JSONL (`token_count` → `rate_limits`) | 5-hour + weekly, exact, offline |
 | `claude` | OAuth `api.oauth/usage` under `--live`; otherwise the last `rate_limit_info` it logged | 5-hour, weekly, monthly credits (when enabled) |
 | `opencode` | OpenRouter's `api/v1/credits`, when its key is in opencode's auth store | prepaid credits, dollars, no reset |
-| `agy`, `vibe`, `copilot` | nothing published | stated gap |
+| `agy` | `antigravity-usage --json` when that helper is installed (`npm install -g antigravity-usage`); it reads agy's own account | monthly plan credits + the tightest model's window, with its reset |
+| `vibe`, `copilot` | nothing published | stated gap |
 
 **These settings are per machine, not per repo** — an allowance belongs to the
 worker's account, so the same claude subscription is the same 9% left in every
