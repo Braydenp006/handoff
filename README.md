@@ -237,8 +237,7 @@ Every repo needs a tracked `.handoff.json` at its root:
   "timeouts": { "worker": 420, "accept": 600 },
   "continue": { "rounds": 0 },
   "warnings": { "files": 25, "cache_read_tokens": 1000000 },
-  "preflight": { "max_lines": 30, "max_read_only": 12 },
-  "quota": { "mode": "local", "ttl": 60 }
+  "preflight": { "max_lines": 30, "max_read_only": 12 }
 }
 ```
 
@@ -262,9 +261,10 @@ Every repo needs a tracked `.handoff.json` at its root:
 - `preflight` — warn when a brief is longer than `max_lines` or its `Read only:`
   names more than `max_read_only` entries. `Scope:` is required, and any
   `Requires:` command is checked before branching.
-- `quota` — `mode` is `local` (read what the CLI already wrote, the default) or
-  `live` (let an adapter ask the provider with the CLI's own credential); `ttl`
-  is how long a reading is reused. See [Quota](#quota).
+- `quota` — optional, and only an **override**: an allowance is a property of the
+  worker's account, so `mode` and `ttl` belong to the machine
+  (`handoff config --user`, see [Quota](#quota)). Set `{"quota": {"mode":
+  "local"}}` here when one repo must never probe.
 
 Add `.handoff/` to `.gitignore`; it holds briefs, reports, `usage.csv`, the
 run artifacts under `runs/<branch>/` and the worktrees under `worktrees/`.
@@ -487,12 +487,13 @@ HANDOFF: FAILED 1 acceptance
 ## Quota
 
 `/usage` in a worker CLI tells you what is left. `handoff quota` asks the same
-question of every configured worker, in one table, without spending anything:
+question of every configured worker, in one table, without spending tokens:
 
 ```bash
 handoff quota                      # bar, percentage left, reset countdown
 handoff quota --json               # one object for scripts and the TUI
-handoff quota --live               # ask the provider, not only the disk
+handoff quota --live               # ask the provider (the default)
+handoff quota --local              # read only what is already on disk
 handoff quota --refresh            # ignore a cached reading
 handoff quota --worker claude      # one worker
 ```
@@ -525,20 +526,38 @@ Two rules make the numbers trustworthy:
 | `opencode` | OpenRouter's `api/v1/credits`, when its key is in opencode's auth store | prepaid credits, dollars, no reset |
 | `agy`, `vibe`, `copilot` | nothing published | stated gap |
 
-`quota.mode` decides whether a probe is allowed at all:
+**These settings are per machine, not per repo** — an allowance belongs to the
+worker's account, so the same claude subscription is the same 9% left in every
+project. They live in one file, `~/.config/handoff/config.json` (or
+`$XDG_CONFIG_HOME`), which needs no repository:
 
-```json
-{ "quota": { "mode": "local", "ttl": 60 } }
+```bash
+handoff config --user                       # show it
+handoff config --user set quota.mode live    # the default
+handoff config --user set quota.mode local   # never read a credential
+handoff config --user set quota.ttl 120      # reuse a reading for two minutes
 ```
 
-- `local` (default) — only files on disk. No credential is read, no request is
-  made. Set it with `handoff config set quota.mode local|live`.
-- `live` — `adapter_quota_probe` may use the CLI's own stored credential to ask
-  the provider. The token is read in-process, never printed, never written
-  anywhere by handoff, and a failed probe is reported as a failure.
-- `ttl` — how long a reading is reused before the next ask (`handoff config set
-  quota.ttl 120`). A repaint inside the ttl costs nothing, so the TUI cannot turn
-  into a request per second.
+- `mode` — `live` (default) lets `adapter_quota_probe` ask the provider with the
+  CLI's own stored credential: the token is read in-process, never printed and
+  never written anywhere by handoff, and a failed probe is reported as a failure.
+  `local` reads only what is already on disk, so no credential and no request.
+  `handoff quota --local` / `--live` override it for one call, and
+  `HANDOFF_QUOTA_MODE` / `HANDOFF_QUOTA_TTL` override it for one shell.
+- `ttl` — how long a reading is reused before the next ask. A repaint inside the
+  ttl costs nothing, so the TUI cannot become a request per second. Readings with
+  no numbers (a gap, or a failed probe) expire after 15s so they cannot pin
+  "no source" for a whole minute.
+- The cache is one file for the machine (`~/.cache/handoff/quota.json`), because
+  a second repo must not pay for a second probe.
+
+A repo may still override either key in its own `.handoff.json` — useful for a
+shared checkout that must never probe — but that is the exception, not where the
+setting belongs:
+
+```json
+{ "quota": { "mode": "local" } }
+```
 
 The same object is inside `handoff status --json` as `quota`, and the TUI's
 Overview and Workers panel draw it: `mode`, `ttl`, and per worker `name`,

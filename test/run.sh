@@ -11,6 +11,15 @@ TMPDIRS=()
 PASS=0
 FAIL=0
 
+# A machine-wide setting would leak into the suite (and the suite would reach the
+# network), so every case runs with its own config, cache and quota mode.
+TEST_HOME="$(mktemp -d)"
+TMPDIRS+=("$TEST_HOME")
+export XDG_CONFIG_HOME="$TEST_HOME/config"
+export XDG_CACHE_HOME="$TEST_HOME/cache"
+export HANDOFF_QUOTA_MODE=local
+unset HANDOFF_QUOTA_TTL
+
 cleanup() {
   local d
   for d in "${TMPDIRS[@]}"; do rm -rf "$d"; done
@@ -1303,9 +1312,11 @@ JSON
 
 dir="$(new_repo)"
 codex_home="$(quota_codex_home)"
+qcache="$dir/qcache"
 
 # An offline reading: the 5-hour and weekly windows, from codex's own file.
-qjson="$(cd "$dir" && CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" "$HANDOFF" quota --json 2>&1)"
+qjson="$(cd "$dir" && XDG_CACHE_HOME="$qcache" CODEX_HOME="$codex_home" \
+  PATH="$FAKE_BIN:$PATH" "$HANDOFF" quota --json --refresh 2>&1)"
 if jq -e '
     (.workers | length) > 0
     and (.workers | map(.name) | index("codex"))
@@ -1356,8 +1367,9 @@ clog="$(mktemp)"
 TMPDIRS+=("$clog")
 qbin="$(quota_curl_bin)"
 probe() {
-  (cd "$dir" && CLAUDE_CONFIG_DIR="$cfg_home" FAKE_CURL_BODY="$cbody" \
-    FAKE_CURL_LOG="$clog" PATH="$qbin:$PATH" "$HANDOFF" quota --json "$@" 2>&1)
+  (cd "$dir" && XDG_CACHE_HOME="$qcache" CLAUDE_CONFIG_DIR="$cfg_home" \
+    FAKE_CURL_BODY="$cbody" FAKE_CURL_LOG="$clog" PATH="$qbin:$PATH" \
+    "$HANDOFF" quota --json "$@" 2>&1)
 }
 qjson="$(probe --live --worker claude)"
 probe --live --worker claude >/dev/null 2>&1
@@ -1388,8 +1400,9 @@ fi
 cbody_bad="$(mktemp)"
 TMPDIRS+=("$cbody_bad")
 printf '{"error":"unauthorized"}\n' >"$cbody_bad"
-qjson="$( (cd "$dir" && CLAUDE_CONFIG_DIR="$cfg_home" FAKE_CURL_BODY="$cbody_bad" \
-  FAKE_CURL_CODE=401 PATH="$qbin:$PATH" "$HANDOFF" quota --json --live --refresh --worker claude 2>&1) )"
+qjson="$( (cd "$dir" && XDG_CACHE_HOME="$qcache" CLAUDE_CONFIG_DIR="$cfg_home" \
+  FAKE_CURL_BODY="$cbody_bad" FAKE_CURL_CODE=401 PATH="$qbin:$PATH" \
+  "$HANDOFF" quota --json --live --refresh --worker claude 2>&1) )"
 if jq -e '.workers[0].available == false and (.workers[0].reason | test("401|not a quota"))' \
   <<<"$qjson" >/dev/null 2>&1; then
   printf 'ok   %s\n' "quota reports a failed probe instead of guessing"
@@ -1401,7 +1414,8 @@ else
 fi
 
 # status carries the same object, because the TUI reads nothing else.
-if (cd "$dir" && CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" "$HANDOFF" status --json 2>/dev/null |
+if (cd "$dir" && XDG_CACHE_HOME="$qcache" CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" \
+  "$HANDOFF" status --json 2>/dev/null |
   jq -e '.quota.workers | map(.name) | index("codex")' >/dev/null 2>&1); then
   printf 'ok   %s\n' "status carries the quota object"
   PASS=$((PASS + 1))
@@ -1424,7 +1438,8 @@ else
 fi
 
 # The bar reaches the screen: a bar with blocks, the percentage, and the reset.
-out="$(cd "$dir" && CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" "$HANDOFF" quota 2>&1)"
+out="$(cd "$dir" && XDG_CACHE_HOME="$qcache" CODEX_HOME="$codex_home" \
+  PATH="$FAKE_BIN:$PATH" "$HANDOFF" quota --refresh 2>&1)"
 if grep -qE "#{6}" <<<"$out" && grep -qF "63% left" <<<"$out" &&
   grep -qF "resets in" <<<"$out" && grep -qF "no quota source" <<<"$out"; then
   printf 'ok   %s\n' "quota prints a bar, a percentage and a reset"
@@ -1436,8 +1451,8 @@ else
 fi
 
 # The TUI draws the same numbers, and falls back to ASCII when told to.
-out="$(cd "$dir" && HANDOFF_ASCII=1 CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" \
-  "$HANDOFF" tui --dump overview 2>&1)"
+out="$(cd "$dir" && HANDOFF_ASCII=1 XDG_CACHE_HOME="$qcache" CODEX_HOME="$codex_home" \
+  PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump overview 2>&1)"
 if grep -qF "QUOTA" <<<"$out" && grep -qE "#{6}" <<<"$out" &&
   grep -qF "63%" <<<"$out" && grep -qF "weekly" <<<"$out"; then
   printf 'ok   %s\n' "tui overview draws the quota bars"
@@ -1451,7 +1466,7 @@ fi
 # The Workers panel explains the selected worker's allowance. A dump can only
 # show the first worker (agy, which publishes nothing), so this proves the gap
 # wording; the full reading is exercised directly below.
-out="$(cd "$dir" && CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" \
+out="$(cd "$dir" && XDG_CACHE_HOME="$qcache" CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" \
   "$HANDOFF" tui --dump workers 2>&1)"
 if grep -qF "QUOTA" <<<"$out" && grep -qF "nothing published" <<<"$out" &&
   grep -qF "agy shows quota only in its own" <<<"$out"; then
@@ -1508,6 +1523,53 @@ else
   sed 's/^/    /' "$dir/qn.txt"
   FAIL=$((FAIL + 1))
 fi
+
+# The setting is per machine: an environment variable beats a repo's override,
+# and a repo override beats the user file. Each layer is checked without a probe.
+mkdir -p "$XDG_CONFIG_HOME/handoff"
+printf '{"quota":{"mode":"local","ttl":30}}\n' >"$XDG_CONFIG_HOME/handoff/config.json"
+if [[ "$(cd "$dir" && "$HANDOFF" quota --json | jq -r .mode)" == "local" ]] &&
+  [[ "$(cd "$dir" && "$HANDOFF" quota --json | jq -r .ttl)" == "30" ]] &&
+  [[ "$(cd "$dir" && HANDOFF_QUOTA_MODE=live "$HANDOFF" quota --json | jq -r .mode)" == "live" ]]; then
+  printf 'ok   %s\n' "quota settings are machine-wide and env overrides them"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL quota settings are machine-wide and env overrides them\n'
+  FAIL=$((FAIL + 1))
+fi
+
+# A repo may override the machine, deliberately (a shared repo that must not
+# probe), and only with the key it already supports.
+(cd "$dir" && "$HANDOFF" config set quota.mode local >/dev/null 2>&1)
+if [[ "$(cd "$dir" && HANDOFF_QUOTA_MODE=live "$HANDOFF" quota --json | jq -r .mode)" == "live" ]] &&
+  [[ "$(cd "$dir" && "$HANDOFF" quota --json | jq -r .mode)" == "local" ]]; then
+  printf 'ok   %s\n' "a repo can override the machine setting"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL a repo can override the machine setting\n'
+  FAIL=$((FAIL + 1))
+fi
+rm -f "$XDG_CONFIG_HOME/handoff/config.json"
+
+# `config --user` writes the machine file without needing a repository, and
+# refuses a key that belongs to a repo.
+set +e
+(cd "$TEST_HOME" && "$HANDOFF" config --user set quota.mode live >"$TEST_HOME/u1.txt" 2>&1)
+rc_user=$?
+(cd "$TEST_HOME" && "$HANDOFF" config --user set default_worker vibe >"$TEST_HOME/u2.txt" 2>&1)
+rc_bad=$?
+set -e
+if [[ "$rc_user" -eq 0 && "$rc_bad" -eq 3 ]] &&
+  jq -e '.quota.mode == "live"' "$XDG_CONFIG_HOME/handoff/config.json" >/dev/null 2>&1 &&
+  grep -qF "belongs in a repo" "$TEST_HOME/u2.txt"; then
+  printf 'ok   %s\n' "config --user writes the machine-wide quota file"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL config --user writes the machine-wide quota file: %s %s\n' "$rc_user" "$rc_bad"
+  sed 's/^/    /' "$TEST_HOME/u1.txt" "$TEST_HOME/u2.txt"
+  FAIL=$((FAIL + 1))
+fi
+rm -f "$XDG_CONFIG_HOME/handoff/config.json"
 
 # An unknown key is refused rather than written, like every other config key.
 set +e

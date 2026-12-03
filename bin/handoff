@@ -55,7 +55,7 @@ usage() {
 Usage: handoff [tui]                 open the management interface (a terminal)
        handoff <task-file> [options]  run one brief
        handoff status [--json]
-       handoff quota [--json] [--live] [--refresh] [--worker NAME]
+       handoff quota [--json] [--live] [--local] [--refresh] [--worker NAME]
        handoff config [<action>]      read or edit .handoff.json
        handoff report [--json] [--since DATE] [--fails] [--top N]
        handoff doctor [--json]
@@ -77,10 +77,11 @@ Subcommands:
                         worktrees, usage and diagnostics. The TUI reads it.
   quota                 how much of each worker's allowance is left, from what the
                         CLI itself reports: a bar, the percentage left and when
-                        the window resets. --live asks the provider (also enabled
-                        by quota.mode=live in .handoff.json); --refresh ignores a
-                        cached reading. A worker with no published source says so
-                        rather than showing a number.
+                        the window resets. It asks the provider by default
+                        (--local reads only what is already on disk); --refresh
+                        ignores a cached reading. A worker with no published
+                        source says so rather than showing a number. The settings
+                        are per machine, not per repo: see `handoff config --user`.
   report                use the run log (handoff-report): pass rate, tokens, cost.
   doctor                check git, jq, the config, the worker CLI, the hooks
                         and the .gitignore rule in one pass, before spending
@@ -94,6 +95,10 @@ Subcommands:
                         calls this; nothing else writes the config):
                           handoff config                    show it
                           handoff config set <key> <value>   edit one key
+                          handoff config --user [show]      the machine-wide file
+                          handoff config --user set quota.mode|quota.ttl <value>
+                                       (quota belongs to the account, not to a
+                                        repo; a repo may override it)
                           handoff config add-worker <name> [--model <id>]
                                      [--command <cli>] [--provider <p>]
                                      [--effort <level>] [--disabled]
@@ -101,7 +106,7 @@ Subcommands:
                           handoff config enable|disable <name>
                         Keys: default_worker, branch_prefix, timeouts.*,
                         continue.*, warnings.*, preflight.*,
-                        quota.mode, quota.ttl,
+                        quota.mode, quota.ttl (preferably per machine, --user),
                         workers.<name>.{model,command,provider,effort,
                         max_turns,max_price,enabled}
 
@@ -630,6 +635,34 @@ cmd_init() {
 #   3. Every reading carries observed_at and its age. A percentage from three hours
 #      ago shown as if it were current would be the one lie this project refuses.
 
+# A worker's remaining allowance belongs to the worker's account, not to a repo:
+# the same claude subscription is the same 9% left in every project. So the
+# quota settings live in one user-level file, and a repo may only override them
+# deliberately.
+QUOTA_USER_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/handoff/config.json"
+QUOTA_MODE_DEFAULT="live"
+
+# The value that wins: an explicit environment variable, then the repo's own
+# override, then the user file, then the built-in default.
+quota_setting() { # <key>
+  local key="$1" value=""
+  case "$key" in
+  mode)
+    value="${HANDOFF_QUOTA_MODE:-}"
+    ;;
+  ttl)
+    value="${HANDOFF_QUOTA_TTL:-}"
+    ;;
+  esac
+  if [[ -z "$value" && -n "${QuotaRepoCfg:-}" && -f "$QuotaRepoCfg" ]]; then
+    value="$(jq -r --arg k "$key" '.quota[$k] // empty' "$QuotaRepoCfg" 2>/dev/null || true)"
+  fi
+  if [[ -z "$value" && -f "$QUOTA_USER_CFG" ]]; then
+    value="$(jq -r --arg k "$key" '.quota[$k] // empty' "$QUOTA_USER_CFG" 2>/dev/null || true)"
+  fi
+  printf '%s' "$value"
+}
+
 # Normalise an adapter's snapshot: clamp percentages, derive what follows from
 # them, and never let a string masquerade as a number.
 QUOTA_NORMALIZE='
@@ -667,7 +700,9 @@ quota_worker() { # <name> <adapter file> <out file>
 
   if [[ "$QuotaRefresh" -eq 0 && -f "$QuotaCache" ]]; then
     entry="$(jq -c --arg w "$name" --argjson now "$QuotaNow" --argjson ttl "$QuotaTtl" \
-      '.workers[$w] // empty | select((.observed_epoch // 0) + $ttl > $now)' \
+      '.workers[$w] // empty
+       | select((.observed_epoch // 0) +
+                (if ((.windows // []) | length) > 0 then $ttl else 15 end) > $now)' \
       "$QuotaCache" 2>/dev/null || true)"
     if [[ -n "$entry" ]]; then
       printf '%s' "$entry" | jq -c '. + {cached: true}' >"$out"
@@ -753,9 +788,10 @@ QUOTA_DERIVE='
 cmd_quota() {
   local json=0 only=""
   QuotaLive=0
+  QuotaLocalOnly=0
   QuotaRefresh=0
-  QuotaMode="local"
-  QuotaTtl=60
+  QuotaMode=""
+  QuotaTtl=""
   QuotaNow="$(date +%s)"
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -769,6 +805,7 @@ cmd_quota() {
       ;;
     --local)
       QuotaLive=0
+      QuotaLocalOnly=1
       QuotaMode="local"
       shift
       ;;
@@ -798,19 +835,17 @@ cmd_quota() {
     cfg_valid=true
   fi
 
-  if [[ "$cfg_valid" == true ]]; then
-    QuotaMode="$(jq -r '.quota.mode // "local"' "$cfg")"
-    QuotaTtl="$(jq -r '.quota.ttl // 60' "$cfg")"
-  fi
+  QuotaRepoCfg="$cfg"
+  QuotaMode="$(quota_setting mode)"
+  [[ -n "$QuotaMode" ]] || QuotaMode="$QUOTA_MODE_DEFAULT"
+  QuotaTtl="$(quota_setting ttl)"
   [[ "$QuotaTtl" =~ ^[0-9]+$ ]] || QuotaTtl=60
-  # --local was passed explicitly: it wins over the config.
-  if [[ "$QuotaLive" -eq 0 && "$QuotaMode" == "live" ]]; then QuotaLive=1; fi
+  # --local was passed explicitly: it wins over every setting.
+  if [[ "$QuotaLocalOnly" -eq 0 && "$QuotaMode" == "live" ]]; then QuotaLive=1; fi
 
-  if [[ -n "$repo" ]]; then
-    QuotaCache="$repo/.handoff/quota.json"
-  else
-    QuotaCache="${XDG_CACHE_HOME:-$HOME/.cache}/handoff/quota.json"
-  fi
+  # One cache for the machine: the readings are the account's, so a second repo
+  # must not pay for a second probe.
+  QuotaCache="${XDG_CACHE_HOME:-$HOME/.cache}/handoff/quota.json"
 
   if [[ -n "$only" && ! -f "$SHARE_DIR/workers/$only.sh" ]]; then
     echo "error: no adapter for $only" >&2
@@ -938,6 +973,12 @@ quota_text() {
       printf '%-8s %-10s %-40s %-20s %s\n' "$worker" "$provider" \
         "${allowance:0:40}" "${reset:0:20}" "$reading" | sed 's/[[:space:]]*$//'
     done
+  # Every row a gap is worth one sentence about what would fill it, rather than
+  # leaving a blank table to be interpreted.
+  if [[ "$(printf '%s' "$doc" | jq -r '[.workers[] | select(.available)] | length')" -eq 0 ]]; then
+    printf '\nnone of these published an allowance. Try: handoff quota --live\n'
+    printf 'a worker that has never logged in on this machine has nothing to read.\n'
+  fi
 }
 
 # status: the shared interface every interface reads. The TUI must not
@@ -1111,11 +1152,15 @@ cmd_status() {
 # from the case, and the value arrives as --arg/--argjson. That is what keeps a
 # `handoff config set` from being a jq injection.
 cmd_config() {
-  local json=0
+  local json=0 user=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
     --json)
       json=1
+      shift
+      ;;
+    --user)
+      user=1
       shift
       ;;
     -h | --help)
@@ -1130,15 +1175,35 @@ cmd_config() {
   [[ $# -gt 0 ]] && shift
 
   local repo cfg
-  repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-  if [[ -z "$repo" ]]; then
-    echo "error: not inside a git repository" >&2
-    exit 3
+  if [[ "$user" -eq 1 ]]; then
+    # Quota is a fact about an account, so it is written once for the machine and
+    # never needs a repository to exist.
+    cfg="$QUOTA_USER_CFG"
+    repo=""
+  else
+    repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    if [[ -z "$repo" ]]; then
+      echo "error: not inside a git repository" >&2
+      echo "       (the quota settings are per machine: handoff config --user set quota.mode live)" >&2
+      exit 3
+    fi
+    cfg="$repo/.handoff.json"
   fi
-  cfg="$repo/.handoff.json"
   if [[ ! -f "$cfg" ]]; then
-    echo "error: $cfg is missing; run handoff init first" >&2
-    exit 3
+    if [[ "$user" -eq 1 && "$action" == "show" ]]; then
+      printf '%s\n' "$cfg (none yet; quota.mode defaults to $QUOTA_MODE_DEFAULT)"
+      return 0
+    fi
+    [[ "$user" -eq 1 ]] || {
+      echo "error: $cfg is missing; run handoff init first" >&2
+      echo "       (a machine-wide quota setting needs no repo: handoff config --user set quota.mode live)" >&2
+      exit 3
+    }
+    mkdir -p "$(dirname "$cfg")" 2>/dev/null &&
+      printf '{}\n' >"$cfg" || {
+      echo "error: cannot write $cfg" >&2
+      exit 3
+    }
   fi
   jq -e . "$cfg" >/dev/null 2>&1 || {
     echo "error: $cfg is not valid JSON; fix it before editing it here" >&2
@@ -1213,6 +1278,16 @@ cmd_config() {
       exit 3
     }
     local key="$1" value="$2"
+    if [[ "$user" -eq 1 ]]; then
+      case "$key" in
+      quota.mode | quota.ttl) ;;
+      *)
+        echo "error: $cfg holds quota settings only; $key belongs in a repo's .handoff.json" >&2
+        echo "       keys here: quota.mode, quota.ttl" >&2
+        exit 3
+        ;;
+      esac
+    fi
     case "$key" in
     default_worker)
       value="$(worker_name "$value")"

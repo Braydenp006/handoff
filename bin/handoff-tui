@@ -619,7 +619,7 @@ def quota_section(quota, width=100):
     mode = quota.get("mode") or "local"
     ttl = quota.get("ttl")
     hint = ("live probes on" if mode == "live"
-            else "on-disk readings; quota.mode=live in .handoff.json turns probes on")
+            else "on-disk only; `handoff config --user set quota.mode live` asks the providers")
     lines += [S_DIM + f"    {hint}" +
               (f" {glyphs()['dot']} refresh {ttl}s" if ttl else "")]
     return lines

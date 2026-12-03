@@ -59,10 +59,12 @@ them. Rules that matter:
 
 - **`adapter_quota` reads files, never the network.** `codex.sh` reads its own
   rollout JSONL; `claude.sh` reads the last `rate_limit_info` it logged.
-- **`adapter_quota_probe` is only called when quota mode is `live`** (`--live`
-  or `quota.mode` in `.handoff.json`), because it spends a request. If it uses
-  the CLI's stored credential, read it, pass it as a header, and never print it:
-  a failure belongs on stderr as one sentence.
+- **`adapter_quota_probe` runs by default** (quota mode is `live` out of the
+  box, because that is the only way the numbers exist), so it spends one request
+  per ttl. `handoff quota --local`, `HANDOFF_QUOTA_MODE=local`, or
+  `handoff config --user set quota.mode local` turns it off. If it uses the CLI's
+  stored credential, read it, pass it as a header, and never print it: a failure
+  belongs on stderr as one sentence.
 - **Exit 0 with output, or non-zero with a message.** Exit codes 3/4 mean "no
   such hook" and are treated as a gap, and a failed probe falls back to the
   on-disk reading with the failure as its `reason`.
