@@ -1572,8 +1572,12 @@ JSON
 clog="$(mktemp)"
 TMPDIRS+=("$clog")
 qbin="$(quota_curl_bin)"
+# Its own cache: a gap another test just cached lives for 15s, and a reused gap
+# would answer here without probing - which is what this case measures.
+qcache_probe="$(mktemp -d)"
+TMPDIRS+=("$qcache_probe")
 probe() {
-  (cd "$dir" && XDG_CACHE_HOME="$qcache" CLAUDE_CONFIG_DIR="$cfg_home" \
+  (cd "$dir" && XDG_CACHE_HOME="$qcache_probe" CLAUDE_CONFIG_DIR="$cfg_home" \
     FAKE_CURL_BODY="$cbody" FAKE_CURL_LOG="$clog" PATH="$qbin:$PATH" \
     "$HANDOFF" quota --json "$@" 2>&1)
 }

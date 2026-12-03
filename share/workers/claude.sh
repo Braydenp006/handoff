@@ -76,25 +76,34 @@ adapter_parse() {
 #                        /usage shows. Undocumented, so a failure is reported and
 #                        never guessed at.
 adapter_quota() {
-  local dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" f item best=""
+  local dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" f line item best=""
   [[ -d "$dir" ]] || return 0
-  # A limit hit older than two weeks says nothing about the current window, so
-  # only recent files are searched, and grep picks them before jq parses them.
+  # A session file is append-ordered and these run to 60MB+, so the last limit
+  # claude reported is the last matching line of the newest file that has one.
+  # `tac` reads from the end and grep stops at the first hit, which is why this
+  # is milliseconds and not the ~900ms of grepping every recent session from the
+  # top. Only one file is opened in the normal case.
   while IFS= read -r f; do
-    item="$(jq -c -R 'fromjson? | select(.timestamp? != null)
+    # Cheap reject first: these files run to tens of MB and most sessions never
+    # hit a limit. Only the newest few are considered - an old session's limit is
+    # a closed window, and reading the whole tree cost most of a second.
+    grep -q -m1 'rate_limit_info' "$f" 2>/dev/null || continue
+    line="$(tac "$f" 2>/dev/null | grep -m1 'rate_limit_info')" || continue
+    [[ -n "$line" ]] || continue
+    item="$(printf '%s\n' "$line" | jq -c '
+      select(.timestamp? != null)
       | select((.quotaLimits? // .apiErrorParams.rate_limit_info?) != null)
       | {at: .timestamp, info: (.quotaLimits // .apiErrorParams.rate_limit_info)}' \
-      "$f" 2>/dev/null | tail -1)"
+      2>/dev/null)"
     [[ -n "$item" ]] || continue
-    if [[ -z "$best" ]] ||
-      [[ "$(printf '%s' "$item" | jq -r '.at')" > "$(printf '%s' "$best" | jq -r '.at')" ]]; then
-      best="$item"
-    fi
-  done < <(find "$dir" -type f -name '*.jsonl' -mtime -14 2>/dev/null |
-    xargs grep -l -m1 'rate_limit_info' 2>/dev/null |
-    while IFS= read -r f; do printf '%s\t%s\n' "$(stat -c %Y "$f" 2>/dev/null || echo 0)" "$f"; done |
-    sort -rn | head -3 | cut -f2-)
-  [[ -n "$best" ]] || return 0
+    best="$item"
+    break
+  done < <(find "$dir" -type f -name '*.jsonl' -mtime -14 -printf '%T@ %p\n' 2>/dev/null |
+    sort -rn | head -5 | cut -d' ' -f2-)
+  [[ -n "$best" ]] || {
+    jq -nc '{reason: "no rate limit in the newest claude sessions; --live asks claude directly"}'
+    return 0
+  }
   printf '%s' "$best" | jq -c '
     def wlabel($t):
       if $t == null then "window"

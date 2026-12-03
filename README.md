@@ -505,6 +505,7 @@ handoff quota                      # bar, percentage left, reset countdown
 handoff quota --json               # one object for scripts and the TUI
 handoff quota --live               # ask the provider (the default)
 handoff quota --local              # read only what is already on disk
+handoff quota --cached             # answer from the cache, probe nothing
 handoff quota --refresh            # ignore a cached reading
 handoff quota --worker claude      # one worker
 ```
@@ -537,7 +538,7 @@ Two rules make the numbers trustworthy:
 | worker | source | windows |
 | --- | --- | --- |
 | `codex` | its own rollout JSONL (`token_count` → `rate_limits`) | 5-hour + weekly, exact, offline |
-| `claude` | OAuth `api.oauth/usage` under `--live`; otherwise the last `rate_limit_info` it logged | 5-hour, weekly, monthly credits (when enabled) |
+| `claude` | OAuth `api.oauth/usage` under `--live`; otherwise the last `rate_limit_info` in its newest session files | 5-hour, weekly, monthly credits (when enabled) |
 | `opencode` | OpenRouter's `api/v1/credits`, when its key is in opencode's auth store | prepaid credits, dollars, no reset |
 | `agy` | `antigravity-usage quota --json`, once that helper is installed and logged in | plan credits and the tightest model, with resets — its `n/a` means nothing spent, so that model reads 100% left |
 | `vibe` | `api.mistral.ai/v1/billing/budget` with the key Vibe already uses (`MISTRAL_API_KEY`, else `~/.vibe/.env`) | the plan's monthly budget in dollars, its reset, and a separate window for pay-as-you-go once that is spent |
@@ -596,6 +597,14 @@ never silently protect every repository.
   "no source" for a whole minute.
 - The cache is one file for the machine (`~/.cache/handoff/quota.json`), because
   a second repo must not pay for a second probe.
+- `status` and `doctor` read that cache and never spend a request (`quota
+  --cached`): they are drawing a screen, not collecting data. One provider call
+  can cost most of a second, and a repaint must not wait for it. `handoff quota`
+  still probes, and the TUI refreshes the numbers on its own 30s timer.
+
+Measured on a laptop, before and after that split: `handoff status` 2.4s → 0.2s,
+`handoff doctor` 1.2s → 0.1s, and a keystroke in the TUI never blocks on a
+subprocess at all.
 
 ### Credits: when a subscription has no meter
 

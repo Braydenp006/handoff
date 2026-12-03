@@ -1072,10 +1072,47 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
     state = {"doc": None, "error": None, "view": 0, "offset": 0, "message": "",
              "rows": 20, "worker": 0, "run": new_run(initial_brief), "style": None,
              "confirm_remove": "", "quota": None, "quota_at": 0.0,
-             "quota_thread": None}
+             "quota_thread": None, "loading": False, "pending": None}
 
-    def load():
+    def load_now():
+        """The first load, before the loop starts.
+
+        It is fast enough to block on now that status reads the quota cache
+        instead of a provider (~200ms), and booting into a complete frame is
+        worth more than a "reading status…" for two frames.
+        """
+        state["pending"] = None
+        state["loading"] = False
         state["doc"], state["error"] = status()
+        state["quota"] = (state["doc"] or {}).get("quota") or state.get("quota")
+        state["quota_at"] = time.time()
+
+    def request_load():
+        """Ask for a fresh status in the background.
+
+        Never blocks the loop. `handoff status` is three child processes and a
+        handful of jq runs, and a keystroke must not wait for it: the frame is
+        drawn from whatever is already known, and the new document is adopted on
+        the next tick (which shortens to 50ms while a load is in flight).
+        """
+        if state.get("loading"):
+            return
+        state["loading"] = True
+        state["load_started"] = time.time()
+
+        def work():
+            state["pending"] = status()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def adopt():
+        """Take the document a background load produced, if there is one."""
+        pending = state.get("pending")
+        if pending is None:
+            return
+        state["pending"] = None
+        state["loading"] = False
+        state["doc"], state["error"] = pending
         # status carries the same quota object; adopting it keeps the timer and
         # the screen from disagreeing after a manual refresh.
         state["quota"] = (state["doc"] or {}).get("quota") or state.get("quota")
@@ -1223,7 +1260,11 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
         view = VIEWS[state["view"]].lower()
         state["rows"] = max(4, height - 9)
         if doc is None:
-            put(screen, 2, 2, f"handoff status failed: {state['error']}", cols, attr_for(S_BAD))
+            if state.get("loading"):
+                put(screen, 2, 2, "reading status…", cols, curses.A_DIM)
+            else:
+                put(screen, 2, 2, f"handoff status failed: {state['error']}", cols,
+                    attr_for(S_BAD))
         else:
             body = render(doc, view, cols, state)
             # Run scrolls its own log; every other view scrolls the whole body.
@@ -1250,7 +1291,7 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
 
     def config_action(*args):
         code, out, err = handoff("config", *args)
-        load()
+        request_load()
         tail = [l for l in (out or err).strip().splitlines() if l.strip()]
         text = tail[-1] if tail else f"handoff config exited {code}"
         if text.startswith("/") and ": " in text:
@@ -1273,18 +1314,24 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
             state["offset"] = 0
             return True
         if key == ord("r"):
-            load()
+            request_load()
             state["message"] = "refreshed"
             return True
         if key == ord("d"):
             # The same command the user would type: the TUI owns no checks.
-            code, _out, _err = handoff("doctor")
-            load()
-            state["message"] = f"doctor exited {code}"
+            # doctor is a second of work: run it beside the screen, not in it.
+            state["message"] = "running doctor…"
+
+            def check():
+                code, _out, _err = handoff("doctor")
+                state["pending"] = status()
+                state["message"] = f"doctor exited {code}"
+
+            threading.Thread(target=check, daemon=True).start()
             return True
         if key == ord("p"):
             code, out, _err = handoff("prune")
-            load()
+            request_load()
             tail = [l for l in out.strip().splitlines() if l.strip()]
             state["message"] = (tail[-1] if tail else f"prune exited {code}")[:110]
             return True
@@ -1431,16 +1478,24 @@ def interactive(initial_brief=""):  # pragma: no cover - needs a terminal
     def loop(screen):
         curses.curs_set(0)
         screen.keypad(True)
-        load()
+        load_now()
         while True:
-            # While a worker runs, wake up every 200ms so the log keeps moving.
-            # Idle, wake up once a second: the reset countdowns are drawn from
-            # their own timestamps, so a still screen would still be a stale one.
-            screen.timeout(200 if run_is_busy(state) else 1000)
+            # While a worker runs, wake up every 200ms so the log keeps moving;
+            # while a load is in flight, 50ms so the first frame fills in almost
+            # immediately. Idle, once a second: the reset countdowns are drawn
+            # from their own timestamps, so a still screen would be a stale one.
+            screen.timeout(50 if state.get("loading")
+                           else 200 if run_is_busy(state) else 1000)
+            adopt()
+            # A load that never lands must not turn the 50ms tick into a spin.
+            if (state.get("loading") and state.get("pending") is None
+                    and time.time() - state.get("load_started", 0) > 15):
+                state["loading"] = False
+                state["error"] = "status is taking too long; press r to retry"
             run = state["run"]
             if run["stage"] == "done" and not run["reloaded"]:
                 run["reloaded"] = True
-                load()
+                request_load()
                 state["message"] = f"run exited {run['code']} — status reloaded"
             frame(screen)
             key = screen.getch()

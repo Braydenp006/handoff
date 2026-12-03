@@ -107,7 +107,7 @@ usage() {
 Usage: handoff [tui]                 open the management interface (a terminal)
        handoff <task-file> [options]  run one brief
        handoff status [--json]
-       handoff quota [--json] [--live] [--local] [--refresh] [--worker NAME]
+       handoff quota [--json] [--live] [--local] [--cached] [--refresh] [--worker NAME]
        handoff config [<action>]      read or edit .handoff.json
        handoff report [--json] [--since DATE] [--fails] [--top N]
        handoff doctor [--json]
@@ -482,8 +482,11 @@ cmd_doctor() {
 
   # Quota is a reporting surface, never a precondition for a run, so this check
   # records rather than judges: it says which workers can show an allowance.
+  # --cached, deliberately: doctor is a check, and a check that spends a second
+  # of provider latency is a check people stop running. The reading is the one
+  # already in the cache, with its age attached.
   local quota_doc="" quota_have=0 quota_all=0 quota_mode="local"
-  quota_doc="$("$BIN_DIR/handoff" quota --json 2>/dev/null || true)"
+  quota_doc="$("$BIN_DIR/handoff" quota --json --cached 2>/dev/null || true)"
   if [[ -n "$quota_doc" ]]; then
     quota_have="$(printf '%s' "$quota_doc" | jq -r '[.workers[] | select(.available)] | length' 2>/dev/null || echo 0)"
     quota_all="$(printf '%s' "$quota_doc" | jq -r '.workers | length' 2>/dev/null || echo 0)"
@@ -765,8 +768,12 @@ quota_worker() { # <name> <adapter file> <out file>
   local name="$1" file="$2" out="$3"
   local entry="" raw="" rc=0 at="" epoch="" source="" note="" local_raw=""
 
+  # --cached asks the cache to age without limit: the entry still carries its own
+  # observed_at, so an old reading is shown as old rather than hidden.
+  local cache_ttl="$QuotaTtl"
+  [[ "$QuotaCachedOnly" -eq 1 ]] && cache_ttl=9999999999
   if [[ "$QuotaRefresh" -eq 0 && -f "$QuotaCache" ]]; then
-    entry="$(jq -c --arg w "$name" --argjson now "$QuotaNow" --argjson ttl "$QuotaTtl" \
+    entry="$(jq -c --arg w "$name" --argjson now "$QuotaNow" --argjson ttl "$cache_ttl" \
       '.workers[$w] // empty
        | select((.observed_epoch // 0) +
                 (.cache_ttl_s // (if ((.windows // []) | length) > 0 then $ttl else 15 end))
@@ -1022,6 +1029,7 @@ cmd_quota() {
   local json=0 only=""
   QuotaLive=0
   QuotaLocalOnly=0
+  QuotaCachedOnly=0
   QuotaRefresh=0
   QuotaMode=""
   QuotaTtl=""
@@ -1042,6 +1050,13 @@ cmd_quota() {
       QuotaMode="local"
       shift
       ;;
+    --cached)
+      # Answer from the machine cache, however old it is, and probe nothing.
+      # This is what `status` uses: a display must never wait on a provider.
+      QuotaCachedOnly=1
+      QuotaLive=0
+      shift
+      ;;
     --refresh)
       QuotaRefresh=1
       shift
@@ -1055,7 +1070,7 @@ cmd_quota() {
       exit 0
       ;;
     *)
-      echo "error: quota takes --json, --live, --local, --refresh, --worker and --help (got: $1)" >&2
+      echo "error: quota takes --json, --live, --local, --cached, --refresh, --worker and --help (got: $1)" >&2
       exit 3
       ;;
     esac
@@ -1078,8 +1093,10 @@ cmd_quota() {
   [[ -n "$QuotaMode" ]] || QuotaMode="$QUOTA_MODE_DEFAULT"
   QuotaTtl="$(quota_setting ttl)"
   [[ "$QuotaTtl" =~ ^[0-9]+$ ]] || QuotaTtl=60
-  # --local was passed explicitly: it wins over every setting.
+  # --local was passed explicitly: it wins over every setting. --cached is the
+  # stricter one: no request at all, whatever the mode says.
   if [[ "$QuotaLocalOnly" -eq 0 && "$QuotaMode" == "live" ]]; then QuotaLive=1; fi
+  [[ "$QuotaCachedOnly" -eq 1 ]] && QuotaLive=0
 
   # One cache for the machine: the readings are the account's, so a second repo
   # must not pay for a second probe.
@@ -1337,14 +1354,21 @@ cmd_status() {
     usage="$(cd "$repo" && "$BIN_DIR/handoff-report" --json 2>/dev/null || printf 'null')"
     [[ -n "$usage" ]] || usage='null'
   fi
+  # doctor recomputes on purpose: its answer depends on this repo, and a cache
+  # keyed by time alone served one repo's checks to another. It costs ~100ms now
+  # that its own quota check reads the cache instead of the provider.
   diagnostics="$("$BIN_DIR/handoff" doctor --json 2>/dev/null || true)"
   [[ -n "$diagnostics" ]] || diagnostics='null'
 
   # The same object `handoff quota --json` prints: one aggregation, two
   # renderings. It honours the cache ttl, so a repaint is free and a probe is not
   # repeated once a second.
+  # --cached: a display must never wait on a provider. agy's helper alone takes
+  # most of a second, and the last reading is already in the machine cache with
+  # its own age attached; `handoff quota --live` (or the TUI's own timer) is what
+  # spends the request.
   local quota='null'
-  quota="$("$BIN_DIR/handoff" quota --json 2>/dev/null || true)"
+  quota="$("$BIN_DIR/handoff" quota --json --cached 2>/dev/null || true)"
   [[ -n "$quota" ]] || quota='null'
 
   local config_json='null'
