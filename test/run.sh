@@ -1346,6 +1346,12 @@ agbin="$(mktemp -d)"
 TMPDIRS+=("$agbin")
 cat >"$agbin/antigravity-usage" <<'SH'
 #!/usr/bin/env bash
+# Assert the invocation the docs give, so a changed argument list fails here
+# rather than silently reading nothing in the real world.
+[[ "$1" == quota && "$2" == "--json" ]] || {
+  echo "unexpected args: $*" >&2
+  exit 2
+}
 cat "${FAKE_AGY_USAGE_JSON:?}"
 SH
 chmod +x "$agbin/antigravity-usage"
@@ -1358,7 +1364,8 @@ cat >"$agjson" <<'JSON'
            {"modelId":"gemini-3-flash","label":"Gemini 3 Flash","remainingPercentage":0.15,"isExhausted":false,"resetTime":"2026-12-03T08:20:00Z"}]}
 JSON
 agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" FAKE_AGY_USAGE_JSON="$agjson" \
-  PATH="$agbin:$FAKE_BIN:$PATH" "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
+  HANDOFF_ANTIGRAVITY_USAGE="$agbin/antigravity-usage" PATH="$FAKE_BIN:$PATH" \
+  "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
 if jq -e '.workers[0] | .available and .source == "antigravity-usage"
     and ([.windows[] | select(.kind == "monthly")] | length) == 1
     and ([.windows[] | select(.label == "plan credits")][0]
@@ -1377,7 +1384,8 @@ fi
 
 # Without the helper it states the command that would fill the gap, rather than
 # installing anything or inventing a number.
-agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" PATH="$FAKE_BIN:$PATH" \
+agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" \
+  HANDOFF_ANTIGRAVITY_USAGE="$agbin/not-installed" PATH="$FAKE_BIN:$PATH" \
   "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
 if jq -e '.workers[0] | (.available | not)
     and (.reason | test("npm install -g antigravity-usage"))' <<<"$agq" >/dev/null 2>&1; then

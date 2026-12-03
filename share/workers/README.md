@@ -66,7 +66,7 @@ them. Rules that matter:
   stored credential, read it, pass it as a header, and never print it: a failure
   belongs on stderr as one sentence.
 - **A probe may shell out to a helper CLI.** `agy` has no on-disk write of its
-  own, so its probe runs `antigravity-usage --json` (npm) and converts the
+  own, so its probe runs `antigravity-usage quota --json` (npm) and converts the
   fractions it prints. Two rules for that: install nothing — say the command
   instead, in the `reason` ("… is not installed; npm install -g …") — and treat
   the helper as untrusted input, since a missing field must stay `null`.

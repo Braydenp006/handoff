@@ -56,6 +56,15 @@ add `Bash(handoff:*)` and `Bash(handoff-report:*)` to the repo's
   The plugin never needs it.
 - one worker CLI on `PATH`: `agy`, `vibe`, `copilot` or `opencode`
 
+Optional, and only for one thing each:
+
+| optional | why you would want it | how |
+| --- | --- | --- |
+| `antigravity-usage` (+ Node) | agy's quota row: its bar, the plan credits left and the reset | `npm install -g antigravity-usage` then `antigravity-usage login` (or just run Antigravity in your IDE) |
+
+Nothing else is a dependency. A missing optional tool is a stated gap in the
+row it would have filled, never a failed run.
+
 ## Management interface
 
 ```bash
@@ -527,8 +536,25 @@ Two rules make the numbers trustworthy:
 | `codex` | its own rollout JSONL (`token_count` → `rate_limits`) | 5-hour + weekly, exact, offline |
 | `claude` | OAuth `api.oauth/usage` under `--live`; otherwise the last `rate_limit_info` it logged | 5-hour, weekly, monthly credits (when enabled) |
 | `opencode` | OpenRouter's `api/v1/credits`, when its key is in opencode's auth store | prepaid credits, dollars, no reset |
-| `agy` | `antigravity-usage --json` when that helper is installed (`npm install -g antigravity-usage`); it reads agy's own account | monthly plan credits + the tightest model's window, with its reset |
+| `agy` | `antigravity-usage quota --json`, once that helper is installed and logged in | monthly plan credits + the tightest model's window, with its reset |
 | `vibe`, `copilot` | nothing published | stated gap |
+
+`agy` keeps its allowance to itself — it refreshes it over gRPC for its own
+`/usage` screen and writes nothing to disk — so its numbers come from an optional
+third-party CLI, which reads the same account from the IDE's local server or the
+Cloud Code API:
+
+```bash
+npm install -g antigravity-usage      # the only optional dependency
+antigravity-usage login               # once, unless Antigravity is running in your IDE
+antigravity-usage quota --json        # what handoff reads
+```
+
+Handoff never runs `npm install` for you: without the helper the row says
+`antigravity-usage is not installed; npm install -g antigravity-usage`, and once
+it is installed but not logged in it repeats the helper's own sentence. Its
+percentages are fractions (`0.246` = 24.6%), which is why the bar reads 24.6% used
+of 5000 plan credits rather than 0.2%.
 
 **These settings are per machine, not per repo** — an allowance belongs to the
 worker's account, so the same claude subscription is the same 9% left in every
@@ -602,7 +628,9 @@ refused — an allowance is a fact about your account, not about a project.
 
 Setting it up by hand is fine for now; a wizard step that asks which plan you are
 on, its allowance and its reset day is planned (see the Planned view and
-`docs/HANDOFF.md` §8).
+`docs/HANDOFF.md` §8) — and that step is also where the optional
+`antigravity-usage` helper gets offered, since it is the one quota source that
+needs a second install.
 
 A repo may still override either key in its own `.handoff.json` — useful for a
 shared checkout that must never probe — but that is the exception, not where the

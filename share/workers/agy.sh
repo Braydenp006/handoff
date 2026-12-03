@@ -65,6 +65,7 @@ adapter_cap() {
 # command that would fill it, rather than installing anything behind your back.
 #
 # The JSON it prints (version 0.2.9):
+#   $ antigravity-usage quota --json
 #   { "email", "planType",
 #     "promptCredits": { "available", "monthly", "usedPercentage", "remainingPercentage" },
 #     "models": [ { "modelId", "label", "remainingPercentage", "isExhausted",
@@ -80,25 +81,39 @@ adapter_quota() {
 
 adapter_quota_probe() {
   local tool="" cand
-  for cand in antigravity-usage antigravity_usage; do
-    if command -v "$cand" >/dev/null 2>&1; then
-      tool="$cand"
-      break
-    fi
-  done
+  # One escape hatch, which the tests use and a user with an unusual npm prefix
+  # may want: point straight at the helper (an empty or missing path is a gap).
+  if [[ -n "${HANDOFF_ANTIGRAVITY_USAGE:-}" ]]; then
+    command -v "$HANDOFF_ANTIGRAVITY_USAGE" >/dev/null 2>&1 \
+      && tool="$HANDOFF_ANTIGRAVITY_USAGE"
+  else
+    for cand in antigravity-usage antigravity_usage; do
+      if command -v "$cand" >/dev/null 2>&1; then
+        tool="$cand"
+        break
+      fi
+    done
+  fi
   [[ -n "$tool" ]] || {
-    echo "antigravity-usage is not installed; npm install -g antigravity-usage" >&2
+    echo "antigravity-usage is not installed${HANDOFF_ANTIGRAVITY_USAGE:+ at $HANDOFF_ANTIGRAVITY_USAGE}; npm install -g antigravity-usage" >&2
     return 1
   }
   command -v node >/dev/null 2>&1 || {
     echo "$tool needs node on PATH" >&2
     return 1
   }
-  local body
-  body="$("$tool" --json 2>/dev/null)" || {
-    echo "$tool --json failed (is Antigravity running, or run: $tool login)" >&2
+  # Its own stderr is the better sentence ("not logged in", "Antigravity is not
+  # running"), so pass it through stripped of the emoji instead of guessing.
+  local body perr why=""
+  perr="$(mktemp 2>/dev/null)" || perr=""
+  body="$("$tool" quota --json 2>"${perr:-/dev/null}")" || {
+    [[ -s "$perr" ]] && why="$(grep -m1 -v '^[[:space:]]*$' "$perr" \
+      | sed 's/^[^A-Za-z]*//' | cut -c1-140)"
+    rm -f "$perr"
+    echo "${why:-"$tool quota --json failed (run: $tool login)"}" >&2
     return 1
   }
+  rm -f "$perr"
   printf '%s' "$body" | jq -ce '
     # Fractions in, percentages out, and nothing invented when a field is missing.
     def pct($f): if ($f | type) == "number" then ((($f * 100) * 100 | round) / 100) else null end;
