@@ -172,6 +172,7 @@ bench_doc() {
       as $base_model_requested
     | {
         id: $man.id, brief: $man.brief, title: ($man.brief_title // ""),
+        category: ($man.category // "general"),
         base: $man.base, started_at: $man.started_at, finished_at: $man.finished_at,
         repeat: ($man.repeat // 1), workers: ($man.workers // []), models: ($man.models // null),
         runs: $runs,
@@ -397,6 +398,7 @@ bench_render() { # <doc>
 
     "benchmark \(.id)",
     "  brief:   \(.brief)",
+    "  category: \(.category)",
     "  base:    \(.base)   repeat: \(.repeat)   workers: \(.workers | join(", "))",
     "  ran:     \(.totals.finished)/\(.totals.runs) samples, \(.totals.passed) passed, "
       + "\(.totals.acceptance_failed) acceptance failed, \(.totals.errors) error(s)",
@@ -743,9 +745,15 @@ cmd_benchmark() {
 
   # The sweep's identity, and one branch per sample so every diff stays separate
   # and every sample gets its own usage row.
-  local stamp slug prefix tag dir n entry idx=0 model_eff branch suffix title
+  local stamp slug prefix tag dir n entry idx=0 model_eff branch suffix title category
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   title="$(grep -m1 '^# Task:' "$BENCH_BRIEF" | sed -E 's/^# Task:[[:space:]]*//' || true)"
+  # The kind of work this sweep is: comparing sweeps only makes sense within one
+  # kind, so a brief may name it and a brief that does not is `general`.
+  category="$(grep -m1 -i -E '^[[:space:]]*Category:' "$BENCH_BRIEF" \
+    | sed -E 's/^[^:]*:[[:space:]]*//; s/[[:space:]]+$//' \
+    | tr '[:upper:]' '[:lower:]' || true)"
+  [[ -n "$category" ]] || category="general"
   slug="$(bench_slug "$title" 40)"
   prefix="$(jq -r '.branch_prefix // "handoff/"' "$cfg_read")"
   [[ "$prefix" == */ ]] || prefix="$prefix/"
@@ -851,12 +859,14 @@ cmd_benchmark() {
        effective_model: .[5], sample: (.[3] | tonumber), branch: .[4],
        status: "pending", exit_code: null, verdict: null, json: null}]')"
   jq -n --arg id "$id" --arg brief "$BENCH_BRIEF" --arg title "$title" \
+    --arg category "$category" \
     --arg base "$(git -C "$repo" rev-parse HEAD)" \
     --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson repeat "$repeat" \
     --argjson workers "$(printf '%s\n' "${workers[@]}" | jq -Rn '[inputs]')" \
     --argjson models "$(if [[ ${#models[@]} -gt 0 ]]; then printf '%s\n' "${models[@]}" | jq -Rn '[inputs]'; else printf 'null'; fi)" \
     --argjson runs "$runs_json" \
-    '{id: $id, kind: "benchmark", brief: $brief, brief_title: $title, base: $base,
+    '{id: $id, kind: "benchmark", brief: $brief, brief_title: $title,
+      category: $category, base: $base,
       started_at: $started, finished_at: null, repeat: $repeat,
       workers: $workers, models: $models, runs: $runs}' >"$dir/manifest.json"
 
