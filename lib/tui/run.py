@@ -1,5 +1,6 @@
 """the Run view's state: one brief, one plan, one streamed core run."""
 
+import json
 import os
 import subprocess
 import tempfile
@@ -7,7 +8,7 @@ import threading
 import time
 
 from . import paths
-from .core import brief_candidates
+from .core import brief_candidates, handoff
 
 
 # A run streams into memory; keep the tail only, so a chatty worker cannot grow
@@ -21,7 +22,50 @@ def new_run(initial=""):
         "plan": None, "plan_error": "", "log": [], "code": None,
         "proc": None, "log_path": "", "started": 0.0, "ended": 0.0,
         "abort_armed": False, "reloaded": True, "argv": [], "label": "",
+        # Which list the cursor is in: "briefs" (this repo's .handoff/) or
+        # "defaults" (the briefs handoff ships). One cursor, two lists, so
+        # enter never has to guess.
+        "focus": "briefs", "default_action": None,
     }
+
+
+def new_defaults():
+    """The `default briefs` section's state, before anything is loaded."""
+    return {"rows": [], "error": "", "row": 0, "loaded": False}
+
+
+def briefs_index():
+    """The shipped briefs, from the core: `handoff briefs --json`."""
+    code, out, err = handoff("briefs", "--json", timeout=60)
+    if code != 0 or not out.strip():
+        return [], (err.strip() or f"handoff briefs exited {code}")
+    try:
+        doc = json.loads(out)
+    except json.JSONDecodeError as exc:
+        return [], f"briefs is not JSON: {exc}"
+    return doc.get("briefs") or [], None
+
+
+def load_defaults(state):
+    """Fill the default-briefs section. Cheap: one core call, no worker."""
+    defaults = state.setdefault("defaults", new_defaults())
+    rows, err = briefs_index()
+    defaults.update({"rows": rows, "error": err or "", "loaded": True})
+    if defaults["row"] >= len(rows):
+        defaults["row"] = 0
+    return defaults
+
+
+def default_command(row, action):
+    """The core command a default row means, as argv.
+
+    `try` is one shipped fixture through the ordinary run path; `validate` runs
+    the fixture's own check twice and asks no worker, so it spends nothing.
+    """
+    bench_id = (row or {}).get("id") or ""
+    if action == "validate":
+        return ["benchmark", "validate", bench_id]
+    return ["benchmark", "try", bench_id, "--repeat", "1"]
 
 
 def start_core(state, run, argv, label, tmpdir=None):

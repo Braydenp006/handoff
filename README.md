@@ -504,6 +504,38 @@ their adapter prints the command that sets the model instead. Nothing here
 invents an id, no model list is shipped, and a provider that cannot be asked is
 an answer rather than an error.
 
+Two things are yours to edit in `share/model-presets.json`, because a picker that
+only shows what a CLI happens to publish is unusable on a machine where the model
+you want is behind an alias:
+
+```json
+{
+  "free":   {"opencode": ["opencode/*-free", "opencode/big-pickle"]},
+  "pinned": [{"worker": "claude", "model": "sonnet", "label": "claude sonnet"}]
+}
+```
+
+- `pinned` rows are shown **above** whatever the worker publishes, so a model you
+  keep using is one keystroke away even when the CLI cannot list it. Each row is a
+  worker, a model id and the label the picker prints; edit the file and the next
+  `handoff models` and the next picker frame show it. This is the one place a
+  model id is written down by hand, and it is hand-editable on purpose.
+- `free` is the rule for `models.free_only`: the ids (or `glob`s) that the free
+  plan covers. With the setting on, the CLI's paid catalogue is hidden from the
+  picker instead of scrolling past you, and nothing is *disabled* — every id can
+  still be run by name.
+
+```bash
+handoff config set models.free_only true     # this repo
+handoff config --user set models.free_only 1 # this machine
+handoff config set models.presets agy:gemini-4-hydrogen-high,vibe:mistral-large-4
+handoff config set models.presets ""         # empty: back to the shipped list
+```
+
+In the picker, `f` flips `models.free_only` for this repo and redraws, so the
+same screen answers both questions: what the free plan covers, and everything the
+worker offers.
+
 `--continue-rounds 2` resumes a worker that stopped at a turn or time cap, in
 the same session, up to two extra rounds. `--continue-budget` caps the total
 worker seconds across those rounds and defaults to
@@ -771,6 +803,40 @@ still holds uncommitted work; branches are never deleted for you.
 The same table is the management interface's fifth tab (`handoff-tui`, which
 reads `handoff benchmark show --json` rather than recomputing anything), `saved`
 column included.
+
+### The briefs that ship with handoff
+
+`test/benchmarks/` holds one directory per fixture — a repo, a `brief.md`, a
+`check.sh` and the `solution.patch` that satisfies it — so there is something to
+compare workers on before you have written a brief of your own:
+
+```bash
+handoff briefs                     # everything this install can run, two kinds
+handoff briefs --json              # the same list as one object
+handoff benchmark suites           # the fixtures, by category and difficulty
+handoff benchmark try data/csv-to-json --workers agy       # one sample of one fixture
+handoff benchmark validate data/csv-to-json                # is its check honest?
+handoff benchmark validate all                             # every fixture
+```
+
+`handoff briefs` is one list of two kinds, and the difference matters: a
+**benchmark** brings its own repo and a check that decides pass or fail from the
+code alone, so two workers are comparable; a **tool** brief answers with findings
+instead of code — today `handoff review <branch>`, which needs a branch with a
+diff. The CLI and the management interface read the same call, so a fixture added
+to `test/benchmarks/` appears in both.
+
+`benchmark validate` is the check that keeps the fixtures honest, and it asks no
+worker: it copies the fixture's repo to a temp directory, runs `check.sh` (which
+must **fail** — a fixture whose check already passes proves nothing), applies
+`solution.patch` and runs `check.sh` again (which must **pass**). It prints one
+line per fixture and exits 1 if any of them is broken, 3 if nothing matched the
+name. `--json` is `{checked, passed, benchmarks: [{id, ok, reason, log}]}`.
+
+The Run tab's `default briefs` section is that same list: `J`/`K` move in it,
+`enter` shows one fixture's plan and spends nothing until you answer `y`, and `v`
+runs `benchmark validate` on the highlighted fixture. A tool brief prints its
+command rather than starting something that would fail without a branch.
 
 What that is not yet: an estimate for a worker that reports nothing. Comparing
 agy against claude needs a price for the model, and `handoff prices` (below) is

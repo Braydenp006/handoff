@@ -6,7 +6,7 @@ from .style import MARKS, S_BAD, S_DIM, S_OK, S_STRONG, S_WARN, clip, glyphs, pl
 from .core import handoff, plan, plan_lines
 from .fmt import branch_short, delta_money, facts, human, money, seconds, section, section_exact, table, when
 from .quota import doctor_summary, quota_of, quota_section, worker_quota, worker_state, worker_stats
-from .run import new_run, run_log_lines
+from .run import default_command, new_run, run_log_lines
 from .bench import baseline_fact, group_rows, pair_key, sweep_argv, tab_rows
 from .setup import STAGES, Setup
 
@@ -189,15 +189,23 @@ def view_benchmarks(doc, state=None, width=100):
         for i, entry in enumerate(multi, 1):
             argv_text = f"{i}/{total} handoff " + " ".join(entry.get("argv") or [])
             lines += wrap_line(argv_text, width)
-            for line in entry.get("dry") or []:
-                lines.append(S_DIM + "    " + clip(line, width - 6))
-            lines.append("")
-        lines.append(S_WARN + "    every sample is a real run: this spends each "
-                              "worker's quota")
+        # The gate is printed before the plans and the plans are clipped: a
+        # 28-fixture sweep printed every line of its dry run, which pushed the
+        # one line that says this spends quota off the bottom of the screen.
+        lines += ["", S_WARN + "    every sample is a real run: this spends each "
+                               "worker's quota"]
         if bench.get("suite_error"):
             lines.append(S_BAD + f"    plan failed: {bench['suite_error']}")
         lines += ["", S_OK + "    y runs them all",
-                  "    n or esc cancels — nothing has run yet"]
+                  "    n or esc cancels — nothing has run yet", ""]
+        room = max(4, (state or {}).get("rows") or 24)
+        body = []
+        for entry in multi:
+            for line in entry.get("dry") or []:
+                body.append(S_DIM + "    " + clip(line, width - 6))
+        if len(body) > room:
+            body = body[:room] + [S_DIM + f"    … {len(body) - room} more line(s)"]
+        lines += body
         return lines
 
     if stage == "confirm":
@@ -776,8 +784,47 @@ def view_run(doc, state=None, width=100):
                 lines.append(f"     {mark} {path}")
         if run.get("plan_error"):
             lines += ["", S_BAD + f"    plan failed: {run['plan_error']}"]
-        lines += ["", S_DIM + "    enter resolves the plan · f types a path · "
+
+        # The briefs that ship with handoff: fixtures with their own repo and
+        # their own check, plus the tool briefs, which answer with findings.
+        # Same core call as `handoff briefs`, so the two never disagree.
+        defaults = (state or {}).get("defaults") or {}
+        rows = defaults.get("rows") or []
+        focused = run.get("focus") == "defaults"
+        lines += ["", S_DIM + "    default briefs   shipped with this install · "
+                              "J/K moves here · j/k goes back to your briefs"]
+        if defaults.get("error"):
+            lines.append(S_BAD + f"    handoff briefs failed: {defaults['error']}"[:100])
+        elif not rows:
+            lines.append(S_DIM + "    (none: this install ships no fixtures)")
+        else:
+            for i, row in enumerate(rows):
+                mark = glyphs()["tri"] if (focused and i == defaults.get("row", 0)) else " "
+                if row.get("kind") == "benchmark":
+                    lines.append(f"     {mark} {row.get('id'):<28} "
+                                 f"{(row.get('difficulty') or ''):<8} benchmark")
+                else:
+                    lines.append(f"     {mark} {row.get('id'):<28} "
+                                 f"{'':<8} tool · {row.get('command')}"
+                                 f"  (needs {row.get('needs')})")
+        lines += ["", S_DIM + "    enter resolves the plan (a default asks first too) · "
+                              "v validates a benchmark's own check · f types a path · "
                               "r rescans · 1-6 other views"]
+
+    elif stage == "confirm_default":
+        action = run.get("default_action") or {}
+        row = action.get("row") or {}
+        argv = default_command(row, action.get("kind"))
+        validating = action.get("kind") == "validate"
+        lines += ["", section("confirm", width), f"    handoff {' '.join(argv)}", ""]
+        lines += [("    this runs the fixture's own check.sh twice — the fixture "
+                   "as it ships (it must fail) and with solution.patch applied "
+                   "(it must pass). No worker is asked and nothing is spent."
+                   if validating else
+                   "    this runs one sample of a shipped fixture: a real worker, "
+                   "in a throwaway repo, spending that worker's quota")]
+        lines += ["", S_DIM + f"    what it is   {row.get('why') or ''}"[:110]]
+        lines += ["", S_OK + "    y runs it", "    n or esc cancels — nothing has run yet"]
 
     elif stage == "confirm":
         lines += ["", section("confirm", width),

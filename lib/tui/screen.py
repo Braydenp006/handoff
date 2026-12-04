@@ -9,7 +9,8 @@ import time
 from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_ON, S_OVER, S_PICK, S_STRONG, S_TIGHT, S_WARN, S_WORSE, clip, plain
 from .core import brief_candidates, handoff, handoff_live, plan, status
 from .quota import QUOTA_REFRESH_S
-from .run import bench_runs, busy_label, new_run, run_brief, run_is_busy, start_core
+from .run import (bench_runs, busy_label, default_command, load_defaults,
+                  new_defaults, new_run, run_brief, run_is_busy, start_core)
 from .bench import BENCH_REFRESH_S, bench_fetch, group_rows, model_rows, models_doc, new_bench, pair_key, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers, tab_rows
 from .setup import Setup
 from .views import VIEWS, render
@@ -39,6 +40,7 @@ class Screen:
                      "confirm_remove": "", "quota": None, "quota_at": 0.0,
                      "quota_thread": None, "loading": False, "pending": None,
                      "bench": new_bench(initial_brief), "setup": None,
+                     "defaults": new_defaults(),
                      "setup_reloaded": False,
                      "review": {"stage": "browse", "index": 0, "branch": "",
                                 "dry": None, "run": None}}
@@ -57,6 +59,9 @@ class Screen:
         self.state["doc"], self.state["error"] = status()
         self.state["quota"] = (self.state["doc"] or {}).get("quota") or self.state.get("quota")
         self.state["quota_at"] = time.time()
+        # The shipped briefs are read once, here, for the same reason: the Run
+        # tab must not open on an empty `default briefs` for two frames.
+        load_defaults(self.state)
 
     def request_load(self):
         """Ask for a fresh status in the background.
@@ -627,13 +632,37 @@ class Screen:
         stage = run["stage"]
 
         if stage == "select":
+            defaults = self.state.setdefault("defaults", new_defaults())
+            rows = defaults.get("rows") or []
+            if key in (ord("J"), ord("K")) and rows:
+                # Uppercase moves in the shipped list and gives it the cursor:
+                # lowercase keeps meaning this repo's .handoff/, so neither list
+                # can steal the other's enter.
+                run["focus"] = "defaults"
+                step = 1 if key == ord("J") else -1
+                defaults["row"] = (defaults["row"] + step) % len(rows)
+                run.update({"plan": None, "plan_error": ""})
+                return True
             if key in (curses.KEY_DOWN, ord("j")) and run["briefs"]:
+                run["focus"] = "briefs"
                 run["index"] = min(len(run["briefs"]) - 1, run["index"] + 1)
                 run.update({"plan": None, "plan_error": ""})
                 return True
             if key in (curses.KEY_UP, ord("k")) and run["briefs"]:
+                run["focus"] = "briefs"
                 run["index"] = max(0, run["index"] - 1)
                 run.update({"plan": None, "plan_error": ""})
+                return True
+            if key == ord("v") and run.get("focus") == "defaults" and rows:
+                row = rows[defaults["row"]]
+                if row.get("kind") != "benchmark":
+                    self.state["message"] = (
+                        f"{row.get('id')} is a tool brief: {row.get('command')} "
+                        f"needs {row.get('needs')}")
+                    return True
+                run.update({"stage": "confirm_default",
+                            "default_action": {"kind": "validate", "row": row}})
+                self.state["offset"] = 0
                 return True
             if key == ord("r"):
                 current = run["briefs"][run["index"]] if run["briefs"] else ""
@@ -641,6 +670,7 @@ class Screen:
                 run["briefs"] = found
                 run["index"] = found.index(current) if current in found else 0
                 run.update({"plan": None, "plan_error": ""})
+                load_defaults(self.state)  # the shipped list can change too
                 return False  # let the global r reload status too
             if key == ord("f"):
                 path = self.prompt("brief path: ")
@@ -651,7 +681,22 @@ class Screen:
                     run.update({"plan": None, "plan_error": ""})
                 self.state["message"] = ""
                 return True
+            if key in (10, 13, curses.KEY_ENTER) and run.get("focus") == "defaults" and rows:
+                row = rows[defaults["row"]]
+                if row.get("kind") != "benchmark":
+                    # A tool brief cannot run from here: it needs a branch, and
+                    # the branch is chosen in History. Say the command instead of
+                    # starting something that would fail a second later.
+                    self.state["message"] = (
+                        f"{row.get('id')} is a tool brief: {row.get('command')} "
+                        f"needs {row.get('needs')}; v here validates a benchmark")
+                    return True
+                run.update({"stage": "confirm_default",
+                            "default_action": {"kind": "try", "row": row}})
+                self.state["offset"] = 0
+                return True
             if key in (10, 13, curses.KEY_ENTER) and run["briefs"]:
+                run["focus"] = "briefs"
                 brief = run["briefs"][run["index"]]
                 resolved, err = plan(brief)
                 run.update({"plan": resolved, "plan_error": err or ""})
@@ -660,6 +705,24 @@ class Screen:
                     self.state["offset"] = 0
                 else:
                     self.state["message"] = f"plan failed: {err}"[:110]
+                return True
+            return False
+
+        if stage == "confirm_default":
+            action = run.get("default_action") or {}
+            row = action.get("row") or {}
+            if key == ord("y"):
+                argv = default_command(row, action.get("kind"))
+                run["focus"] = "defaults"
+                start_core(self.state, run, argv, "handoff " + " ".join(argv))
+                self.state["offset"] = 0
+                self.state["message"] = ("validating a fixture spends nothing"
+                                        if action.get("kind") == "validate"
+                                        else "run started")
+                return True
+            if key in (ord("n"), ord("q"), 27):
+                run.update({"stage": "select", "default_action": None})
+                self.state["message"] = "cancelled — nothing ran"
                 return True
             return False
 

@@ -596,7 +596,18 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
     done
   fi
   local -a matches=()
-  if [[ "$want" == "all" ]]; then
+  # `<category>/<name>` is one benchmark: the Run tab's `default briefs` runs a
+  # single shipped brief, and a category is the wrong unit for that.
+  if [[ "$want" == */* ]]; then
+    local one_cat="${want%%/*}" one_name="${want#*/}"
+    local one="$suites/$one_cat/$one_name"
+    if [[ ! -f "$one/meta.json" ]]; then
+      printf 'error: no such benchmark: %s\n' "$want" >&2
+      printf 'try:   handoff briefs\n' >&2
+      return 3
+    fi
+    matches+=("$one")
+  elif [[ "$want" == "all" ]]; then
     for f in "$suites"/*/*/meta.json; do
       [[ -f "$f" ]] || continue
       matches+=("$(dirname "$f")")
@@ -790,6 +801,100 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
   return "$worst"
 }
 
+# bench_validate: every benchmark's own check, without a model.
+#
+# The check the plan asks for and `test/cases/400-benchmark-suites.sh` makes on
+# every run: a fixture whose check already passes proves nothing, and a solution
+# whose check still fails means the benchmark is broken, not the worker. No
+# worker is asked and nothing is spent.
+bench_validate() { # <all|category|category/name> <json>
+  local want="$1" json="${2:-0}" suites f cat name work log rc reason
+  local -a matches=()
+  suites="$(bench_suites_dir)"
+  if [[ "$want" == */* ]]; then
+    # One benchmark is named by its id, so a typo must be a setup error rather
+    # than a fixture that reads as broken.
+    if [[ -f "$suites/${want%%/*}/${want#*/}/meta.json" ]]; then
+      matches+=("$suites/${want%%/*}/${want#*/}")
+    fi
+  elif [[ "$want" == "all" ]]; then
+    for f in "$suites"/*/*/meta.json; do
+      [[ -f "$f" ]] && matches+=("$(dirname "$f")")
+    done
+  else
+    for f in "$suites/$want"/*/meta.json; do
+      [[ -f "$f" ]] && matches+=("$(dirname "$f")")
+    done
+  fi
+  [[ ${#matches[@]} -gt 0 ]] || {
+    printf 'error: no benchmark matches: %s\n' "$want" >&2
+    printf 'try:   handoff briefs\n' >&2
+    return 3
+  }
+  command -v jq >/dev/null || {
+    printf 'error: jq is required\n' >&2
+    return 3
+  }
+
+  local -a entries=()
+  local passed=0
+  for f in "${matches[@]}"; do
+    cat="$(jq -r '.category // ""' "$f/meta.json" 2>/dev/null)"
+    name="$(jq -r '.name // ""' "$f/meta.json" 2>/dev/null)"
+    reason=""
+    work="$(mktemp -d)" || return 3
+    log="$work.log"
+    if [[ ! -d "$f/repo" || ! -f "$f/check.sh" || ! -f "$f/solution.patch" ]]; then
+      reason="the fixture needs repo/, check.sh and solution.patch"
+    fi
+    if [[ -z "$reason" ]]; then
+      cp -a "$f/repo/." "$work/" 2>/dev/null
+      ( cd "$work" && git init -q . && git add -A &&
+        git -c core.hooksPath=/nonexistent -c user.name=handoff \
+          -c user.email=handoff@localhost commit -qm "benchmark fixture" ) \
+        >"$log" 2>&1 || reason="the fixture repo could not be committed"
+    fi
+    if [[ -z "$reason" ]]; then
+      # A failing check is the expected result here, so it must not trip `set -e`
+      # before its code is read: `|| rc=$?` keeps the code and the script alive.
+      rc=0
+      ( cd "$work" && bash "$f/check.sh" ) >"$log" 2>&1 || rc=$?
+      [[ "$rc" -ne 0 ]] || reason="check.sh passes before solution.patch is applied"
+    fi
+    if [[ -z "$reason" ]]; then
+      ( cd "$work" && git apply "$f/solution.patch" ) >"$log" 2>&1 ||
+        reason="solution.patch does not apply to the fixture"
+    fi
+    if [[ -z "$reason" ]]; then
+      rc=0
+      ( cd "$work" && bash "$f/check.sh" ) >"$log" 2>&1 || rc=$?
+      [[ "$rc" -eq 0 ]] || reason="check.sh still fails after solution.patch"
+    fi
+    [[ -n "$reason" ]] || passed=$((passed + 1))
+    entries+=("$(jq -nc --arg id "$cat/$name" --arg r "$reason" \
+      --arg log "$(tail -n 5 "$log" 2>/dev/null)" '
+      {id: $id, ok: ($r == ""), reason: (if $r == "" then null else $r end),
+       log: (if $r == "" then null else $log end)}')")
+    rm -rf "$work" "$log"
+  done
+
+  if [[ "$json" -eq 1 ]]; then
+    printf '%s\n' "${entries[@]}" | jq -s \
+      --argjson n "${#matches[@]}" --argjson p "$passed" \
+      '{checked: $n, passed: $p, benchmarks: .}'
+    [[ "$passed" -eq "${#matches[@]}" ]] || return 1
+    return 0
+  fi
+  printf 'validate %s benchmark(s)   (no model is asked; nothing is spent)\n' \
+    "${#matches[@]}"
+  printf '%s\n' "${entries[@]}" | jq -r '
+    "  " + (if .ok then "ok  " else "FAIL" end) + "  " + .id
+    + (if .ok then "   fails before its solution, passes after"
+       else "   " + .reason end)'
+  [[ "$passed" -eq "${#matches[@]}" ]] || return 1
+  return 0
+}
+
 # benchmark: one brief across several workers and models.
 #
 #   handoff benchmark <brief> [--workers a,b] [--models x,y] [--repeat N]
@@ -809,7 +914,7 @@ cmd_benchmark() {
   local brief="" id="" suite="" repeat_given=0 jobs=1
 
   case "${1:-}" in
-  list | show | suites)
+  list | show | suites | validate | try)
     action="$1"
     shift
     ;;
@@ -902,6 +1007,22 @@ cmd_benchmark() {
   # repo of the caller's own; every sample runs in a throwaway repo instead.
   if [[ "$action" == "suites" ]]; then
     bench_suites_list "$json"
+    return $?
+  fi
+  if [[ "$action" == "validate" ]]; then
+    bench_validate "${brief:-${suite:-all}}" "$json"
+    return $?
+  fi
+  if [[ "$action" == "try" ]]; then
+    # One shipped brief through the ordinary run path, one sample by default:
+    # this is what the Run tab's `default briefs` section calls.
+    [[ -n "$brief" ]] || {
+      printf 'error: benchmark try needs <category>/<name>; handoff briefs lists them
+' >&2
+      return 3
+    }
+    bench_suite_run "$brief" "$workers_arg" "$models_arg" "$repeat" "$dry" \
+      "$json" "$jobs"
     return $?
   fi
   if [[ -n "$suite" ]]; then

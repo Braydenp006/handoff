@@ -50,6 +50,11 @@ Usage: handoff [tui]                 open the management interface (a terminal)
        handoff benchmark <task-file> [--workers a,b] [--models x,y] [--repeat N]
        handoff benchmark list [--json]
        handoff benchmark show [<id>] [--json]
+       handoff benchmark suites [--json]
+       handoff benchmark validate [<category|category/name|all>] [--json]
+       handoff benchmark try <category/name> [--workers a,b] [--models x,y]
+                      [--repeat N] [--dry-run] [--json]
+       handoff briefs [--json]
        handoff config [<action>]      read or edit .handoff.json
        handoff report [--json] [--since DATE] [--fails] [--top N]
        handoff doctor [--json]
@@ -140,6 +145,22 @@ Subcommands:
                         list    stored benchmarks, newest first
                         show    one benchmark, or the newest: the same table the
                                 sweep printed, plus its usage.csv cross-check
+                        suites  the shipped fixtures in test/benchmarks/, by
+                                category and difficulty
+                        validate  run every fixture's own check.sh twice - once
+                                on the fixture as it ships (it must fail) and
+                                once with solution.patch applied (it must pass).
+                                No worker is asked and nothing is spent, so this
+                                is how a benchmark is proven honest. Takes a
+                                category, a single `category/name`, or `all`.
+                        try <category/name>
+                                run ONE shipped fixture through the ordinary run
+                                path, one sample unless --repeat says otherwise
+  briefs                every brief that ships with this install: the benchmark
+                        fixtures above plus the tool briefs, which answer with
+                        findings rather than code (`handoff review` needs a
+                        branch with a diff). --json is one object; the Run tab's
+                        `default briefs` section reads the same list.
   doctor                check git, jq, the config, the worker CLI, the hooks
                         and the .gitignore rule in one pass, before spending
                         quota. Exits 1 if a required check fails.
@@ -244,6 +265,12 @@ if [[ $# -gt 0 ]]; then
     SUBCOMMAND=benchmark
     shift
     cmd_benchmark "$@"
+    exit $?
+    ;;
+  briefs)
+    SUBCOMMAND=briefs
+    shift
+    cmd_briefs "$@"
     exit $?
     ;;
   review)

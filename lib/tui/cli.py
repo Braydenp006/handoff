@@ -7,6 +7,7 @@ import time
 
 from .style import strip_marks
 from .core import plan, plan_lines, status
+from .run import load_defaults
 from .bench import bench_fetch
 from .views import RENDER, render
 from .screen import interactive
@@ -64,6 +65,11 @@ def main(argv):
                     print("error: --stage needs a number", file=sys.stderr)
                     return 2
             state = {"setup_stage": stage}
+        if view == "run":
+            # The `default briefs` section is a core call, and a dump has no loop
+            # to make it in: read it here, through the same function the screen
+            # uses, so the frame a test reads is the frame the tab draws.
+            state = {"defaults": load_defaults({})}
         if view == "benchmarks":
             # A dump is one frame with no loop behind it, so the sweeps are read
             # here — through the same two calls the screen uses.
@@ -148,7 +154,9 @@ rate, median time, tokens and cost (`-` when the worker reported none), each row
 checked against usage.csv by the core.
 
 Keys: 1-6 or ←/→ switch views · ↑/↓ move · r refresh · d doctor · p prune ·
-? what is not built. In Run: enter resolves the plan, y runs it. In Workers:
+? what is not built. In Run: enter resolves the plan, y runs it; J/K move in
+`default briefs` (the fixtures handoff ships), enter plans one of them and v
+validates its own check without asking a worker. In Workers:
 d default, e enable/disable, m model, a add, x remove from the config. In
 Benchmarks: ↑/↓ picks a sweep, b plans one (choose a brief, enter resolves the
 core's --dry-run plan, y sweeps with the ready workers), esc cancels.
