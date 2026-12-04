@@ -246,6 +246,12 @@ if [[ $# -gt 0 ]]; then
     cmd_benchmark "$@"
     exit $?
     ;;
+  review)
+    SUBCOMMAND=review
+    shift
+    cmd_review "$@"
+    exit $?
+    ;;
   prune)
     SUBCOMMAND=prune
     shift
