@@ -48,6 +48,13 @@ adapter_args() {
   [[ -n "$EFFORT" ]] && ARGS+=(--effort "$EFFORT")
   [[ -n "$conv" ]] && ARGS+=(--conversation "$conv")
   [[ "$SANDBOX" -eq 1 ]] && ARGS+=(--sandbox)
+  # workers.agy.slim: agy has no tool whitelist or prompt override; the one
+  # trim it offers is not expanding slash commands and skills in print mode.
+  # shortcut: unmeasured (agy's quota was exhausted on 2026-12-04); measure it
+  # before recommending it.
+  if [[ "$(jq -r '.workers.agy.slim // empty' "${CONFIG_READ:-/dev/null}" 2>/dev/null)" == "true" ]]; then
+    ARGS+=(--disable-slash-commands)
+  fi
   return 0
 }
 

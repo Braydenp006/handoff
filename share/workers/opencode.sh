@@ -55,10 +55,17 @@ adapter_args() {
   # no flag for either. Only a `--standalone` server reads this inline JSON (the
   # background service does not); it is merged over the user's own config, and
   # OPENCODE_DISABLE_CLAUDE_CODE keeps ~/.claude instructions and skills out.
-  cfg="$(jq -nc --argjson n "${MAX_TURNS:-20}" '{
-    agent: {handoff: {mode: "primary", description: "handoff worker",
-                      steps: $n,
-                      permission: {webfetch: "deny", websearch: "deny", task: "deny"}}}}')"
+  # workers.opencode.slim: the agent also carries the short worker prompt in
+  # place of opencode's own.
+  local prompt_file=""
+  if [[ "$(jq -r '.workers.opencode.slim // empty' "${CONFIG_READ:-/dev/null}" 2>/dev/null)" == "true" ]]; then
+    prompt_file="$SHARE_DIR/workers/vibe-system.md"
+  fi
+  cfg="$(jq -nc --argjson n "${MAX_TURNS:-20}" --arg pf "$prompt_file" '{
+    agent: {handoff: ({mode: "primary", description: "handoff worker",
+                       steps: $n,
+                       permission: {webfetch: "deny", websearch: "deny", task: "deny"}}
+                      + (if $pf == "" then {} else {prompt: ("{file:" + $pf + "}")} end))}}')"
   ARGS=("OPENCODE_CONFIG_CONTENT=$cfg" "OPENCODE_DISABLE_CLAUDE_CODE=1"
         "$WORKER_CMD" run "$prompt" --format json --auto --standalone --agent handoff)
   [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
