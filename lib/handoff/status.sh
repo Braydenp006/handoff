@@ -30,6 +30,11 @@ cmd_status() {
     cfg="$repo/.handoff.json"
     [[ -f "$cfg" ]] && cfg_exists=true
     [[ "$cfg_exists" == true ]] && jq -e . "$cfg" >/dev/null 2>&1 && cfg_valid=true
+  else
+    # No repository: the interface shows and edits the machine defaults.
+    cfg="$USER_CONFIG"
+    cfg_exists=true # a missing machine file reads as {}; the first edit creates it
+    [[ ! -f "$cfg" ]] || jq -e . "$cfg" >/dev/null 2>&1 && cfg_valid=true
   fi
 
   # The facts a run would use: the repo file with the machine file underneath it.

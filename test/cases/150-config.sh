@@ -288,3 +288,26 @@ else
   sed 's/^/    /' "$dir/tui.txt"
   FAIL=$((FAIL + 1))
 fi
+
+# Outside a repo, config edits the machine defaults, and init seeds a new repo
+# from them; a later edit inside the repo stays in that repo.
+seed_home="$(mktemp -d)"
+TMPDIRS+=("$seed_home")
+seed_repo="$(new_repo)"
+rm -f "$seed_repo/.handoff.json"
+set +e
+(cd "$seed_home" && XDG_CONFIG_HOME="$seed_home/cfg" "$HANDOFF" config set timeouts.worker 99 >/dev/null 2>&1)
+(cd "$seed_home" && XDG_CONFIG_HOME="$seed_home/cfg" "$HANDOFF" config set workers.vibe.max_turns 7 >/dev/null 2>&1)
+(cd "$seed_repo" && XDG_CONFIG_HOME="$seed_home/cfg" "$HANDOFF" init --yes >/dev/null 2>&1)
+(cd "$seed_repo" && XDG_CONFIG_HOME="$seed_home/cfg" "$HANDOFF" config set timeouts.worker 5 >/dev/null 2>&1)
+set -e
+if jq -e '.timeouts == {worker: 5, accept: 600} and .workers.vibe.max_turns == 7
+    and .forbidden == [".handoff.json"]' "$seed_repo/.handoff.json" >/dev/null 2>&1 &&
+  jq -e '.timeouts.worker == 99' "$seed_home/cfg/handoff/config.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "init seeds a new repo from the machine defaults set outside any repo"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL init seeds a new repo from the machine defaults set outside any repo\n'
+  cat "$seed_repo/.handoff.json" "$seed_home/cfg/handoff/config.json" 2>&1 | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi

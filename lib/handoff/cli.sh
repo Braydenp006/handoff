@@ -193,6 +193,8 @@ Subcommands:
                           handoff config                    show it
                           handoff config set <key> <value>   edit one key
                           handoff config --user [show]      the machine-wide file
+                        Outside a git repo, config edits the machine defaults,
+                        which handoff init copies into each new .handoff.json.
                           handoff config --user set quota.mode|quota.ttl <value>
                                        (quota belongs to the account, not to a
                                         repo; a repo may override it)

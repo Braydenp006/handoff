@@ -1,0 +1,63 @@
+{
+  "forbidden": [
+    ".handoff.json"
+  ],
+  "refuse_if_exists": [
+    ".env"
+  ],
+  "allow_refuse_env": "HANDOFF_ALLOW_DATA",
+  "branch_prefix": "handoff/",
+  "default_worker": "vibe",
+  "workers": {
+    "agy": {
+      "models": [
+        "fake-low"
+      ]
+    },
+    "claude": {},
+    "codex": {
+      "default": "GPT-6-Luna",
+      "models": [
+        "GPT-6-Luna",
+        "GPT-5.6-Luna"
+      ]
+    },
+    "copilot": {},
+    "opencode": {
+      "models": [
+        "opencode/deepseek-v4.1-flash-free",
+        "opencode/mimo-v2.6-flash-free",
+        "opencode/hy4-flash-free",
+        "opencode/nemotron-3.5-lightning-free",
+        "opencode/nemotron-3.5-super-vl-free"
+      ]
+    },
+    "vibe": {
+      "max_turns": 20,
+      "max_price": 0.5,
+      "slim": true,
+      "default": "deepseek-v4-1-flash-1017",
+      "models": [
+        "zai-glm-5-3",
+        "zai-glm-5-3-flash",
+        "deepseek-v4-1-1017",
+        "mistral-large-4-0"
+      ]
+    }
+  },
+  "timeouts": {
+    "worker": 420,
+    "accept": 600
+  },
+  "continue": {
+    "rounds": 0
+  },
+  "warnings": {
+    "files": 25,
+    "cache_read_tokens": 1000000
+  },
+  "preflight": {
+    "max_lines": 30,
+    "max_read_only": 12
+  }
+}

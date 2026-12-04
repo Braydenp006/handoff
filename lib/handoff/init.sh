@@ -89,8 +89,17 @@ init_scaffold() {
       map="$(jq -c '.vibe = {max_turns: 20, max_price: 0.5}' <<<"$map")"
     fi
 
+    # The machine defaults (`handoff config` run outside any repo) seed the new
+    # file, so a repo starts from your settings and changes only when you edit
+    # it. quota, credits and models stay machine-only: they reach a run anyway.
+    local seed='{}'
+    if [[ -f "$USER_CONFIG" ]]; then
+      seed="$(jq -c '{default_worker, workers, routing, timeouts, continue, warnings, preflight}
+        | with_entries(select(.value != null))' "$USER_CONFIG" 2>/dev/null)" || seed='{}'
+    fi
+
     local tmp="$cfg.tmp.$$"
-    jq -n --arg dw "$picked" --argjson w "$map" '{
+    jq -n --arg dw "$picked" --argjson w "$map" --argjson seed "${seed:-"{}"}" '{
       forbidden: [".handoff.json"],
       refuse_if_exists: [".env"],
       allow_refuse_env: "HANDOFF_ALLOW_DATA",
@@ -101,9 +110,9 @@ init_scaffold() {
       continue: {rounds: 0},
       warnings: {files: 25, cache_read_tokens: 1000000},
       preflight: {max_lines: 30, max_read_only: 12}
-    }' >"$tmp"
+    } * $seed' >"$tmp"
     mv "$tmp" "$cfg"
-    created+=(".handoff.json (default_worker: $picked)")
+    created+=(".handoff.json (default_worker: $(jq -r .default_worker "$cfg"))")
   fi
 
   if [[ -f "$gi" ]] && grep -qE '^[[:space:]]*\.handoff/?[[:space:]]*$' "$gi"; then
@@ -134,8 +143,8 @@ init_scaffold() {
     printf '  3. handoff doctor        then   handoff .handoff/task.md\n'
     printf '\nworkers: one file per CLI in %s; drop a new one there to add a provider\n' \
       "${SHARE_DIR#$(dirname "$BIN_DIR")/}/workers"
-    printf '\nmachine: the CLIs, models and allowances that are yours live in one\n'
-    printf 'file, not in this repo: handoff config --user   (%s)\n' \
+    printf '\nmachine: the defaults every new repo starts from live in one file,\n'
+    printf 'not in this repo: run handoff config outside a repo, or --user   (%s)\n' \
       "default_worker, workers.*, quota.*, credits.*"
   fi
   return 0

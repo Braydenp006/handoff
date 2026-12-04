@@ -95,12 +95,14 @@ cmd_config() {
     repo=""
   else
     repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-    if [[ -z "$repo" ]]; then
-      echo "error: not inside a git repository" >&2
-      echo "       (the quota settings are per machine: handoff config --user set quota.mode live)" >&2
-      exit 3
+    if [[ -n "$repo" ]]; then
+      cfg="$repo/.handoff.json"
+    else
+      # Outside a repository the settings edited are the machine defaults: the
+      # file `handoff init` seeds every new repo's .handoff.json from.
+      cfg="$QUOTA_USER_CFG"
+      user=1
     fi
-    cfg="$repo/.handoff.json"
   fi
   if [[ ! -f "$cfg" ]]; then
     if [[ "$user" -eq 1 && "$action" == "show" ]]; then
