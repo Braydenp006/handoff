@@ -670,7 +670,12 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
   }
 
   local id base started root dest cat name abs rc worst=0 line
-  id="suite-$(date -u +%Y%m%dT%H%M%SZ)"
+  # Two core processes can start in the same second: `--jobs` and the TUI's one
+  # process per pair both do it. A second-granularity id gave them the same
+  # directory, so their copies and `git init`s raced and both suites were
+  # corrupt ("cannot copy ... pre-push.sample"). The pid keeps the id unique
+  # and still sorts by time.
+  id="suite-$(date -u +%Y%m%dT%H%M%SZ)-$$"
   base="${XDG_STATE_HOME:-$HOME/.local/state}/handoff/suites/$id"
   mkdir -p "$base" || return 3
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

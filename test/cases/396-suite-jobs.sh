@@ -149,3 +149,37 @@ else
   sed 's/^/    /' <"$sui_repo5/out.txt" | head -20
   FAIL=$((FAIL + 1))
 fi
+
+# Two core processes can start in the same second — that is what the TUI's one
+# process per marked pair does — and a second-granularity suite id handed both
+# the same state directory, so their fixture copies and `git init`s raced and
+# both suites were corrupt ("cannot copy ... pre-push.sample", exit 128). The id
+# carries the pid now, so each run keeps its own directory and its own results.
+sui_repo6="$(new_repo)"
+sui_state6="$sui_repo6/.home/state/handoff/suites"
+set +e
+sui_run "$sui_repo6" "$sui_suites" FAKE_MODE=ok "$HANDOFF" \
+  benchmark --suite data --workers agy --repeat 1 >"$sui_repo6/a.txt" 2>&1 &
+sui_pid_a=$!
+sui_run "$sui_repo6" "$sui_suites" FAKE_MODE=ok "$HANDOFF" \
+  benchmark --suite data --workers agy --repeat 1 >"$sui_repo6/b.txt" 2>&1 &
+sui_pid_b=$!
+wait "$sui_pid_a"
+sui_rc_a=$?
+wait "$sui_pid_b"
+sui_rc_b=$?
+set -e
+sui_dirs6="$(find "$sui_state6" -mindepth 1 -maxdepth 1 -name 'suite-*' 2>/dev/null \
+  | wc -l | tr -d ' ')"
+if [[ "$sui_rc_a" -eq 0 && "$sui_rc_b" -eq 0 && "$sui_dirs6" == 2 ]] &&
+  grep -qF 'data/tiny' "$sui_repo6/a.txt" &&
+  grep -qF 'data/tiny' "$sui_repo6/b.txt"; then
+  printf 'ok   %s\n' "two suites started in the same second keep their own state"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL two suites started in the same second keep their own state: exits %s/%s, %s dir(s)\n' \
+    "$sui_rc_a" "$sui_rc_b" "$sui_dirs6"
+  sed 's/^/    a: /' <"$sui_repo6/a.txt" | head -8
+  sed 's/^/    b: /' <"$sui_repo6/b.txt" | head -8
+  FAIL=$((FAIL + 1))
+fi
