@@ -5,6 +5,26 @@
 # The tab lists the shipped presets (all, then one per category) above the
 # repo's own sweeps. enter on a preset picks a worker:model, then the core's
 # own --dry-run, then y. Nothing is spent before y, so n must leave no suite.
+# --dump benchmarks needs no terminal, and it is the one frame a test can read
+# without a pty. It also caught a real break: 2a added `suites` to bench_fetch's
+# dict and the dump still unpacked four names from it, so it raised ValueError
+# and took the whole suite down with it.
+dump_repo="$(new_repo)"
+set_config "$dump_repo" '.workers.claude = {"enabled": false}
+  | .workers.codex = {"enabled": false}
+  | .workers.copilot = {"enabled": false}
+  | .workers.opencode = {"enabled": false}'
+dump_out="$( (cd "$dump_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump benchmarks) 2>&1)"
+if grep -qE 'all \([0-9]+ benchmark' <<<"$dump_out" &&
+  grep -qF "presets:" <<<"$dump_out" && ! grep -q "Traceback" <<<"$dump_out"; then
+  printf 'ok   %s\n' "tui benchmarks dump renders the presets without a terminal"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL tui benchmarks dump renders the presets without a terminal\n'
+  printf '%s\n' "$dump_out" | tail -20 | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
 if command -v script >/dev/null 2>&1; then
   pres_repo="$(new_repo)"
   set_config "$pres_repo" '.workers.claude = {"enabled": false}
@@ -18,7 +38,9 @@ if command -v script >/dev/null 2>&1; then
     | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
   spent="$(find "$XDG_STATE_HOME/handoff/suites" -maxdepth 1 -name 'suite-*' \
     2>/dev/null | head -1 || true)"
-  if grep -qE 'all \(8 benchmark' <<<"$out" &&
+  # The count is data, not behaviour: this asserted a literal 8 and broke the
+  # moment a ninth benchmark shipped. One category row, any number of rows.
+  if grep -qE 'all \([0-9]+ benchmark' <<<"$out" &&
     grep -qE 'data \(1 benchmark' <<<"$out" &&
     grep -qF "vibe:default" <<<"$out" &&
     grep -qF "handoff benchmark --suite bugfix" <<<"$out" &&

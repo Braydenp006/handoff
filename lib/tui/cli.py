@@ -67,12 +67,17 @@ def main(argv):
         if view == "benchmarks":
             # A dump is one frame with no loop behind it, so the sweeps are read
             # here — through the same two calls the screen uses.
-            items, bench_doc, chosen, berr = bench_fetch()
-            state = {"bench": {"list": items, "doc": bench_doc, "selected": chosen,
-                               "error": berr or "", "at": time.time(),
-                               "stage": "browse", "workers": [], "briefs": [],
-                               "index": 0, "brief": "", "plan": None,
-                               "plan_error": "", "run": None}}
+            # bench_fetch's own dict, not a copy of four of its keys: the tab
+            # grew a `suites` field, and unpacking a fixed tuple meant this
+            # dump raised ValueError and took the whole suite with it.
+            loaded = bench_fetch()
+            state = {"bench": dict(loaded, **{
+                "at": time.time(), "stage": "browse", "workers": [], "briefs": [],
+                "index": 0, "brief": "", "plan": None, "plan_error": "",
+                "run": None, "pairs": [], "pair_index": 0, "marks": [],
+                "multi": [], "opened": [], "models": {}, "models_error": "",
+                "suite": "all", "suite_models": [], "suite_dry": None,
+                "suite_error": "", "preset": "all", "row": 0})}
         print("\n".join(strip_marks(render(doc, view, width, state))))
         return 0 if doc is not None else 1
     if {"-h", "--help"} & set(argv):
