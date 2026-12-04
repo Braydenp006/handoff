@@ -53,7 +53,61 @@ adapter_parse() {
 }
 
 # --- quota -------------------------------------------------------------------
-# The Copilot CLI prints plain text and has no usage or quota surface at all.
+# The Copilot CLI prints plain text and has no usage or quota surface, but the
+# account's Copilot quota is on GitHub: copilot_internal/user answers with the
+# plan and one snapshot per allowance. The token is the first one to hand, and
+# it is never printed: a failed probe says why, not with what.
+adapter_quota_probe() {
+  local token="" body="" code=""
+  token="${COPILOT_GITHUB_TOKEN:-}"
+  [[ -n "$token" ]] || token="${GH_TOKEN:-}"
+  [[ -n "$token" ]] || token="${GITHUB_TOKEN:-}"
+  if [[ -z "$token" ]] && command -v gh >/dev/null 2>&1; then
+    token="$(gh auth token 2>/dev/null)"
+  fi
+  [[ -n "$token" ]] || {
+    echo "no GitHub token: run gh auth login, or set GH_TOKEN" >&2
+    return 1
+  }
+  body="$(curl -sS -m 10 -w '\n%{http_code}' https://api.github.com/copilot_internal/user \
+    -H "Authorization: token $token" 2>/dev/null)" || {
+    echo "the copilot endpoint did not answer" >&2
+    return 1
+  }
+  code="${body##*$'\n'}"
+  body="${body%$'\n'*}"
+  [[ "$code" == "200" ]] || {
+    echo "copilot endpoint returned HTTP $code" >&2
+    return 1
+  }
+  printf '%s' "$body" | jq -ce '
+    . as $r
+    | select(($r.quota_snapshots | type) == "object")
+    | {source: "api.github.com/copilot_internal/user", observed_at: null,
+       windows: [("premium_interactions", "chat", "completions") as $k
+                 | $r.quota_snapshots[$k]
+                 | select(. != null and (.unlimited | not))
+                 | {kind: "monthly",
+                    label: (if $k == "premium_interactions" then "premium requests"
+                            else $k end),
+                    window_s: 2592000,
+                    used_percentage: (100 - .percent_remaining),
+                    resets_at: ($r.quota_reset_date_utc // null),
+                    limit: .entitlement,
+                    used: (.entitlement - .remaining),
+                    remaining: .remaining,
+                    unit: "requests",
+                    note: ("copilot " + ($r.copilot_plan // ""))}]}
+    | if (.windows | length) > 0 then .
+      else . + {reason: "every copilot quota is unlimited on this plan"} end
+  ' || {
+    echo "copilot endpoint printed no quota fields" >&2
+    return 1
+  }
+}
+
+# No network: the reading itself comes from the endpoint above, so this says
+# where to ask instead of inventing a number.
 adapter_quota() {
-  printf '%s' '{"reason": "copilot reports no quota"}'
+  printf '%s' '{"reason": "copilot quota is read live: handoff quota --live"}'
 }
