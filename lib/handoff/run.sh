@@ -19,12 +19,29 @@ mark_stage() {
   local now tmp
   now="$(date +%s)"
   : "${RUN_STARTED:=$now}"
+  # The brief's own name and title, so a screen can say what this run is for
+  # without reading the task file: the title is the `# Task:` line, clipped.
+  local title="" brief="" tokens steps
+  if [[ -n "${TASK_FILE:-}" ]]; then
+    brief="$(basename "$TASK_FILE")"
+    if [[ -f "$TASK_FILE" ]]; then
+      title="$(grep -m1 -E '^# Task:' "$TASK_FILE" \
+        | sed -E 's/^#[[:space:]]*Task:[[:space:]]*//; s/[[:space:]]+$//' || true)"
+    fi
+  fi
+  tokens="${ROUND_TOTAL_TOKENS:-0}"
+  [[ "$tokens" =~ ^[0-9]+$ ]] || tokens=0
+  steps="${ROUND_TOTAL_STEPS:-0}"
+  [[ "$steps" =~ ^[0-9]+$ ]] || steps=0
   tmp="$RUN_DIR/state.json.tmp"
   if jq -n --argjson pid "$$" --arg worker "${WORKER:-}" --arg model "${MODEL:-}" \
     --arg branch "${BRANCH:-}" --arg stage "$stage" --argjson round "$round" \
     --argjson started "$RUN_STARTED" --argjson stage_started "$now" \
+    --arg title "$title" --arg brief "$brief" \
+    --argjson tokens "$tokens" --argjson steps "$steps" \
     '{pid: $pid, worker: $worker, model: $model, branch: $branch,
-      stage: $stage, round: $round, started: $started, stage_started: $stage_started}' \
+      stage: $stage, round: $round, started: $started, stage_started: $stage_started,
+      title: $title, brief: $brief, tokens: $tokens, steps: $steps}' \
     >"$tmp" 2>/dev/null; then
     mv -f "$tmp" "$RUN_DIR/state.json" 2>/dev/null || rm -f "$tmp"
   fi
@@ -447,6 +464,12 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
         preflight_warnings: $preflight_warnings}'
     exit 0
   fi
+  # Both capped workers say how many turns they get; only vibe also has a price.
+  TURNS_LINE=""
+  case "$WORKER" in
+  vibe) TURNS_LINE="$(printf ', %s turns, $%.2f' "$MAX_TURNS" "$MAX_PRICE")" ;;
+  opencode) TURNS_LINE="$(printf ', %s turns' "$MAX_TURNS")" ;;
+  esac
   cat <<EOF
 handoff plan
   repo:         $REPO_ROOT
@@ -458,7 +481,7 @@ handoff plan
   commit:       $COMMIT
   worker:       $WORKER (${MODEL:-default model})${EFFORT:+   effort: $EFFORT}$SLIM_SUFFIX
   category:     $CATEGORY${ROUTE:+   (routing.$CATEGORY -> $ROUTE)}
-  limits:       ${TIMEOUT}s worker, ${ACCEPT_TIMEOUT}s acceptance$([[ "$WORKER" == "vibe" ]] && printf ', %s turns, $%.2f' "$MAX_TURNS" "$MAX_PRICE")
+  limits:       ${TIMEOUT}s worker, ${ACCEPT_TIMEOUT}s acceptance$TURNS_LINE
   forbidden:    ${#FORBIDDEN[@]} path(s)
   preflight:    ${#PREFLIGHT_WARNINGS[@]} warning(s)
   continue:     ${CONTINUE_ROUNDS} resume round(s), ${CONTINUE_BUDGET}s total

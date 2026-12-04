@@ -216,7 +216,7 @@ Options:
                         (default: .handoff.json)
   --model <id>          worker model (default: .handoff.json)
   --effort <level>      reasoning effort: low|medium|high|xhigh|max
-  --max-turns <n>       vibe only: stop after n assistant turns
+  --max-turns <n>       vibe and opencode: stop after n assistant turns
   --max-price <usd>     vibe only: dollar ceiling for the run
   --branch <name>       branch to create or reuse (default: <prefix><slug>)
   --accept <cmd>        override the Acceptance: line in the brief

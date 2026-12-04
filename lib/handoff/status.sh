@@ -188,20 +188,39 @@ cmd_status() {
   # that died leaves its last stage behind, so a dead pid is skipped rather than
   # listed as running; elapsed_s is the age of the run, not of its stage.
   local running_tsv="" state_file r_pid r_worker r_model r_branch r_stage r_round
-  local r_started r_elapsed r_now
+  local r_started r_elapsed r_now r_title r_brief r_tokens r_steps r_live
   r_now="$(date +%s)"
   if [[ -n "$repo" ]]; then
     for state_file in "$repo"/.handoff/runs/*/state.json; do
       [[ -f "$state_file" ]] || continue
-      IFS=$'\x1f' read -r r_pid r_worker r_model r_branch r_stage r_round r_started < <(
-        jq -r '"\(.pid // 0)\u001f\(.worker // "")\u001f\(.model // "")\u001f\(.branch // "")\u001f\(.stage // "")\u001f\(.round // 0)\u001f\(.started // 0)"' \
+      IFS=$'\x1f' read -r r_pid r_worker r_model r_branch r_stage r_round r_started \
+        r_title r_brief r_tokens r_steps < <(
+        jq -r '"\(.pid // 0)\u001f\(.worker // "")\u001f\(.model // "")\u001f\(.branch // "")\u001f\(.stage // "")\u001f\(.round // 0)\u001f\(.started // 0)\u001f\(.title // "")\u001f\(.brief // "")\u001f\(.tokens // 0)\u001f\(.steps // 0)"' \
           "$state_file" 2>/dev/null) || continue
       [[ "$r_pid" =~ ^[0-9]+$ ]] || continue
       kill -0 "$r_pid" 2>/dev/null || continue
       r_elapsed=0
       if [[ "$r_started" =~ ^[0-9]+$ ]]; then r_elapsed=$((r_now - r_started)); fi
       [[ "$r_elapsed" -ge 0 ]] || r_elapsed=0
-      running_tsv+="${state_file%/state.json}"$'\x1f'"$r_pid"$'\x1f'"$r_worker"$'\x1f'"$r_model"$'\x1f'"$r_branch"$'\x1f'"$r_stage"$'\x1f'"$r_round"$'\x1f'"$r_elapsed"$'\n'
+      [[ "$r_tokens" =~ ^[0-9]+$ ]] || r_tokens=0
+      [[ "$r_steps" =~ ^[0-9]+$ ]] || r_steps=0
+      # While a run goes, its own session journal has one record per step, and
+      # the running sum of its usage is what the run will report when it ends.
+      r_live=false
+      if compgen -G "${state_file%/state.json}/vibe-out/session/journal/*.jsonl" >/dev/null; then
+        local live_tokens live_steps
+        live_tokens="$(cat "${state_file%/state.json}"/vibe-out/session/journal/*.jsonl 2>/dev/null \
+          | jq -r 'select(.type == "action_result") | .payload.result.result.usage.total_tokens // empty' 2>/dev/null \
+          | awk '{ s += $1 } END { printf "%d", s + 0 }')"
+        live_steps="$(cat "${state_file%/state.json}"/vibe-out/session/journal/*.jsonl 2>/dev/null \
+          | jq -r 'select(.type == "action_result") | "step"' 2>/dev/null | wc -l)"
+        [[ "$live_tokens" =~ ^[0-9]+$ ]] || live_tokens=0
+        [[ "$live_steps" =~ ^[0-9]+$ ]] || live_steps=0
+        r_tokens="$live_tokens"
+        r_steps="$live_steps"
+        r_live=true
+      fi
+      running_tsv+="${state_file%/state.json}"$'\x1f'"$r_pid"$'\x1f'"$r_worker"$'\x1f'"$r_model"$'\x1f'"$r_branch"$'\x1f'"$r_stage"$'\x1f'"$r_round"$'\x1f'"$r_elapsed"$'\x1f'"$r_title"$'\x1f'"$r_brief"$'\x1f'"$r_tokens"$'\x1f'"$r_steps"$'\x1f'"$r_live"$'\n'
     done
   fi
   local running
@@ -209,7 +228,11 @@ cmd_status() {
     [inputs | select(length > 0) | split("\u001f")
      | {run: (.[0] | split("/") | last), pid: (.[1] | tonumber),
         worker: .[2], model: .[3], branch: .[4], stage: .[5],
-        round: (.[6] | tonumber), elapsed_s: (.[7] | tonumber)}]')"
+        round: (.[6] | tonumber), elapsed_s: (.[7] | tonumber),
+        title: (.[8] // ""), brief: (.[9] // ""),
+        tokens: ((.[10] // "0") | tonumber? // 0),
+        steps: ((.[11] // "0") | tonumber? // 0),
+        live: (.[12] == "true")}]')"
 
   # Whether the plugin's SessionStart hook tells Claude to plan and delegate.
   # A machine setting, on unless it was turned off.

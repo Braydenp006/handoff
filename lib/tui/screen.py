@@ -1198,6 +1198,13 @@ class Screen:
                 # A tick, not a keystroke: nothing to handle but the clock.
                 self.refresh_quota()
                 self.refresh_benchmarks()
+                # The Overview is the one screen whose rows move on their own:
+                # a run's steps and tokens climb while it works, so reload it
+                # while any run is going — and less often when none is.
+                if VIEWS[self.state["view"]] == "Overview" and not self.state.get("loading"):
+                    fresh = 5 if (self.state.get("doc") or {}).get("running") else 15
+                    if time.time() - self.state.get("load_started", 0) >= fresh:
+                        self.request_load()
                 continue
             if self.state.get("quit"):
                 return

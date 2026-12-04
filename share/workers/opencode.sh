@@ -5,9 +5,14 @@
 # the session id from every event, so a changed field degrades to a zero rather
 # than a parse error.
 #
-# Two things to know:
-#   - there is no turn or time cap flag, so the harness's own `timeout` is the
-#     only brake; a killed run exits 124 and is reported as a time limit.
+# Three things to know:
+#   - `run` has no step flag, but with `--standalone` it reads the inline config
+#     in OPENCODE_CONFIG_CONTENT, and an agent there with "steps": N stops after
+#     N steps. `--agent handoff` picks it, so --max-turns is the step cap. The
+#     harness's `timeout` stays the brake of last resort: a killed run exits 124
+#     and is reported as a time limit.
+#   - the same agent denies the web tools and subagents, so a worker cannot
+#     fetch the network or fan out on its own.
 #   - `--worktree` exists and must never be passed: the harness already runs the
 #     worker inside its own worktree.
 
@@ -21,8 +26,8 @@ adapter_validate() {
     echo "error: opencode has no effort flag; put the variant in --model provider/model#variant" >&2
     return 1
   fi
-  if [[ "$MAX_TURNS_SET" -eq 1 || "$MAX_PRICE_SET" -eq 1 ]]; then
-    echo "error: --max-turns and --max-price are for vibe only; opencode is bounded by --timeout" >&2
+  if [[ "$MAX_PRICE_SET" -eq 1 ]]; then
+    echo "error: --max-price is for vibe only; opencode is bounded by --max-turns and --timeout" >&2
     return 1
   fi
   return 0
@@ -45,8 +50,17 @@ adapter_models() {
 }
 
 adapter_args() {
-  local prompt="$1" conv="$2"
-  ARGS=("$WORKER_CMD" run "$prompt" --format json --auto)
+  local prompt="$1" conv="$2" cfg
+  # The step cap and the tool policy live in one config-defined agent: there is
+  # no flag for either. Only a `--standalone` server reads this inline JSON (the
+  # background service does not); it is merged over the user's own config, and
+  # OPENCODE_DISABLE_CLAUDE_CODE keeps ~/.claude instructions and skills out.
+  cfg="$(jq -nc --argjson n "${MAX_TURNS:-20}" '{
+    agent: {handoff: {mode: "primary", description: "handoff worker",
+                      steps: $n,
+                      permission: {webfetch: "deny", websearch: "deny", task: "deny"}}}}')"
+  ARGS=("OPENCODE_CONFIG_CONTENT=$cfg" "OPENCODE_DISABLE_CLAUDE_CODE=1"
+        "$WORKER_CMD" run "$prompt" --format json --auto --standalone --agent handoff)
   [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
   if [[ -n "$conv" ]]; then
     ARGS+=(--session "$conv")
@@ -60,7 +74,7 @@ adapter_args() {
 adapter_parse() {
   local f="$RUN_DIR/last-run.events.json" ok="ERROR"
   [[ "${WORKER_EXIT:-1}" -eq 0 ]] && ok="SUCCESS"
-  jq -s --arg st "$ok" --arg mreq "${MODEL:-}" '
+  jq -s --arg st "$ok" --arg mreq "${MODEL:-}" --argjson cap "${MAX_TURNS:-20}" '
     def num(x): if (x | type) == "number" then x else 0 end;
     ([.[] | select(.type == "text") | (.part.text // empty)] | join("\n")) as $text
     | ([.[] | select(.type == "step_finish") | .part]) as $fin
@@ -87,7 +101,11 @@ adapter_parse() {
         provider: (([.[] | (.part.providerID // empty)] | last)
                    // (if ($mreq | contains("/")) then ($mreq | split("/")[0]) else "" end)
                    // ""),
-        outcome: (if $err == null then ""
+        # Hitting the step cap leaves no error behind: the run ends cleanly one
+        # step short of the work, so the count is the only evidence. The
+        # harness resumes it with --session.
+        outcome: (if $err == null and ($fin | length) >= $cap then "turn_limit"
+                  elif $err == null then ""
                   elif (($err.error // {}) as $e
                         | ($e.type == "provider.free-limit"
                            or (($e.status // "") | tostring) == "429"))

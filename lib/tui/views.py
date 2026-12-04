@@ -489,22 +489,30 @@ def view_overview(doc, state=None, width=100):
 
     running = doc.get("running") or []
     if running:
-        lines += ["", section("running", width)]
+        lines += ["", section(f"running · {len(running)}", width)]
         rows = []
         for run in running:
             stage = run.get("stage") or "?"
             rounds = int(run.get("round") or 0)
             if rounds > 0:
                 stage = f"{stage} {rounds}"
+            # What the run is for, in this order: the brief's title, its file
+            # name, then the branch, which a run always has.
+            brief = (run.get("title") or run.get("brief")
+                     or branch_short(run.get("branch") or "-"))
+            steps = int(run.get("steps") or 0)
+            tokens = int(run.get("tokens") or 0)
             rows.append((S_OK, [
                 clip(run.get("worker") or "-", 14),
                 clip(run.get("model") or "default", 18),
+                clip(brief, 40),
                 clip(stage, 18),
                 seconds(run.get("elapsed_s")),
-                branch_short(run.get("branch") or "-"),
+                str(steps) if steps else "-",
+                human(tokens) if tokens else "-",
             ]))
-        lines += table(["worker", "model", "stage", "took", "branch"],
-                       rows, aligns="lllrl", width=width)
+        lines += table(["worker", "model", "brief", "stage", "took", "steps", "tokens"],
+                       rows, aligns="llllrrr", width=width)
 
     recent = usage.get("recent") or []
     if recent:
