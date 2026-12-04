@@ -35,6 +35,7 @@ class Screen:
         self.setup_only = setup_only
         self.state = {"doc": None, "error": None, "view": 0, "offset": 0, "message": "",
                      "rows": 20, "worker": 0, "run": new_run(initial_brief), "style": None,
+                     "worker_pick": None,
                      "confirm_remove": "", "quota": None, "quota_at": 0.0,
                      "quota_thread": None, "loading": False, "pending": None,
                      "bench": new_bench(initial_brief), "setup": None,
@@ -479,7 +480,93 @@ class Screen:
             return True
         return False
 
+    def open_worker_pick(self, kind, worker=""):
+        """A list to choose from, instead of a name typed out from memory.
+
+        `default` offers the workers a run could actually use; `model` offers
+        the ids this worker is configured with, its presets, and whatever the
+        last `handoff models` read, because typing `mistral/deepseek-v4-1-flash-
+        1017` from memory is how a typo becomes a mystery. `t` still types.
+        """
+        doc = self.state["doc"] or {}
+        workers = doc.get("workers") or []
+        items = []
+        if kind == "default":
+            items = [w.get("name") or "" for w in workers
+                     if w.get("installed") and w.get("ready", True)]
+        else:
+            chosen = next((w for w in workers if (w.get("name") or "") == worker), {})
+            listed = {}
+            for entry in ((self.state.get("bench") or {}).get("models")
+                          or {}).get("workers") or []:
+                listed[entry.get("name") or ""] = [
+                    (m or {}).get("id") or "" for m in entry.get("models") or []]
+            presets = ((self.state.get("bench") or {}).get("models")
+                       or {}).get("presets") or []
+            items = [chosen.get("default_model") or ""]
+            items += list(chosen.get("models") or [])
+            items += [p.get("model") or "" for p in presets
+                      if (p.get("worker") or "") == worker]
+            items += listed.get(worker) or []
+            seen, ordered = set(), []
+            for item in items:
+                item = (item or "").strip()
+                if item and item not in seen:
+                    seen.add(item)
+                    ordered.append(item)
+            items = ordered
+        items = [item for item in items if item]
+        if not items:
+            if kind == "model":
+                self.state["message"] = ("no list for this worker yet · t types an id")
+                self.prompt_model(worker)
+            else:
+                self.state["message"] = "no worker is installed and ready to be the default"
+            return True
+        current = doc.get("config", {}).get("default_worker") or ""
+        index = items.index(current) if kind == "default" and current in items else 0
+        self.state["worker_pick"] = {"kind": kind, "worker": worker,
+                                     "items": items, "index": index}
+        self.state["message"] = ""
+        return True
+
+    def prompt_model(self, worker):
+        model = self.prompt(f"model for {worker} (empty clears): ")
+        if model is not None and model != "":
+            self.config_action("set", f"workers.{worker}.default", model)
+        return True
+
+    def worker_pick_keys(self, key):
+        """The open chooser's keys, before the view's own."""
+        pick = self.state.get("worker_pick") or {}
+        items = pick.get("items") or []
+        index = max(0, min(pick.get("index") or 0, max(0, len(items) - 1)))
+        if key in (curses.KEY_DOWN, ord("j")) and items:
+            pick["index"] = min(len(items) - 1, index + 1)
+            return True
+        if key in (curses.KEY_UP, ord("k")) and items:
+            pick["index"] = max(0, index - 1)
+            return True
+        if key in (27, ord("q")):
+            self.state["worker_pick"] = None
+            self.state["message"] = "cancelled — nothing written"
+            return True
+        if key == ord("t") and pick.get("kind") == "model":
+            self.state["worker_pick"] = None
+            return self.prompt_model(pick.get("worker") or "")
+        if key in (10, 13, curses.KEY_ENTER) and items:
+            chosen = items[index]
+            if pick.get("kind") == "default":
+                self.config_action("set", "default_worker", chosen)
+            else:
+                self.config_action("set", f"workers.{pick.get('worker')}.default", chosen)
+            self.state["worker_pick"] = None
+            return True
+        return True
+
     def worker_keys(self, key):
+        if self.state.get("worker_pick"):
+            return self.worker_pick_keys(key)
         workers = (self.state["doc"] or {}).get("workers") or []
         if not workers:
             return False
@@ -494,8 +581,7 @@ class Screen:
             self.state["worker"] = max(0, index - 1)
             return True
         if key == ord("d"):
-            self.config_action("set", "default_worker", name)
-            return True
+            return self.open_worker_pick("default")
         if key == ord("e"):
             if worker.get("enabled", True):
                 self.config_action("disable", name)
@@ -503,11 +589,7 @@ class Screen:
                 self.config_action("enable", name)
             return True
         if key == ord("m"):
-            model = self.prompt(f"model for {name} (empty clears): ")
-            if model is None:
-                return True
-            self.config_action("set", f"workers.{name}.default", model)
-            return True
+            return self.open_worker_pick("model", name)
         if key == ord("M"):
             # Step through the models configured for this worker: a worker often
             # has several useful ones, and switching should not mean retyping an

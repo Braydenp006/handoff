@@ -612,6 +612,24 @@ def view_workers(doc, state=None, width=100):
     if not workers:
         return lines + ["", S_DIM + "  no adapter files found; they live in share/workers/."]
 
+    pick = state.get("worker_pick") or {}
+    if pick.get("items"):
+        # The chooser, drawn under the list: the default worker and a worker's
+        # model are both picks from what the machine already offers, so neither
+        # asks for an id typed out from memory.
+        title = ("choose the default worker" if pick.get("kind") == "default"
+                 else f"choose a model for {pick.get('worker') or '?'}")
+        here = max(0, min(pick.get("index") or 0, len(pick["items"]) - 1))
+        lines += ["", section(title, width)]
+        for i, item in enumerate(pick["items"]):
+            mark = glyphs()["tri"] if i == here else " "
+            lines.append(f"     {mark} {clip(item, width - 8)}")
+        lines.append(S_DIM + ("    ↑/↓ moves · enter makes it the default · "
+                              "esc cancels" if pick.get("kind") == "default"
+                              else "    ↑/↓ moves · enter sets it · "
+                                   "t types an id · esc cancels"))
+        return lines
+
     worker = workers[index]
     name = worker.get("name", "?")
     stat = stats.get(name) or {}
@@ -647,8 +665,9 @@ def view_workers(doc, state=None, width=100):
     lines += worker_quota(name, quota_of(doc, state), width)
     lines += ["", S_DIM + "    credentials stay in the worker's own CLI; "
                           "handoff never stores them"]
-    lines += [S_DIM + "    d set default · e enable/disable · m set model · "
-                      "M next configured model · a add to config · x remove"]
+    lines += [S_DIM + "    d pick the default worker · e enable/disable · "
+                      "m pick a model (t types one) · M next configured model · "
+                      "a add to config · x remove"]
     return lines
 
 
