@@ -38,13 +38,15 @@ handoff repository. Do not invent policy or copy another repo's forbidden list.
 
 ## 1. Write the brief
 
-Read `share/tests.md` in the handoff repository first: it covers how tests and
-briefs must be shaped so a worker finishes in few steps. The short version:
-settle the design yourself, give one mechanical change, keep `Read only:` to
-small files, and make `Acceptance:` run only the new test file (never the full
-suite). Check that the acceptance command passes or fails cleanly on the base
-commit first. Keep the default turn cap, add no `--continue-rounds`, and run one
-brief to completion before running any in parallel.
+Load the `handoff-brief` skill first (`skills/handoff-brief/SKILL.md` in the
+handoff repository): it covers how to write the brief, choose the model and
+run it so the worker finishes in few steps. Load `handoff-tests`
+(`skills/handoff-tests/SKILL.md`) when the brief adds tests or the repo's
+tests are not yet one file per feature. The short version: settle the design
+yourself, give one mechanical change, keep `Read only:` to small files or paste
+the lines instead, make `Acceptance:` run only the new test file, dry-run it in
+the worker's environment, keep the default turn cap with no
+`--continue-rounds`, and run one brief to completion before any in parallel.
 
 Write `.handoff/task.md` with exactly this shape:
 

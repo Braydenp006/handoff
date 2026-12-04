@@ -1022,6 +1022,8 @@ lib/handoff/<command>.sh         the core, one file per command (sourced, never 
 lib/handoff/run.sh               one run: guards, worktree, rounds, verdict, report
 lib/tui/<concern>.py             the interface: style, fmt, core, quota, run, bench, views, screen, cli
 commands/handoff.md              /handoff:handoff workflow
+skills/handoff-brief/            skill: how to write a brief and run a worker cheaply
+skills/handoff-tests/            skill: how to lay out tests so workers stay cheap
 share/worker-card.md             instructions prepended to every brief
 share/workers/<name>.sh          one adapter per worker CLI
 share/workers/templates/         skeleton + provider presets for new workers
@@ -1031,7 +1033,7 @@ examples/.handoff.json           starting config for a new repo
 examples/task.md                 annotated brief template
 docs/TUI-DESIGN.md               design doc + what is built
 test/                            fake-worker tests
-install.sh                       shell install (binaries + /handoff)
+install.sh                       shell install (binaries, /handoff, the two skills)
 LICENSE                          MIT
 ```
 
@@ -1045,7 +1047,8 @@ test/run.sh test/cases/070-prices.sh     # one file, on its own
 `test/lib.sh` holds the setup and shared fixtures; each feature has its own file
 in `test/cases/`, and every file passes run on its own as well as in the full
 suite. A new feature gets a new file, so a brief's `Acceptance:` runs that file
-and a worker reads ~100 lines instead of the whole suite (`share/tests.md`).
+and a worker reads ~100 lines instead of the whole suite (the `handoff-tests`
+skill, `skills/handoff-tests/SKILL.md`; `share/tests.md` links to it).
 
 The tests use fake `agy` and `vibe` binaries on `PATH`; they do not call a real
 model. They cover success, acceptance failure, forbidden scope, forbidden
