@@ -66,6 +66,7 @@ adapter_args() {
     fi
   fi
   [[ -n "$MAX_PRICE" ]] && ARGS+=(--max-price "$MAX_PRICE")
+  [[ -n "${VIBE_MAX_TOKENS:-}" ]] && ARGS+=(--max-tokens "$VIBE_MAX_TOKENS")
   return 0
 }
 
