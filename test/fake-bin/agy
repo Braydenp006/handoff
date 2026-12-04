@@ -103,6 +103,9 @@ cap-once)
   printf 'done\n' >hello.txt
   response='{"status":"done","summary":"finished after resume","files_changed":["hello.txt"],"tests_run":"test -f hello.txt","uncertainties":[]}'
   ;;
+findings)
+  response='{"status":"done","summary":"reviewed","files_changed":[],"tests_run":"none","uncertainties":[],"findings":[{"file":"hello.txt","line":1,"severity":"high","claim":"greets nobody","evidence":"line 1 is hello"},{"file":"hello.txt","line":2,"severity":"low","claim":"no trailing newline check","evidence":"n/a"}]}'
+  ;;
 *)
   echo "unknown FAKE_MODE: $mode" >&2
   exit 1

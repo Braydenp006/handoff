@@ -32,6 +32,22 @@
       "maxItems": 10,
       "description": "Anything Claude should check or decide"
     },
+    "findings": {
+      "type": "array",
+      "maxItems": 30,
+      "description": "Review findings the worker noticed while working: file, line, severity, claim, evidence",
+      "items": {
+        "type": "object",
+        "required": ["file", "line", "severity", "claim", "evidence"],
+        "properties": {
+          "file": { "type": "string" },
+          "line": { "type": "integer" },
+          "severity": { "type": "string", "enum": ["high", "low"] },
+          "claim": { "type": "string", "maxLength": 200 },
+          "evidence": { "type": "string", "maxLength": 400 }
+        }
+      }
+    },
     "notes": {
       "type": "string",
       "maxLength": 600
