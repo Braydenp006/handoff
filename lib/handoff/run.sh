@@ -695,6 +695,34 @@ if [[ ${#OUT_OF_BOUNDS[@]} -gt 0 ]]; then
   WARNINGS+=("FORBIDDEN paths touched (.handoff.json): ${OUT_OF_BOUNDS[*]}. Do not accept; undo them by hand before anything else")
 fi
 
+# Same list, against the brief's own Scope line: a touched file nobody asked
+# for is a warning here, not a refusal.
+SCOPE_TOKENS=()
+while IFS= read -r tok; do
+  tok="${tok#./}"
+  tok="${tok%/}"
+  [[ -n "$tok" ]] && SCOPE_TOKENS+=("$tok")
+done < <(printf '%s\n' "$SCOPE_LINE" | tr ',;' '  ' | tr -s ' ' '\n')
+if [[ ${#SCOPE_TOKENS[@]} -gt 0 ]]; then
+  OUT_OF_SCOPE=()
+  while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    skip=0
+    for o in "${OUT_OF_BOUNDS[@]+"${OUT_OF_BOUNDS[@]}"}"; do
+      [[ "$f" == "$o" ]] && { skip=1; break; }
+    done
+    [[ "$skip" -eq 1 ]] && continue
+    in_scope=0
+    for t in "${SCOPE_TOKENS[@]}"; do
+      if [[ "$f" == "$t" || "$f" == "$t"/* ]]; then in_scope=1; break; fi
+    done
+    [[ "$in_scope" -eq 0 ]] && OUT_OF_SCOPE+=("$f")
+  done < <(printf '%s\n' "$CHANGED_PATHS")
+  if [[ ${#OUT_OF_SCOPE[@]} -gt 0 ]]; then
+    WARNINGS+=("changed outside Scope: ${OUT_OF_SCOPE[*]:0:5}")
+  fi
+fi
+
 # Cross-check the worker's own list against the tree diff. This catches a
 # report that drifted from the files, not the whole journal audit.
 if [[ "$FILES_REPORTED_KNOWN" -eq 1 && "$WORKER_STATUS" == "done" ]]; then
@@ -726,6 +754,15 @@ CHANGED_COUNT="$(printf '%s\n' "$CHANGED" | sed '/^$/d' | wc -l | tr -d ' ')"
 UNTRACKED=""
 UNTRACKED_COUNT=0
 STAT_LINE="$(git diff-tree -r --shortstat "$BASE_TREE" "$AFTER_TREE" 2>/dev/null || true)"
+# The same shortstat, as numbers: a missing part counts as 0.
+DIFF_FILES=0
+DIFF_INSERTIONS=0
+DIFF_DELETIONS=0
+[[ "$STAT_LINE" =~ ([0-9]+)\ files?\ changed ]] && DIFF_FILES="${BASH_REMATCH[1]}"
+[[ "$STAT_LINE" =~ ([0-9]+)\ insertions?\(\+\) ]] && DIFF_INSERTIONS="${BASH_REMATCH[1]}"
+[[ "$STAT_LINE" =~ ([0-9]+)\ deletions?\(-\) ]] && DIFF_DELETIONS="${BASH_REMATCH[1]}"
+DIFFSTAT_JSON="$(printf '{"files": %s, "insertions": %s, "deletions": %s}' \
+  "$DIFF_FILES" "$DIFF_INSERTIONS" "$DIFF_DELETIONS")"
 
 if [[ "$CHANGED_COUNT" -eq 0 && "$UNTRACKED_COUNT" -eq 0 ]]; then
   WARNINGS+=("no changes in the working tree")
@@ -953,6 +990,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
     --arg acceptance "$ACCEPT_RESULT" --argjson acceptance_exit "$ACCEPT_EXIT" \
     --arg acceptance_cmd "$ACCEPT" \
     --argjson files_changed "$CHANGED_COUNT" --argjson changed "$CHANGED_JSON" \
+    --argjson diffstat "$DIFFSTAT_JSON" \
     --argjson acceptance_summary "$ACCEPT_SUMMARY_JSON" \
     --argjson input_tokens "$J_IN" --argjson cache_read_tokens "$J_CACHE" \
     --argjson output_tokens "$J_OUT" --argjson thinking_tokens "$J_THINK" \
@@ -969,6 +1007,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       acceptance: {result: $acceptance, exit_code: $acceptance_exit, command: $acceptance_cmd,
                    summary: $acceptance_summary},
       files_changed: $files_changed, changed: $changed,
+      diffstat: $diffstat,
       tokens: {input: $input_tokens, cache_read: $cache_read_tokens,
                output: $output_tokens, thinking: $thinking_tokens, total: $total_tokens},
       duration_s: $duration_s, steps: $steps, cost_usd: $cost_usd, rounds: $rounds,
