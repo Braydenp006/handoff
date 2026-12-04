@@ -185,3 +185,19 @@ re-scope the task.
 
 Exit codes: 0 ok, 1 acceptance failed, 2 worker failed or said blocked, 3 brief
 or setup problem, 4 a forbidden path was touched (undo it, never accept it).
+
+## Optional: send the diff for review
+
+For a risky, wide or unusual change you can offer to send the diff to workers
+for review: `handoff review <branch>` sends it to up to three workers, each of
+which reports correctness findings and edits nothing. It costs one real run per
+reviewer, and it is never taken automatically — a review runs only when asked.
+Its findings are claims to check against the code, not accepted conclusions.
+
+```bash
+handoff review <branch> [--workers a,b,c]          # send a diff to up to 3 workers
+handoff review <branch> --dry-run                  # who, and the diff size; nothing spent
+handoff review show [<id>] [--json]                # the grouped findings
+handoff review mark <id> <n> confirmed|false-positive [--missed-by-claude]
+handoff review stats [--json]                      # precision per worker and model
+```

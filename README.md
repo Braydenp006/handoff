@@ -779,6 +779,41 @@ running tally in money and claude tokens — is specified in
 [`docs/savingsnext.md`](docs/savingsnext.md), together with recommendations and
 the marketplace. The Planned tab says the same in the app.
 
+## Review
+
+A review runs only when you ask for it — there is no hook, no step of
+`handoff <brief>`, no default. You name a branch and handoff sends its diff to
+up to three workers, each of which reads the diff and reports findings without
+editing anything. A live worktree is reviewed against the run's recorded base;
+a plain branch against its merge-base with HEAD. A diff over 400 lines is
+refused, so you review it in pieces.
+
+Every reviewer gets the same brief — find correctness bugs only, each with a
+file, a line, a one-line claim and the evidence, and never an edit. The
+acceptance command is
+`git diff --quiet && test -z "$(git status --porcelain)"`, which fails any
+reviewer that edits anything.
+
+```bash
+handoff review <branch> [--workers a,b,c]          # send a diff to up to 3 workers
+handoff review <branch> --dry-run                  # who, and the diff size; nothing spent
+handoff review show [<id>] [--json]                # the grouped findings
+handoff review mark <id> <n> confirmed|false-positive [--missed-by-claude]
+handoff review stats [--json]                      # precision per worker and model
+```
+
+Findings land in `.handoff/reviews/<id>/`. `show` folds findings two workers
+make within 3 lines of each other in the same file into one line carrying
+`[2/3]`, so agreement is visible. Every finding is a claim, so the output never
+says "bug": you check each one against the code, then `mark` records your
+verdict. `stats` reports each worker's precision, the tokens per confirmed
+finding, and which confirmed findings Claude's own review missed — the number
+that decides whether reviewing through workers is worth the spend. Nothing here
+writes config.
+
+In the TUI, History lists review runs: select one and `v` shows the branch, the
+diff size, the reviewers and the estimated cost; `y` sends it.
+
 ## Prices, and the money you read them in
 
 A price is the one number a vendor will not let you derive, and nothing here

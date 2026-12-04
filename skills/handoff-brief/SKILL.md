@@ -139,6 +139,14 @@ write. Check it against the code before you send it: opencode leaves its
 provider empty on purpose, so the worker's test was right and the brief was
 wrong.
 
+### Offer a review for a risky diff
+
+For a risky, wide or unusual change, `handoff review <branch>` is an option to
+offer the user — never a step to take on your own. A review sends the diff to
+up to three workers and never edits anything; its findings are claims to check
+against the code, not accepted conclusions. `handoff review show` and
+`handoff review stats` are how the record is read.
+
 ## Evidence (handoff repo, 2026-12-03)
 
 | run | steps | tokens | cause |
