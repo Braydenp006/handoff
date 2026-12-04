@@ -239,7 +239,9 @@ questions in words. Neither spends quota.
 The form is five stages — environment, workers, models, execution, review —
 drawn as one column centred in the terminal, with the row under the cursor in
 reverse video. Execution holds both how a run behaves and what it may not
-touch, one row per setting with a line saying what the selected one does. On
+touch, one row per setting with a line saying what the selected one does. When
+vibe is configured it also has `vibe: slim session`, which space toggles (see
+"Vibe: a slimmer session" below). On
 the models stage the catalogue is asked for in the background, so the stage
 opens at once and fills in as each CLI answers; a CLI with no listing command
 gets its instructions and a box under them to type the ids into, and they are

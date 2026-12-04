@@ -50,6 +50,8 @@ EXECUTION = (
      "leftovers such as .env: a run refuses to start while one is present"),
     ("prefix", "branch prefix",
      "the branch a run creates is this prefix plus the brief's name"),
+    ("vibe_slim", "vibe: slim session",
+     "four tools and a short prompt on every step, about 30% fewer tokens (README: Vibe, a slimmer session)"),
 )
 
 
@@ -69,6 +71,7 @@ def _facts(doc):
         "forbidden": " ".join(cfg.get("forbidden") or []),
         "refuse": " ".join(cfg.get("refuse_if_exists") or []),
         "prefix": text(cfg.get("branch_prefix")) or "handoff/",
+        "vibe_slim": "on" if cfg.get("vibe_slim") else "off",
     }
 
 
@@ -222,7 +225,7 @@ class Setup:
                     rows.append(("ids", name, ""))
             return rows
         if stage == "Execution":
-            return [("field", field, "") for field, _label, _what in EXECUTION]
+            return [("field", field, "") for field, _label, _what in self.execution()]
         return []
 
     def retry(self, keep=False):
@@ -355,6 +358,10 @@ class Setup:
                 if code in (ord(" "), 10, 13, curses_enter):
                     self.cycle_default()
                     return True
+            if name == "vibe_slim":
+                if code in (ord(" "), 10, 13, curses_enter):
+                    self.facts["vibe_slim"] = "off" if self.facts["vibe_slim"] == "on" else "on"
+                return True
             if code in (10, 13, curses_enter, ord("e")):
                 self.edit(name)
             return True
@@ -445,6 +452,10 @@ class Setup:
             value = self.facts.get(field, "")
             if value != _facts(self.doc).get(field, ""):
                 out.append((["config", "set", key, value], f"{key} = {value or '(cleared)'}"))
+        slim = self.facts.get("vibe_slim", "off")
+        if "vibe" in self.workers and slim != _facts(self.doc).get("vibe_slim", "off"):
+            out.append((["config", "set", "workers.vibe.slim", "true" if slim == "on" else "false"],
+                        f"workers.vibe.slim = {'true' if slim == 'on' else 'false'}"))
         for key in sorted(self.changes):
             value = self.changes[key]
             out.append((["config", "set", key, value], f"{key} = {value or '(cleared)'}"))
@@ -677,10 +688,15 @@ class Setup:
             out.append((pick or (S_OK if is_default else "")) + line)
         return out
 
+    def execution(self):
+        """The Execution rows: vibe's own setting only when vibe is configured,
+        since writing it would otherwise add vibe to the config."""
+        return [row for row in EXECUTION if row[0] != "vibe_slim" or "vibe" in self.workers]
+
     def stage_execution(self, width):
         facts = self.facts
         rows = []
-        for i, (field, label, _what) in enumerate(EXECUTION):
+        for i, (field, label, _what) in enumerate(self.execution()):
             here = i == self.index
             value = facts.get(field) or ("(the CLI's own)" if field == "default_worker" else "(none)")
             rows.append((S_PICK if here else S_DIM,
@@ -691,7 +707,7 @@ class Setup:
         # What the highlighted setting does, in one line: a table of key names is
         # not a question a person can answer.
         field = self._field_at_cursor()
-        what = next((w for f, _l, w in EXECUTION if f == field), "")
+        what = next((w for f, _l, w in self.execution() if f == field), "")
         if what:
             out.append(S_DIM + "    " + clip(what, width - 6))
         out.append(S_DIM + "    resume rounds only work for a worker that can resume a session")

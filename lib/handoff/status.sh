@@ -134,7 +134,8 @@ cmd_status() {
       timeouts: {worker: (.timeouts.worker // null), accept: (.timeouts.accept // null)},
       forbidden: (.forbidden // []),
       forbidden_count: ((.forbidden // []) | length),
-      refuse_if_exists: (.refuse_if_exists // [])}' "$cfg_read")"
+      refuse_if_exists: (.refuse_if_exists // []),
+      vibe_slim: (.workers.vibe.slim // false)}' "$cfg_read")"
   elif [[ "$cfg_exists" == true ]]; then
     config_json="$(jq -nc --arg p "$cfg" '{path: $p, exists: true, valid: false}')"
   else
