@@ -272,9 +272,27 @@ def recommend(groups, min_runs=MIN_RUNS):
     def runs(g):
         return f"{g.get('pass_rate', 0)}% of {g.get('runs', 0)} runs"
 
+    def range_note(g):
+        low, high = g.get("pass_low"), g.get("pass_high")
+        if low is None or high is None:
+            return ""
+        return f" (likely {low}–{high}%)"
+
+    def low_rate(g):
+        rate = g.get("pass_low")
+        if rate is None:
+            rate = g.get("pass_rate")
+        return int(rate or 0)
+
+    def high_rate(g):
+        rate = g.get("pass_high")
+        if rate is None:
+            rate = g.get("pass_rate")
+        return int(rate or 0)
+
     if tried:
-        best = max(tried, key=lambda g: (int(g.get("pass_rate") or 0), int(g.get("runs") or 0)))
-        picks.append(("most reliable", best, runs(best)))
+        best = max(tried, key=lambda g: (low_rate(g), int(g.get("runs") or 0)))
+        picks.append(("most reliable", best, runs(best) + range_note(best)))
     timed = [g for g in good if g.get("median_s") is not None]
     if timed:
         fast = min(timed, key=lambda g: float(g["median_s"]))
@@ -289,6 +307,6 @@ def recommend(groups, min_runs=MIN_RUNS):
         per = float(cheap.get("cost") or 0) / int(cheap["runs"])
         picks.append(("cheapest per run", cheap, f"${per:.3f}/run, {runs(cheap)}"))
     for g in tried:
-        if int(g.get("pass_rate") or 0) < 50:
+        if high_rate(g) < 50:
             picks.append(("avoid", g, runs(g)))
     return picks

@@ -953,6 +953,58 @@ def model_history_lines(usage, model, g):
     return lines
 
 
+STOP_WORDS = [
+    ("turn_limit", "turn limit"), ("timeout", "timeout"),
+    ("failed_check", "check"), ("error", "error"), ("unknown", "unknown"),
+]
+STOP_PHRASES = [
+    ("turn_limit", "hit the turn limit"), ("timeout", "timed out"),
+    ("failed_check", "failed its check"),
+    ("error", "stopped with an error"),
+    ("unknown", "stopped for an unknown reason"),
+]
+
+
+def passes_text(group):
+    """The pass rate, with the 95% range in brackets when it is known."""
+    low, high = group.get("pass_low"), group.get("pass_high")
+    if low is not None and high is not None:
+        return f"{group.get('pass_rate', 0)}% ({low}–{high})"
+    return f"{group.get('pass_rate', 0)}%"
+
+
+def per_pass_text(group):
+    """What one passing run costs: its tokens and its seconds."""
+    tokens = group.get("tokens_per_pass")
+    secs = group.get("seconds_per_pass")
+    if tokens is None and secs is None:
+        return "no passes yet"
+    parts = []
+    if tokens is not None:
+        parts.append(human(tokens))
+    if secs is not None:
+        parts.append(seconds(secs))
+    return " · ".join(parts)
+
+
+def why_fail_text(group, words=None):
+    """The non-zero non-passed stops, most fixable first; `-` when none."""
+    stops = group.get("stops") or {}
+    pairs = words or STOP_WORDS
+    said = [f"{int(stops.get(key) or 0)} {word}" for key, word in pairs
+            if int(stops.get(key) or 0)]
+    return ", ".join(said) or "-"
+
+
+def merges_text(group):
+    """`<clean>/<reviewed> clean`, or `not reviewed` when nothing was."""
+    marks = group.get("marks") or {}
+    reviewed = int(marks.get("reviewed") or 0)
+    if reviewed <= 0:
+        return "not reviewed"
+    return f"{int(marks.get('clean') or 0)}/{reviewed} clean"
+
+
 def view_models(doc, state=None, width=100):
     """Every worker:model the ledger has measured, and what the numbers point to."""
     usage = doc.get("usage") or {}
@@ -1011,24 +1063,28 @@ def view_models(doc, state=None, width=100):
     for group in models_order(groups):
         worker, _sep, model = (group.get("model") or "").partition(":")
         runs = int(group.get("runs") or 0)
-        known = group.get("cost_known")
         here = bool(rows) and cursor == at and rows[at]["kind"] == "model"
         model_rows_.append((S_STRONG if here else ("" if runs >= MIN_RUNS else S_DIM), [
             g["tri"] if here else " ",
             worker or "-", clip(model or "-", 34), str(runs),
-            f"{group.get('passed', 0)}", f"{group.get('pass_rate', 0)}%",
-            human(group.get("median_tokens")), human(group.get("cache_read")),
-            seconds(group.get("median_s")),
-            money(group.get("cost"), known),
-            money((group.get("cost") or 0) / runs if runs else None, known),
+            passes_text(group), per_pass_text(group),
+            why_fail_text(group), merges_text(group),
             ", ".join(best_for.get(group.get("model") or "") or []) or "-",
         ]))
         at += 1
-    lines += table(["", "worker", "model", "runs", "ok", "pass", "median tok", "cache",
-                    "took", "cost", "per run", "best for"], model_rows_,
-                   aligns="lllrrrrrrrrl", width=width)
+    lines += table(["", "worker", "model", "runs", "passes", "per success",
+                    "why runs fail", "merges", "best for"], model_rows_,
+                   aligns="lllrrrrll", width=width)
     lines.append(S_DIM + f"    dim rows have fewer than {MIN_RUNS} runs: shown, "
                          "never recommended")
+    lines.append(S_DIM + "    passes: measured rate, and in brackets where the "
+                         "true rate likely is · fewer runs, wider range")
+    lines.append(S_DIM + "    per success: tokens and time per passing run, "
+                         "failed attempts included")
+    lines.append(S_DIM + "    why runs fail: turn limit (the brief was too big for it) · "
+                         "check (its work failed the acceptance test) · timeout · error")
+    lines.append(S_DIM + "    merges: of the runs reviewed with handoff mark, "
+                         "how many merged without fixes")
 
     if rows:
         row = rows[cursor]
@@ -1048,9 +1104,52 @@ def view_models(doc, state=None, width=100):
             lines.append(S_DIM + "    " + hint + "x clears its route")
         else:
             model = row["model"]
+            group = next((g for g in groups
+                          if (g.get("model") or "") == model), {})
+            stops = group.get("stops") or {}
+            marks = group.get("marks") or {}
+            runs = int(group.get("runs") or 0)
+            passed = int(stops.get("passed", group.get("passed", 0)) or 0)
+            low, high = group.get("pass_low"), group.get("pass_high")
+            tokens = group.get("tokens_per_pass")
+            secs = group.get("seconds_per_pass")
             lines += ["", section_exact(model, width)]
+            if low is not None and high is not None:
+                lines.append(f"    passes       {group.get('pass_rate', 0)}% of "
+                             f"{runs} runs · likely between {low}% and {high}%")
+            else:
+                lines.append(f"    passes       {group.get('pass_rate', 0)}% of {runs} runs")
+            if tokens is None and secs is None:
+                lines.append("    a success    none yet")
+            else:
+                parts = []
+                if tokens is not None:
+                    parts.append(f"costs {human(tokens)} tokens")
+                if secs is not None:
+                    parts.append(f"{seconds(secs)}")
+                text = " and ".join(parts) + ", counting the runs that failed"
+                lines.append(f"    a success    {text}")
+            full = round(20 * passed / runs) if runs else 0
+            bar = (g["full"] * full + g["empty"] * (20 - full))
+            said = [f"{passed} passed"]
+            said += [f"{int(stops.get(key) or 0)} {word}" for key, word in STOP_PHRASES
+                     if int(stops.get(key) or 0)]
+            lines.append(f"    outcomes     {bar}  " + " · ".join(said))
+            reviewed = int(marks.get("reviewed") or 0)
+            if reviewed > 0:
+                lines.append(f"    merges       {int(marks.get('clean') or 0)} clean"
+                             f" · {int(marks.get('fixed') or 0)} needed fixes"
+                             f" · {int(marks.get('rejected') or 0)} rejected"
+                             f" ({reviewed} reviewed)")
+            else:
+                lines.append("    merges       none reviewed yet: handoff mark "
+                             f"{model} clean|fixed|rejected")
             lines.append(f"    best for     "
                          f"{', '.join(best_for.get(model) or []) or '-'}")
+            lines.append(f"    raw          median {human(group.get('median_tokens'))}"
+                         f" tokens · {human(group.get('cache_read'))} cache read"
+                         f" · {seconds(group.get('median_s'))}"
+                         f" · cost {money(group.get('cost'), group.get('cost_known'))}")
             lines += model_history_lines(usage, model, g)
             lines += table(["category", "runs", "pass"], [
                 [clip(entry.get("category") or "-", 34),

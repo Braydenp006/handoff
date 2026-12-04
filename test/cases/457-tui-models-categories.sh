@@ -37,7 +37,7 @@ PYEOF
 if grep -qF "BEST PER CATEGORY" <<<"$categories_out" &&
   grep -qE 'ui +vibe:b +100% of 3 runs +vibe:a' <<<"$categories_out" &&
   grep -qE 'tests +not enough runs +2 of 3 runs +-' <<<"$categories_out" &&
-  grep -qE 'vibe +b +3 +3 +100% +.* +ui$' <<<"$categories_out"; then
+  grep -qE 'vibe +b +3 +100% +.* +ui$' <<<"$categories_out"; then
   printf 'ok   %s\n' "models tab shows the best model per category"
   PASS=$((PASS + 1))
 else

@@ -218,7 +218,19 @@ walk the categories and models; on a category `s` writes
 run of a brief in that category then uses that worker and model unless
 `--worker` says otherwise (the plan shows `(routing.ui -> vibe:…)`). Nothing is
 routed until you press `s`. On a model, the detail shows its record week by
-week and per category. Configured models with no runs are listed
+week and per category.
+
+Each model's row says, in plain words: how often it passes and the range the
+true rate likely sits in (`86% (69–95)`: a 95% Wilson interval, wide on few
+runs), what a success costs counting the failed attempts (`466K · 1m`), why
+its runs fail (`3 turn limit, 1 check`, from usage.csv's `stop` column), and
+how its merges went (`2/6 clean`). The last comes from
+`handoff mark <branch> clean|fixed|rejected [note]`, which records how a run's
+diff fared at review in `.handoff/marks.csv` (the newest mark per branch
+counts; `handoff mark --list` shows them): acceptance passing is not the same
+as a diff that merges without fixes. "Most reliable" ranks by the low end of
+the range, so four lucky runs do not outrank thirty steady ones, and "avoid"
+needs the whole range below 50%. Configured models with no runs are listed
 underneath, then the newest stored sweep (or the one picked in Run), read
 through `handoff benchmark show --json`. It is the same table the CLI prints —
 pass rate, median time, median tokens, cost (`-` when the worker
