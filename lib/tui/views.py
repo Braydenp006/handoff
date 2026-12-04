@@ -524,17 +524,41 @@ def view_workers(doc, state=None, width=100):
 
 
 def view_history(doc, state=None, width=100):
+    state = state or {}
+    review = state.get("review") or {}
+    stage = review.get("stage") or "browse"
+    g = glyphs()
+
+    if stage == "running":
+        return (["", section("reviewing", width),
+                 f"    handoff review {clip(review.get('branch') or '', width - 24)}",
+                 ""] + run_log_lines(review.get("run") or {}, state))
+
+    if stage == "confirm":
+        branch = review.get("branch") or ""
+        lines = ["", section("review", width),
+                 f"    {clip('handoff review ' + branch, width - 8)}", "",
+                 S_WARN + "    every reviewer is a real run: this spends each "
+                          "worker's quota"]
+        for line in review.get("dry") or []:
+            lines.append(S_DIM + "    " + clip(line, width - 6))
+        lines += ["", S_OK + "    y runs it",
+                  "    n or esc cancels — nothing has run yet"]
+        return lines
+
     usage = doc.get("usage") or {}
     recent = usage.get("recent") or []
     lines = ["", section("history", width),
-             S_DIM + f"    the last {len(recent)} run(s), newest first {glyphs()['dot']} "
+             S_DIM + f"    the last {len(recent)} run(s), newest first {g['dot']} "
                      "a branch is a run: the diff lives in its worktree"]
     if not recent:
         return lines + [S_DIM + "    no runs yet"]
+    index = max(0, min(review.get("index") or 0, len(recent) - 1))
     rows = []
-    for run in recent:
+    for i, run in enumerate(recent):
         ok = (run.get("acceptance") or "").startswith("PASS")
         rows.append(("" if ok else S_BAD, [
+            g["tri"] if i == index else " ",
             when(run.get("timestamp")),
             branch_short(run.get("branch"), 34),
             clip(run.get("model") or "-", 26),
@@ -543,9 +567,10 @@ def view_history(doc, state=None, width=100):
             seconds(run.get("duration_s")),
             money(run.get("cost"), (run.get("cost") or 0) > 0),
         ]))
-    lines += table(["when", "branch", "worker:model", "accept", "tokens", "took", "cost"],
-                   rows, aligns="lllrrrr", width=width)
-    lines += ["", S_DIM + "    git -C .handoff/worktrees/<branch> diff shows what a run did"]
+    lines += table(["", "when", "branch", "worker:model", "accept", "tokens", "took",
+                    "cost"], rows, aligns="llllrrrr", width=width)
+    lines += ["", S_DIM + "    ↑/↓ picks a run · v sends it for review (asks first)",
+              S_DIM + "    git -C .handoff/worktrees/<branch> diff shows what a run did"]
     return lines
 
 

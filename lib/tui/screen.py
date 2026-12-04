@@ -38,7 +38,9 @@ class Screen:
                      "confirm_remove": "", "quota": None, "quota_at": 0.0,
                      "quota_thread": None, "loading": False, "pending": None,
                      "bench": new_bench(initial_brief), "setup": None,
-                     "setup_reloaded": False}
+                     "setup_reloaded": False,
+                     "review": {"stage": "browse", "index": 0, "branch": "",
+                                "dry": None, "run": None}}
 
     # --- data ----------------------------------------------------------------
 
@@ -626,6 +628,62 @@ class Screen:
             return True
         return False
 
+    def history_keys(self, key):
+        """The History view: pick a past run, then send it for review.
+
+        A review is several real runs (one per worker), so v only asks the core
+        for a dry run: nothing spends until y on the screen that follows.
+        """
+        review = self.state["review"]
+        stage = review.get("stage") or "browse"
+        recent = ((self.state.get("doc") or {}).get("usage") or {}).get("recent") or []
+        run = review.get("run") or {}
+
+        if stage == "confirm":
+            if key == ord("y"):
+                branch = review.get("branch") or ""
+                review["run"] = new_run()
+                start_core(self.state, review["run"], ["review", branch],
+                           "review " + branch)
+                review["stage"] = "running"
+                self.state["offset"] = 0
+                self.state["message"] = "review started"
+                return True
+            if key in (ord("n"), 27):
+                review.update(stage="browse", dry=None)
+                self.state["message"] = "cancelled — nothing ran"
+                return True
+            return False
+
+        if stage == "running":
+            if (key in (10, 13, curses.KEY_ENTER)
+                    and run.get("stage") != "running"
+                    and not run_is_busy(self.state)):
+                review.update(stage="browse", run=None, dry=None)
+                self.state["offset"] = 0
+                return True
+            return False
+
+        # browse: the cursor is the run v would send for review
+        index = max(0, min(review.get("index") or 0, max(0, len(recent) - 1)))
+        if key in (curses.KEY_DOWN, ord("j")) and recent:
+            review["index"] = min(len(recent) - 1, index + 1)
+            return True
+        if key in (curses.KEY_UP, ord("k")) and recent:
+            review["index"] = max(0, index - 1)
+            return True
+        if key == ord("v") and recent:
+            branch = recent[index].get("branch") or ""
+            code, out, err = handoff("review", branch, "--dry-run")
+            if code == 0:
+                review.update(branch=branch, dry=out.splitlines(), stage="confirm")
+                self.state["offset"] = 0
+            else:
+                first = (err.strip().splitlines() or [f"exited {code}"])[0]
+                self.state["message"] = f"review refused: {first}"[:110]
+            return True
+        return False
+
     def bench_keys(self, key):
         """The Benchmarks view: pick a sweep, or plan one through the core."""
         bench = self.state["bench"]
@@ -845,6 +903,8 @@ class Screen:
             if view == "Run" and self.run_keys(key):
                 continue
             if view == "Benchmarks" and self.bench_keys(key):
+                continue
+            if view == "History" and self.history_keys(key):
                 continue
             if self.other_keys(key):
                 continue
