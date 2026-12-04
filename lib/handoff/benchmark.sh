@@ -656,7 +656,7 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
         "suite \(.suite)   (dry run: nothing is spent)",
         ("  \(.benchmarks | length) benchmark(s), \(.runs) run(s), repeat: \(.repeat)"),
         "",
-        (.benchmarks[] | "  \(.))")'
+        (.benchmarks[] | "  \(.)")'
     fi
     return 0
   fi

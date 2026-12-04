@@ -86,7 +86,8 @@ sui_rc=$?
 set -e
 if [[ "$sui_rc" -eq 0 && ! -e "$sui_repo3/.home/state/handoff/suites" ]] &&
   grep -q 'data/tiny' "$sui_repo3/out.txt" &&
-  grep -q '1 run(s)' "$sui_repo3/out.txt"; then
+  grep -q '1 run(s)' "$sui_repo3/out.txt" &&
+  ! grep -qE '^  [a-z]+/[a-z0-9-]+\)$' "$sui_repo3/out.txt"; then
   printf 'ok   %s\n' "benchmark --suite --dry-run lists the runs and creates nothing"
   PASS=$((PASS + 1))
 else
