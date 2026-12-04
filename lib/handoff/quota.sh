@@ -86,9 +86,10 @@ quota_worker() { # <name> <adapter file> <out file>
   if [[ "$QuotaRefresh" -eq 0 && -f "$QuotaCache" ]]; then
     entry="$(jq -c --arg w "$name" --argjson now "$QuotaNow" --argjson ttl "$cache_ttl" \
       '.workers[$w] // empty
-       | select((.observed_epoch // 0) +
-                (.cache_ttl_s // (if ((.windows // []) | length) > 0 then $ttl else 15 end))
-                > $now)' "$QuotaCache" 2>/dev/null || true)"
+       | select(((.observed_epoch // 0) +
+                 (.cache_ttl_s // (if ((.windows // []) | length) > 0 then $ttl else 15 end))
+                 > $now)
+                or ((.retry_after_epoch // 0) > $now))' "$QuotaCache" 2>/dev/null || true)"
     if [[ -n "$entry" ]]; then
       printf '%s' "$entry" | jq -c '. + {cached: true}' >"$out"
       return 0
@@ -158,6 +159,24 @@ quota_worker() { # <name> <adapter file> <out file>
     fi
   fi
 
+  # A probe that failed for a passing reason (throttled, a server error, the
+  # network) says nothing about the account, so the last good reading is still
+  # the truth: keep it, with its own observed_at so its real age shows. A probe
+  # that failed because its source is gone (no key, no helper) keeps nothing:
+  # its sentence says how to fix that, and an old bar would hide it.
+  if [[ -n "$note" && "$source" != "probe" && -f "$QuotaCache" ]] &&
+    grep -qiE '429|rate.?limit|too many requests|HTTP 5[0-9][0-9]|timed? ?out|could not resolve|connection|network' <<<"$note" &&
+    [[ "$(printf '%s' "$entry" | jq -r '(.windows // []) | length' 2>/dev/null || printf 0)" -eq 0 ]]; then
+    local kept
+    kept="$(jq -c --arg w "$name" \
+      '.workers[$w] // empty | select(((.windows // []) | length) > 0)' \
+      "$QuotaCache" 2>/dev/null || true)"
+    if [[ -n "$kept" ]]; then
+      entry="$(printf '%s' "$kept" | jq -c --arg n "$note" \
+        '. + {reason: ("live probe failed: " + $n + "; showing the last reading")}')"
+    fi
+  fi
+
   at="$(printf '%s' "$entry" | jq -r '.observed_at // empty')"
   epoch=""
   [[ -n "$at" ]] && epoch="$(date -u -d "$at" +%s 2>/dev/null || true)"
@@ -167,8 +186,19 @@ quota_worker() { # <name> <adapter file> <out file>
   if [[ -n "$note" ]] && grep -qiE '429|rate.?limit|too many requests' <<<"$note"; then
     cool="300"
   fi
+  # A probe that worked is worth trusting for five minutes: the endpoint speaks
+  # for the account, and asking it every $QuotaTtl seconds is what makes it
+  # throttle in the first place. A local reading keeps its own ttl.
+  local probe_ttl=""
+  if [[ "$source" == "probe" && "$QuotaTtl" -lt 300 ]]; then
+    probe_ttl="300"
+  fi
   printf '%s' "$entry" | jq -c --argjson e "${epoch:-$QuotaNow}" --arg cool "$cool" \
-    '. + {observed_epoch: $e} + (if $cool == "" then {} else {cache_ttl_s: ($cool | tonumber)} end)' \
+    --argjson now "$QuotaNow" --arg probe "$probe_ttl" \
+    '. + {observed_epoch: $e}
+     + (if $probe == "" then {} else {cache_ttl_s: ($probe | tonumber)} end)
+     + (if $cool == "" then {}
+        else {cache_ttl_s: ($cool | tonumber), retry_after_epoch: ($now + 300)} end)' \
     >"$out"
   return 0
 }
