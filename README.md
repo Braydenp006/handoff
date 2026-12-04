@@ -658,6 +658,11 @@ off. The trade-off: Vibe's own prompt teaches it its tools and conventions, so
 watch the first few slim runs' `steps` in `.handoff/usage.csv`. If they rise,
 turn it off again with `set workers.vibe.slim false`.
 
+A second, separate brake: `handoff config set workers.vibe.max_tokens 500000`
+passes Vibe's `--max-tokens` on every round, so a run that goes wrong stops at a
+token budget instead of running to the turn cap. It saves nothing on a run that
+goes right; it bounds the one that does not.
+
 ## Report
 
 ```bash
