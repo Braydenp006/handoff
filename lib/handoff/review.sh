@@ -416,8 +416,12 @@ cmd_review() {
 
   # Who reviews. No --workers means the installed, enabled workers the machine
   # has, claude excluded (it already wrote the code), at most three of them.
+  # The configured default_worker goes first: it is the cheap one the user chose
+  # (vibe/deepseek), and an alphabetical cut would drop it for a paid worker.
   local -a workers=() list=()
-  local w
+  local w dw cfg_read
+  cfg_read="$(cfg_merged "$PWD/.handoff.json" 2>/dev/null || true)"
+  [[ -n "$cfg_read" ]] && dw="$(jq -r '.default_worker // empty' "$cfg_read" 2>/dev/null || true)"
   if [[ -n "$workers_arg" ]]; then
     IFS=, read -r -a list <<<"$workers_arg"
     for w in "${list[@]}"; do
@@ -436,7 +440,12 @@ cmd_review() {
     while IFS= read -r w; do
       [[ -n "$w" ]] && workers+=("$w")
     done < <("$BIN_DIR/handoff" status --json 2>/dev/null |
-      jq -r '[.workers[]? | select(.enabled and .installed and .name != "claude") | .name][0:3][]')
+      jq -r --arg dw "$dw" '
+        [.workers[]? | select(.enabled and .installed and .name != "claude")
+          | .name] as $free
+        | [if ($free | index($dw)) != null then $dw else empty end]
+          + ($free | map(select(. != $dw)))
+        | .[0:3][]')
     [[ ${#workers[@]} -gt 0 ]] || {
       printf 'error: no workers available to review with\n' >&2
       return 3

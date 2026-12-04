@@ -84,3 +84,19 @@ else
   sed 's/^/    /' "$dir/out.txt" "$dir/err.txt"
   FAIL=$((FAIL + 1))
 fi
+
+# No --workers means the reviewers the machine has, claude excluded, and the
+# configured default_worker first: an alphabetical cut alone would drop the
+# cheap worker the user chose (vibe/deepseek) for a paid one.
+dir="$(feature_repo)"
+set_config "$dir" '.default_worker = "vibe" | .workers.claude = {"enabled": false}'
+run_review "$dir" feature --dry-run
+if [[ "$rc" -eq 0 ]] &&
+  grep -qE '^workers: vibe( |$)' "$dir/out.txt"; then
+  printf 'ok   %s\n' "review picks the default worker first"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL review picks the default worker first: exit %s\n' "$rc"
+  sed 's/^/    /' "$dir/out.txt" "$dir/err.txt"
+  FAIL=$((FAIL + 1))
+fi
