@@ -44,11 +44,15 @@ cmd_status() {
     meta="$(source "$f" >/dev/null 2>&1; printf '%s\x1f%s\x1f%s\x1f%s\x1f%s' \
       "${adapter_provider:-}" "${adapter_resume_flag:-}" "${adapter_ready:-1}" "${adapter_raw:-}" "${adapter_effort_flag:-}")"
     local provider="" resume="" ready="1" raw="" effort="" cmd_line="" cfg_cmd=""
-    local configured=false model="" used=false
+    local configured=false model="" used=false models=""
     IFS=$'\x1f' read -r provider resume ready raw effort <<<"$meta"
     if [[ "$cfg_valid" == true ]]; then
       cfg_cmd="$(jq -r --arg w "$name" '.workers[$w].command // empty' "$cfg_read")"
-      model="$(jq -r --arg w "$name" '.workers[$w].model // empty' "$cfg_read")"
+      model="$(jq -r --arg w "$name" \
+        '.workers[$w].default // .workers[$w].model // empty' "$cfg_read")"
+      # The set this worker may be run on, so a screen can offer a switch instead
+      # of asking anyone to remember an id.
+      models="$(jq -r --arg w "$name" '((.workers[$w].models // []) | join(","))' "$cfg_read")"
       [[ "$(jq -r --arg w "$name" '.workers | has($w)' "$cfg_read" 2>/dev/null)" == "true" ]] && configured=true
     fi
     [[ -n "$cfg_cmd" ]] && cmd_line="$cfg_cmd" || cmd_line="$name"
@@ -63,7 +67,7 @@ cmd_status() {
       dw="$(jq -r '.default_worker // empty' "$cfg_read")"
       [[ "$dw" == "$name" ]] && is_default=true
     fi
-    workers_tsv+="$name"$'\x1f'"$provider"$'\x1f'"$cmd_line"$'\x1f'"$used"$'\x1f'"$ready"$'\x1f'"$model"$'\x1f'"$resume"$'\x1f'"$raw"$'\x1f'"$effort"$'\x1f'"$configured"$'\x1f'"$enabled"$'\x1f'"$is_default"$'\n'
+    workers_tsv+="$name"$'\x1f'"$provider"$'\x1f'"$cmd_line"$'\x1f'"$used"$'\x1f'"$ready"$'\x1f'"$model"$'\x1f'"$resume"$'\x1f'"$raw"$'\x1f'"$effort"$'\x1f'"$configured"$'\x1f'"$enabled"$'\x1f'"$is_default"$'\x1f'"$models"$'\n'
   done
 
   # Git: the branch the user is on, and every handoff worktree and how clean it is.
@@ -187,9 +191,10 @@ cmd_status() {
     --argjson workers "$(printf '%s' "$workers_tsv" | jq -Rn '
       [inputs | select(length > 0) | split("\u001f")
        | {name: .[0], provider: (.[1] // ""), command: .[2], installed: (.[3] == "true"),
-          ready: (.[4] != "0"), model: (.[5] // ""), resume: (.[6] // ""),
+          ready: (.[4] != "0"), default_model: (.[5] // ""), resume: (.[6] // ""),
           raw: (.[7] // ""), effort: (.[8] // ""), configured: (.[9] == "true"),
-          enabled: (.[10] != "false"), default: (.[11] == "true")}]')" \
+          enabled: (.[10] != "false"), default: (.[11] == "true"),
+          models: ((.[12] // "") | split(",") | map(select(length > 0)))}]')" \
     '{version: $version,
       repo: (if $repo == "" then null else $repo end),
       config: $config, workers: $workers, git: $git,

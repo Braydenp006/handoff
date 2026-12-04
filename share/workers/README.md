@@ -24,8 +24,43 @@ the file must define:
 | `adapter_args` | function | set the `ARGS` array for one round |
 | `adapter_parse` | function | write the canonical `last-run.json` (no-op if stdout is already it) |
 | `adapter_cap` | function | optional: print the cap name if this round stopped on one |
+| `adapter_models` | function | optional: print the model ids this CLI offers, or how to choose one |
 | `adapter_quota` | function | optional: print what this CLI says is left, read from disk |
 | `adapter_quota_probe` | function | optional: same object, but asking the provider over the network |
+
+## The models hook
+
+`handoff models` (and the setup wizard, and the TUI) calls `adapter_models` to
+find out what a worker offers. It prints **one line per model** — `<id>` or
+`<id>\t<label>` — and returns 0:
+
+```text
+gemini-4-hydrogen-high	Gemini 4 Hydrogen (High)
+```
+
+A CLI that cannot be asked returns **1 and prints the instructions a person
+needs instead**, which is the honest answer for most of them. `agy` and
+`opencode` publish a list; `claude models` is a *prompt* that spends a request,
+`codex models` expects a terminal, and copilot has no such subcommand. Never
+guess at a CLI's surface here: a wrong `$cli models` costs money or hangs.
+Return 4 (or omit the function) when you have nothing to say at all.
+
+Discovery rule for the adapter author: only implement what you ran yourself, and
+put the exact command in the instructions, so the message is actionable:
+
+```bash
+adapter_models() {
+  printf '%s\n' \
+    "copilot has no non-interactive listing command." \
+    "It takes --model <name>, or 'auto' to let it pick per task:" \
+    "  handoff config set workers.copilot.default auto"
+  return 1
+}
+```
+
+The harness runs this under `timeout` (20s), never for a CLI that is not on
+PATH, caches a successful list for a day under `XDG_CACHE_HOME`, and prints the
+instructions as an answer rather than as an error.
 
 ## Quota hooks
 

@@ -603,7 +603,8 @@ cmd_benchmark() {
       if [[ -n "$m" ]]; then
         model_eff="$m"
       else
-        model_eff="$(jq -r --arg w "$w" '.workers[$w].model // "default"' "$cfg_read")"
+        model_eff="$(jq -r --arg w "$w" \
+          '.workers[$w].default // .workers[$w].model // "default"' "$cfg_read")"
       fi
       for s in $(seq 1 "$repeat"); do
         idx=$((idx + 1))

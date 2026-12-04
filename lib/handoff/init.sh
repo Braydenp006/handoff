@@ -154,6 +154,11 @@ WIZ_WROTE=()
 WIZ_KEPT=()
 WIZ_SKIPPED=()
 WIZ_FAILED=()
+# What `handoff doctor` said, kept apart from everything else the wizard did:
+# a required check is the one fact that decides whether this setup is finished.
+WIZ_DOCTOR_CHECKED=0
+WIZ_DOCTOR_FAILED=""
+WIZ_DOCTOR_WARNINGS=""
 
 # With --json the interview goes to stderr and stdout carries one object: the
 # same division doctor and status already make.
@@ -468,12 +473,184 @@ wiz_usable() {
   done
 }
 
+# --- the models question -----------------------------------------------------
+# A CLI that publishes its catalogue is asked for it (`handoff models`), so the
+# answer is picked from ids that exist. The rest have no listing command, and
+# inventing one is not an option: their adapter prints how a person chooses,
+# which is what they actually need. Both replace a free-text question nobody
+# could answer from memory.
+#
+# Two globals carry the answer between the helpers: IDS (the chosen ids) and
+# DEFAULT_ID (the one a run uses when --model is not passed).
+
+# The adapter's own instructions, indented, as the wizard prints them.
+wiz_instructions() { # <json doc>
+  local line
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && wiz_say "      $line"
+  done < <(jq -r '.workers[0].instructions // empty' <<<"$1" 2>/dev/null || true)
+}
+
+# Numbered pick. Fills IDS and returns 0; returns 2 when the answer was empty
+# (keep what is configured) and 1 when it was stopped or never valid.
+wiz_select() { # <json doc> <name> <current>
+  local doc="$1" name="$2" current="$3" count answer i tries=0 ok idx m hint
+  local -a models=() picked=()
+  mapfile -t models < <(jq -r '.workers[0].models[] | .id' <<<"$doc" 2>/dev/null || true)
+  count=${#models[@]}
+  [[ "$count" -gt 0 ]] || return 1
+
+  wiz_say "    $name offers $count model(s):"
+  idx=1
+  for m in "${models[@]}"; do
+    wiz_say "      $idx. $m"
+    idx=$((idx + 1))
+  done
+  wiz_say ""
+
+  hint="numbers or all"
+  [[ -n "$current" ]] && hint="numbers or all; empty keeps $current"
+  while true; do
+    if ! wiz_ask "models to use for $name ($hint)" ""; then
+      return 1
+    fi
+    if [[ -z "$REPLY" ]]; then
+      return 2
+    fi
+    IDS=()
+    if [[ "$REPLY" == "all" || "$REPLY" == "a" ]]; then
+      IDS=("${models[@]}")
+      return 0
+    fi
+    answer="${REPLY//,/ }"
+    picked=()
+    ok=1
+    for i in $answer; do
+      if [[ "$i" =~ ^[0-9]+$ ]] && ((i >= 1 && i <= count)); then
+        picked+=("${models[i - 1]}")
+      else
+        ok=0
+      fi
+    done
+    if [[ "$ok" -eq 1 && ${#picked[@]} -gt 0 ]]; then
+      IDS=("${picked[@]}")
+      return 0
+    fi
+    # A number that is not on the list is asked again, not quietly read as
+    # something else: the whole point of a list is that it can be trusted.
+    tries=$((tries + 1))
+    if [[ "$tries" -ge 3 ]]; then
+      if [[ -n "$current" ]]; then
+        wiz_say "  ! not a number on that list; kept $current"
+      else
+        wiz_say "  ! not a number on that list; kept the CLI's own default"
+      fi
+      wiz_skip "workers.$name.models: no valid selection"
+      return 1
+    fi
+    wiz_say "  ! enter numbers from 1 to $count, separated by commas (or all)"
+  done
+}
+
+# Which of the chosen ids a run uses. Only asked when there is a choice.
+wiz_default_model() { # <name> <ids...>
+  local name="$1" answer tries=0 idx m
+  shift
+  local -a ids=("$@")
+  DEFAULT_ID="${ids[0]}"
+  [[ ${#ids[@]} -gt 1 ]] || return 0
+
+  wiz_say "    which one should a run use by default?"
+  idx=1
+  for m in "${ids[@]}"; do
+    wiz_say "      $idx. $m"
+    idx=$((idx + 1))
+  done
+  while true; do
+    if ! wiz_ask "default model for $name (number, empty = 1 = ${ids[0]})" "1"; then
+      return 1
+    fi
+    answer="$REPLY"
+    if [[ "$answer" =~ ^[0-9]+$ ]] && ((answer >= 1 && answer <= ${#ids[@]})); then
+      DEFAULT_ID="${ids[answer - 1]}"
+      return 0
+    fi
+    tries=$((tries + 1))
+    if [[ "$tries" -ge 3 ]]; then
+      wiz_say "  ! not a number on that list; using ${ids[0]}"
+      return 0
+    fi
+    wiz_say "  ! enter a number from 1 to ${#ids[@]}"
+  done
+}
+
+# One worker's models, asked the way this CLI allows.
+wiz_models_for() { # <name>
+  local name="$1" doc src cur csv
+  doc="$("$BIN_DIR/handoff" models --worker "$name" --json 2>/dev/null </dev/null || true)"
+  if ! jq -e . >/dev/null 2>&1 <<<"${doc:-null}"; then
+    wiz_skip "workers.$name.models: handoff models printed nothing usable"
+    return 0
+  fi
+  src="$(jq -r '.workers[0].source // "unknown"' <<<"$doc")"
+  cur="$(jq -r '.workers[0].model // empty' <<<"$doc")"
+
+  if [[ "$src" == "listed" ]]; then
+    IDS=()
+    wiz_select "$doc" "$name" "$cur"
+    case "$?" in
+    0) ;;
+    2)
+      wiz_kept "workers.$name.default${cur:+ = $cur}"
+      return 0
+      ;;
+    *)
+      wiz_stopped && return 1
+      return 0
+      ;;
+    esac
+    csv="$(printf '%s,' "${IDS[@]}")"
+    csv="${csv%,}"
+    wiz_cfg set "workers.$name.models" "$csv" || return 0
+    if wiz_default_model "$name" "${IDS[@]}"; then
+      wiz_cfg set "workers.$name.default" "$DEFAULT_ID" || true
+    fi
+    wiz_stopped && return 1
+    return 0
+  fi
+
+  # No listing command: print how to choose, then accept the ids learned there.
+  # Nothing here guesses an id on the provider's behalf.
+  wiz_say "    handoff cannot ask $name for its models. Its adapter says how:"
+  wiz_instructions "$doc"
+  if [[ "$src" == "unavailable" ]]; then
+    wiz_say "      (it could not be asked: $(jq -r '.workers[0].reason // "unknown reason"' <<<"$doc"))"
+  fi
+  wiz_say ""
+  if ! wiz_ask "model ids for $name, comma separated (empty = the CLI's own default)" ""; then
+    return 1
+  fi
+  if [[ -z "$REPLY" ]]; then
+    wiz_kept "workers.$name.default${cur:+ = $cur}"
+    return 0
+  fi
+  csv="$REPLY"
+  # A bad id is refused by `handoff config` itself, which prints why and records
+  # the failure; the wizard does not keep a second copy of that rule.
+  if ! wiz_cfg set "workers.$name.models" "$csv"; then
+    return 0
+  fi
+  wiz_say "    the first id becomes the default; a run can still pass --model"
+  wiz_cfg set "workers.$name.default" "${csv%%,*}" || true
+  return 0
+}
+
 wiz_workers() {
   wiz_step "3/7  workers"
   wiz_say "  a worker is a CLI that does the edit. One adapter ships per provider;"
   wiz_say "  only the ones on PATH are offered here."
   wiz_say ""
-  local f name cmd cur_model disabled asked
+  local f name cmd disabled asked
   local -a offered=()
   for f in "$SHARE_DIR"/workers/*.sh; do
     [[ -f "$f" ]] || continue
@@ -485,7 +662,6 @@ wiz_workers() {
       wiz_skip "workers.$name: '$cmd' is not on PATH"
       continue
     fi
-    cur_model="$(jq -r --arg w "$name" '.workers[$w].model // empty' <<<"$WIZ_CFG" 2>/dev/null || true)"
     disabled=0
     [[ "$(jq -r --arg w "$name" 'if .workers[$w].enabled == false then "false" else "true" end' <<<"$WIZ_CFG" 2>/dev/null || true)" == "false" ]] && disabled=1
 
@@ -518,13 +694,7 @@ wiz_workers() {
       wiz_cfg add-worker "$name" || true
     fi
     offered+=("$name")
-    if wiz_ask "model for $name (empty = the CLI's own default)" "$cur_model"; then
-      if [[ "$REPLY" != "$cur_model" ]]; then
-        wiz_cfg set "workers.$name.model" "$REPLY" || true
-      else
-        wiz_kept "workers.$name.model${cur_model:+ = $cur_model}"
-      fi
-    fi
+    wiz_models_for "$name" || true
     [[ "$name" == "agy" ]] && wiz_agy_helper
     wiz_stopped && return 1
   done
@@ -737,6 +907,9 @@ wiz_safety() {
 
 wiz_verify() {
   wiz_step "7/7  checking it"
+  WIZ_DOCTOR_CHECKED=0
+  WIZ_DOCTOR_FAILED=""
+  WIZ_DOCTOR_WARNINGS=""
   if [[ -z "$WIZ_REPO" ]]; then
     wiz_say "  not in a git repository, so the per-repo checks are skipped here:"
     wiz_say "  run handoff doctor inside a repo after handoff init has set it up."
@@ -748,16 +921,27 @@ wiz_verify() {
   if ! jq -e . >/dev/null 2>&1 <<<"$doc"; then
     wiz_say "  ! handoff doctor printed nothing usable"
     wiz_fail "doctor: no JSON"
-    return 0
+    return 1
   fi
+  WIZ_DOCTOR_CHECKED=1
+  WIZ_DOCTOR_FAILED="$(jq -r '.failed // 0' <<<"$doc" 2>/dev/null || printf '0')"
+  WIZ_DOCTOR_WARNINGS="$(jq -r '.warnings // 0' <<<"$doc" 2>/dev/null || printf '0')"
   local summary
   summary="$(jq -r '
     "  \(.passed) passed, \(.failed) failed, \(.warnings) warning(s)",
     (.checks[] | select(.status != "ok")
      | "  \(if .status == "fail" then "!" else "-" end) \(.name): \(.detail)")' <<<"$doc")"
   wiz_say "$summary"
-  if [[ "$(jq -r '.failed' <<<"$doc")" != "0" ]]; then
-    wiz_fail "doctor: $(jq -r '.failed' <<<"$doc") required check(s) failed"
+  # doctor owns the answer to "can a run start here". A required check that
+  # fails is not a note to print beside a success message: it means this setup
+  # is unfinished, and the mark below must not be written.
+  if [[ "$WIZ_DOCTOR_FAILED" != "0" ]]; then
+    wiz_say ""
+    wiz_say "  a required check fails, so this setup is not finished."
+    wiz_say "  nothing was marked as set up: fix what is above, then run"
+    wiz_say "  handoff init again and it asks only what is still open."
+    wiz_fail "doctor: $WIZ_DOCTOR_FAILED required check(s) failed"
+    return 1
   fi
   return 0
 }
@@ -767,7 +951,16 @@ wiz_summary() { # <json> <state: done|stopped>
   local cfgpath="$USER_CONFIG"
   [[ -n "$WIZ_REPO" ]] && cfgpath="$WIZ_REPO/.handoff.json"
   if [[ "$json" -eq 1 ]]; then
+    # doctor's own counts travel with the answer, so a script can tell "set up"
+    # from "set up with notes" without parsing prose.
+    local doctor
+    doctor="$(jq -nc --argjson checked "${WIZ_DOCTOR_CHECKED:-0}" \
+      --arg failed "${WIZ_DOCTOR_FAILED:-}" --arg warnings "${WIZ_DOCTOR_WARNINGS:-}" '
+      {checked: ($checked == 1),
+       failed: (if $failed == "" then null else ($failed | tonumber) end),
+       warnings: (if $warnings == "" then null else ($warnings | tonumber) end)}')"
     jq -n --arg repo "${WIZ_REPO:-}" --arg config "$cfgpath" --arg state "$state" \
+      --argjson doctor "$doctor" \
       --arg at "$(wiz_user_get '.setup.completed_at')" \
       --argjson wrote "$(json_lines ${WIZ_WROTE[@]+"${WIZ_WROTE[@]}"})" \
       --argjson kept "$(json_lines ${WIZ_KEPT[@]+"${WIZ_KEPT[@]}"})" \
@@ -775,6 +968,7 @@ wiz_summary() { # <json> <state: done|stopped>
       --argjson failed "$(json_lines ${WIZ_FAILED[@]+"${WIZ_FAILED[@]}"})" \
       '{repo: (if $repo == "" then null else $repo end), config: $config,
         setup: {state: $state, completed_at: (if $at == "" then null else $at end)},
+        doctor: $doctor,
         wrote: $wrote, kept: $kept, skipped: $skipped, failed: $failed}'
     return 0
   fi
@@ -791,6 +985,20 @@ wiz_summary() { # <json> <state: done|stopped>
   if [[ ${#WIZ_FAILED[@]} -gt 0 ]]; then
     for line in "${WIZ_FAILED[@]}"; do printf '  failed   %s\n' "$line"; done
   fi
+  if [[ "$state" == "incomplete" ]]; then
+    printf '\nsetup: incomplete\n'
+    printf 'not set up: a required check still fails (above). Nothing marked this\n'
+    printf 'machine as set up, so handoff init will ask the rest again; everything\n'
+    printf 'written above stays written.\n'
+    return 0
+  fi
+  if [[ "$state" == "done-with-warnings" ]]; then
+    printf '\nsetup: done with warnings\n'
+    printf 'set up, with the notes above.\n'
+    printf '  handoff doctor    re-check at any time\n'
+    printf '  handoff           the interface (tab 2 manages workers)\n'
+    return 0
+  fi
   if [[ "$state" == "stopped" ]]; then
     printf '\nstopped: what is written stays written. handoff init picks it up from\n'
     printf 'here and asks the rest.\n'
@@ -798,6 +1006,7 @@ wiz_summary() { # <json> <state: done|stopped>
     printf '\nnothing more was written: install what is missing above, then run\n'
     printf 'handoff init again and it picks up from there.\n'
   else
+    printf '\nsetup: done\n'
     printf '\nnext:\n'
     printf '  1. write a brief: Scope:, Read only:, Acceptance: (see examples/task.md)\n'
     printf '  2. handoff doctor          then   handoff .handoff/task.md\n'
@@ -837,9 +1046,26 @@ init_wizard() {
       return 0
     fi
   done
-  wiz_verify
-  wiz_user_cfg set setup.completed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
-  wiz_summary "$json" done
+  # The state is decided once, here, and the mark follows it. A required check
+  # that fails leaves the config written and the machine unmarked: partial
+  # configuration is useful, a false "set up" is not.
+  local state=done
+  if ! wiz_verify; then
+    state=incomplete
+  elif [[ -z "$WIZ_REPO" || "${WIZ_DOCTOR_WARNINGS:-0}" != "0" || ${#WIZ_FAILED[@]} -gt 0 ]]; then
+    state=done-with-warnings
+  fi
+  if [[ "$state" == "incomplete" ]]; then
+    wiz_summary "$json" "$state"
+    return 3
+  fi
+  if ! wiz_user_cfg set setup.completed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; then
+    # The one write the state depends on. If it fails, setup did not finish and
+    # saying otherwise would be the same false claim in a different place.
+    wiz_summary "$json" incomplete
+    return 3
+  fi
+  wiz_summary "$json" "$state"
   return 0
 }
 

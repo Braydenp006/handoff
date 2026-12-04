@@ -17,6 +17,18 @@ adapter_validate() {
   return 0
 }
 
+# No listing command (`copilot models` is rejected; the interactive `-i` path is
+# the only one that shows them). It accepts a name, or `auto` to choose per task,
+# which is a real answer worth writing down.
+adapter_models() {
+  printf '%s\n' \
+    "copilot has no non-interactive listing command." \
+    "It takes --model <name>, or 'auto' to let it pick per task:" \
+    "  handoff config set workers.copilot.default auto" \
+    "and check it landed: handoff <brief> --dry-run"
+  return 1
+}
+
 adapter_args() {
   local prompt="$1" conv="$2"
   ARGS=(

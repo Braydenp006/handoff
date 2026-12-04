@@ -42,7 +42,7 @@ new_repo() {
   "refuse_if_exists": [],
   "branch_prefix": "handoff/",
   "default_worker": "agy",
-  "workers": { "agy": { "model": "fake" } },
+  "workers": { "agy": { "default": "fake" } },
   "timeouts": { "worker": 30, "accept": 30 },
   "warnings": { "files": 25, "cache_read_tokens": 1000000 }
 }
@@ -1078,8 +1078,11 @@ wiz_env() {
 # The answers, in the order the questions come: every adapter on PATH (agy,
 # claude, codex, copilot, opencode, vibe), each model, then the defaults, then
 # the allowance copilot is on, then the paths a run may not touch.
+# The model question differs per CLI now: agy can be asked for its list, so the
+# answer is numbers (1,2) and then which one is the default; the rest have no
+# listing command and take ids (or nothing). Everything else is unchanged.
 wiz_answers="$(printf '%s\n' \
-  y fake-agy \
+  y 1,2 2 \
   y '' \
   n \
   y copilot-1 \
@@ -1098,7 +1101,8 @@ if [[ "$rc" -eq 0 ]] &&
   jq -e '.default_worker == "copilot"
     and .forbidden == ["secret/", "vendor"] and .refuse_if_exists == [".env"]
     and .branch_prefix == "wf/"
-    and .workers.agy.model == "fake-agy" and .workers.copilot.model == "copilot-1"
+    and .workers.agy.models == ["fake-high", "fake-low"] and .workers.agy.default == "fake-low"
+    and .workers.copilot.models == ["copilot-1"] and .workers.copilot.default == "copilot-1"
     and .workers.codex.enabled == false and .workers.opencode.enabled == false
     and .timeouts.worker == 200' "$wiz_repo/.handoff.json" >/dev/null 2>&1 &&
   jq -e '.credits.copilot.monthly_usd == 25 and .credits.copilot.used_usd == 5
@@ -1155,7 +1159,7 @@ printf 'hello\n' >"$wiz_q/hello.txt"
 git -C "$wiz_q" add .
 git -C "$wiz_q" commit -qm init
 set +e
-(cd "$wiz_q" && printf '%s\n' y fake-agy q | \
+(cd "$wiz_q" && printf '%s\n' y 1 q | \
   XDG_CONFIG_HOME="$wiz_q/config" XDG_CACHE_HOME="$wiz_q/cache" \
   XDG_STATE_HOME="$wiz_q/state" HANDOFF_QUOTA_MODE=local PATH="$wiz_path" \
   "$HANDOFF" init --wizard >"$wiz_q/out.txt" 2>&1)
@@ -1164,7 +1168,7 @@ set -e
 if [[ "$rc" -eq 0 ]] &&
   grep -qF 'stopped: what is written stays written' "$wiz_q/out.txt" &&
   [[ -f "$wiz_q/.handoff.json" ]] &&
-  [[ "$(jq -r '.workers.agy.model // ""' "$wiz_q/.handoff.json")" == "fake-agy" ]] &&
+  [[ "$(jq -r '.workers.agy.default // ""' "$wiz_q/.handoff.json")" == "fake-high" ]] &&
   { [[ ! -f "$wiz_q/config/handoff/config.json" ]] ||
     [[ -z "$(jq -r '.setup.completed_at // ""' "$wiz_q/config/handoff/config.json")" ]]; }; then
   printf 'ok   %s\n' "the wizard stops at q and keeps what it wrote"
@@ -1183,7 +1187,8 @@ set +e
 rc=$?
 set -e
 if [[ "$rc" -eq 0 ]] &&
-  jq -e '.setup.state == "done" and (.setup.completed_at | length) > 0
+  jq -e '(.setup.state | startswith("done")) and (.setup.completed_at | length) > 0
+    and .doctor.checked == true and .doctor.failed == 0
     and (.wrote | map(select(startswith("config --user set setup.completed_at"))) | length) == 1
     and .repo == "'"$wiz_repo"'"' "$wiz_repo/json.txt" >/dev/null 2>&1; then
   printf 'ok   %s\n' "the wizard reports itself as one object"
@@ -1217,6 +1222,227 @@ if [[ "$rc" -eq 0 ]] &&
 else
   printf 'FAIL without a repository the wizard writes the machine file: exit %s\n' "$rc"
   sed 's/^/    /' "$wiz_nr/out.txt" | tail -20
+  FAIL=$((FAIL + 1))
+fi
+
+# The model question is answered from a list when the CLI can be asked, and the
+# default is picked from what was chosen - not typed from memory. A CLI with no
+# listing command gets its adapter's instructions instead of a guess.
+wiz_models="$(mktemp -d)"
+TMPDIRS+=("$wiz_models")
+git -C "$wiz_models" init -q
+git -C "$wiz_models" config user.email test@example.com
+git -C "$wiz_models" config user.name Test
+printf 'hello\n' >"$wiz_models/hello.txt"
+printf '.handoff/\n' >"$wiz_models/.gitignore"
+git -C "$wiz_models" add .
+git -C "$wiz_models" commit -qm init
+# agy: use it, pick 1 and 2, default 2. Everything else off, then vibe with ids.
+printf '%s\n' y '1,2' 2 n n n n y 'mistral-large-4-0' vibe \
+  '' '' '' '' '' '' >"$wiz_models/answers.txt"
+set +e
+(cd "$wiz_models" && XDG_CONFIG_HOME="$wiz_models/config" XDG_CACHE_HOME="$wiz_models/cache" \
+  XDG_STATE_HOME="$wiz_models/state" HANDOFF_QUOTA_MODE=local \
+  HANDOFF_ANTIGRAVITY_USAGE="$wiz_home/bin/antigravity-usage" PATH="$wiz_path" \
+  "$HANDOFF" init --wizard <"$wiz_models/answers.txt" >"$wiz_models/out.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 0 ]] &&
+  grep -qF 'agy offers 2 model(s):' "$wiz_models/out.txt" &&
+  grep -qF '1. fake-high' "$wiz_models/out.txt" &&
+  grep -qF '2. fake-low' "$wiz_models/out.txt" &&
+  grep -qF 'which one should a run use by default?' "$wiz_models/out.txt" &&
+  grep -qF 'handoff cannot ask vibe for its models' "$wiz_models/out.txt" &&
+  grep -qF 'workers.vibe.default <alias>' "$wiz_models/out.txt" &&
+  jq -e '.workers.agy.models == ["fake-high", "fake-low"]
+    and .workers.agy.default == "fake-low"
+    and .workers.vibe.models == ["mistral-large-4-0"]
+    and .workers.vibe.default == "mistral-large-4-0"' \
+    "$wiz_models/.handoff.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "the wizard picks models from the list, or prints how"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL the wizard picks models from the list, or prints how: exit %s\n' "$rc"
+  sed -n '/3\/7/,/4\/7/p' "$wiz_models/out.txt" | sed 's/^/    /' | head -20
+  jq -c '.workers' "$wiz_models/.handoff.json" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A number that is not on the list is asked again, then the configured value is
+# kept. Silently reading "9" as something else would be worse than asking twice.
+before_models="$(sha256sum "$wiz_models/.handoff.json" | awk '{print $1}')"
+# Three bad numbers at the agy question, then every other answer empty, so the
+# only thing this run could change is what the bad input would have set.
+printf '%s\n' '' 9 9 9 '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' \
+  >"$wiz_models/bad.txt"
+set +e
+(cd "$wiz_models" && XDG_CONFIG_HOME="$wiz_models/config" XDG_CACHE_HOME="$wiz_models/cache" \
+  XDG_STATE_HOME="$wiz_models/state" HANDOFF_QUOTA_MODE=local \
+  HANDOFF_ANTIGRAVITY_USAGE="$wiz_home/bin/antigravity-usage" PATH="$wiz_path" \
+  "$HANDOFF" init --wizard <"$wiz_models/bad.txt" >"$wiz_models/bad-out.txt" 2>&1)
+rc=$?
+set -e
+after_models="$(sha256sum "$wiz_models/.handoff.json" | awk '{print $1}')"
+if [[ "$rc" -eq 0 ]] &&
+  [[ "$(grep -o 'enter numbers from 1 to 2' "$wiz_models/bad-out.txt" | wc -l | tr -d ' ')" -eq 2 ]] &&
+  grep -qF 'not a number on that list; kept fake-low' "$wiz_models/bad-out.txt" &&
+  [[ "$before_models" == "$after_models" ]]; then
+  printf 'ok   %s\n' "the wizard re-asks a number that is not on the list"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL the wizard re-asks a number that is not on the list: exit %s\n' "$rc"
+  grep -E 'enter numbers|not a number' "$wiz_models/bad-out.txt" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A required check that fails must not leave a machine that claims to be set up.
+# The config here already breaks doctor's continue-rounds check (the fake vibe
+# has no --help, so the resume token cannot be verified) and every empty answer
+# keeps it: the wizard walks to the end, doctor refuses, and the mark stays off.
+wiz_bad="$(mktemp -d)"
+TMPDIRS+=("$wiz_bad")
+git -C "$wiz_bad" init -q
+git -C "$wiz_bad" config user.email test@example.com
+git -C "$wiz_bad" config user.name Test
+printf 'hello\n' >"$wiz_bad/hello.txt"
+printf '.handoff/\n' >"$wiz_bad/.gitignore"
+cat >"$wiz_bad/.handoff.json" <<'JSON'
+{
+  "forbidden": [".handoff.json"],
+  "refuse_if_exists": [],
+  "branch_prefix": "handoff/",
+  "default_worker": "vibe",
+  "workers": { "vibe": { "default": "fake-model" } },
+  "timeouts": { "worker": 420, "accept": 600 },
+  "continue": { "rounds": 2 }
+}
+JSON
+git -C "$wiz_bad" add .
+git -C "$wiz_bad" commit -qm init
+printf '\n%.0s' {1..60} >"$wiz_bad/keep.txt"
+set +e
+(cd "$wiz_bad" && XDG_CONFIG_HOME="$wiz_bad/config" XDG_CACHE_HOME="$wiz_bad/cache" \
+  XDG_STATE_HOME="$wiz_bad/state" HANDOFF_QUOTA_MODE=local \
+  HANDOFF_ANTIGRAVITY_USAGE="$wiz_home/bin/antigravity-usage" PATH="$wiz_path" \
+  "$HANDOFF" init --wizard <"$wiz_bad/keep.txt" >"$wiz_bad/out.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 3 ]] &&
+  grep -qF '7/7  checking it' "$wiz_bad/out.txt" &&
+  grep -qF 'continue rounds' "$wiz_bad/out.txt" &&
+  grep -qF 'setup: incomplete' "$wiz_bad/out.txt" &&
+  { [[ ! -f "$wiz_bad/config/handoff/config.json" ]] ||
+    [[ -z "$(jq -r '.setup.completed_at // ""' "$wiz_bad/config/handoff/config.json")" ]]; } &&
+  [[ "$(jq -r '.continue.rounds // 0' "$wiz_bad/.handoff.json")" == "2" ]]; then
+  printf 'ok   %s\n' "the wizard refuses to mark setup when a required check fails"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL the wizard refuses to mark setup when a required check fails: exit %s\n' "$rc"
+  sed 's/^/    /' "$wiz_bad/out.txt" | tail -14
+  jq -c '{setup}' "$wiz_bad/config/handoff/config.json" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# ... and the same run says so in one object, with doctor's numbers beside the
+# state, so a caller never has to parse the prose.
+set +e
+(cd "$wiz_bad" && XDG_CONFIG_HOME="$wiz_bad/config2" XDG_CACHE_HOME="$wiz_bad/cache" \
+  XDG_STATE_HOME="$wiz_bad/state" HANDOFF_QUOTA_MODE=local \
+  HANDOFF_ANTIGRAVITY_USAGE="$wiz_home/bin/antigravity-usage" PATH="$wiz_path" \
+  "$HANDOFF" init --wizard --json <"$wiz_bad/keep.txt" >"$wiz_bad/json.txt" 2>/dev/null)
+rc=$?
+set -e
+if [[ "$rc" -eq 3 ]] &&
+  jq -e '.setup.state == "incomplete" and .setup.completed_at == null
+    and .doctor.checked == true and .doctor.failed > 0' "$wiz_bad/json.txt" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "an incomplete setup reports itself as one object"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL an incomplete setup reports itself as one object: exit %s\n' "$rc"
+  tail -3 "$wiz_bad/json.txt" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# --- Batch: handoff models ---------------------------------------------------
+# Only two of the shipped CLIs publish a catalogue, and the wizard may not guess
+# at the others: `claude models` is a prompt that spends a request. These cases
+# keep discovery inside the adapter, and keep the honest answer honest.
+mod_home="$(mktemp -d)"
+TMPDIRS+=("$mod_home")
+mod_env() {
+  printf '%s\n' "XDG_CACHE_HOME=$mod_home/cache" "XDG_CONFIG_HOME=$mod_home/config" \
+    "HANDOFF_MODELS_TIMEOUT=10" "PATH=$FAKE_BIN:/usr/bin:/bin"
+}
+if env $(mod_env) "$HANDOFF" models --json --worker agy >"$mod_home/agy.json" 2>&1 &&
+  jq -e '.workers[0].source == "listed" and .workers[0].installed == true
+    and (.workers[0].models | length) == 2
+    and .workers[0].models[0].id == "fake-high"
+    and .workers[0].models[0].label == "Fake (High)"' "$mod_home/agy.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "models reads a listing from the CLI that has one"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL models reads a listing from the CLI that has one\n'
+  head -3 "$mod_home/agy.json" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A catalogue moves in weeks: the second call answers from the cache, and
+# --refresh is how a caller asks anyway.
+if env $(mod_env) "$HANDOFF" models --json --worker agy |
+  jq -e '.workers[0].cached == true' >/dev/null 2>&1 &&
+  env $(mod_env) "$HANDOFF" models --json --worker agy --refresh |
+  jq -e '.workers[0].cached == false and .workers[0].source == "listed"' >/dev/null 2>&1; then
+  printf 'ok   %s\n' "models caches a listing and --refresh ignores the cache"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL models caches a listing and --refresh ignores the cache\n'
+  FAIL=$((FAIL + 1))
+fi
+
+# The four that cannot be asked answer with the way to do it instead. That is an
+# answer, not an error: exit 0, the instructions, and no invented id.
+if env $(mod_env) "$HANDOFF" models --json --worker vibe >"$mod_home/vibe.json" 2>&1 &&
+  jq -e '.workers[0].source == "instructions"
+    and (.workers[0].models | length) == 0
+    and (.workers[0].instructions | test("workers.vibe.default"))' \
+    "$mod_home/vibe.json" >/dev/null 2>&1 &&
+  env $(mod_env) "$HANDOFF" models --worker vibe |
+  grep -qF 'cannot be listed'; then
+  printf 'ok   %s\n' "a CLI with no listing command says how instead"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL a CLI with no listing command says how instead\n'
+  head -3 "$mod_home/vibe.json" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A worker that is not installed is not probed at all, and says which command it
+# would have run.
+mkdir -p "$mod_home/cfg2/handoff"
+printf '{"workers":{"opencode":{"command":"handoff-no-such-cli"}}}\n' \
+  >"$mod_home/cfg2/handoff/config.json"
+if env XDG_CONFIG_HOME="$mod_home/cfg2" XDG_CACHE_HOME="$mod_home/cache2" \
+  PATH="$FAKE_BIN:/usr/bin:/bin" HANDOFF_MODELS_TIMEOUT=10 \
+  "$HANDOFF" models --json --worker opencode >"$mod_home/missing.json" 2>&1 &&
+  jq -e '.workers[0].installed == false and .workers[0].source == "unavailable"
+    and (.workers[0].reason | test("handoff-no-such-cli is not on PATH"))' \
+    "$mod_home/missing.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "models does not probe a CLI that is not installed"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL models does not probe a CLI that is not installed\n'
+  FAIL=$((FAIL + 1))
+fi
+
+set +e
+env $(mod_env) "$HANDOFF" models --worker nope >"$mod_home/nope.txt" 2>&1
+rc=$?
+set -e
+if [[ "$rc" -eq 3 ]] && grep -qF 'no adapter for nope' "$mod_home/nope.txt"; then
+  printf 'ok   %s\n' "models refuses a worker that has no adapter"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL models refuses a worker that has no adapter: exit %s\n' "$rc"
   FAIL=$((FAIL + 1))
 fi
 
@@ -1780,12 +2006,125 @@ set +e
 (cd "$cfg_dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" config add-worker vibe --model m1 >/dev/null 2>&1)
 (cd "$cfg_dir" && "$HANDOFF" config set default_worker vibe >/dev/null 2>&1)
 set -e
-if jq -e '.workers.vibe.model == "m1" and .default_worker == "vibe"' "$cfg_dir/.handoff.json" >/dev/null; then
+if jq -e '.workers.vibe.default == "m1" and .default_worker == "vibe"' "$cfg_dir/.handoff.json" >/dev/null; then
   printf 'ok   %s\n' "config adds a worker and sets the default"
   PASS=$((PASS + 1))
 else
   printf 'FAIL config adds a worker and sets the default\n'
   sed 's/^/    /' "$cfg_dir/.handoff.json"
+  FAIL=$((FAIL + 1))
+fi
+
+# A worker may be configured with several models, and `default` says which one a
+# run picks. `model` was the old name for that key: it is still read, and a write
+# moves it, so an existing config keeps working without a migration step.
+cfg_multi="$(new_repo)"
+(cd "$cfg_multi" && "$HANDOFF" config set workers.agy.models \
+  "alpha, beta/gamma:1, mistral-large" >/dev/null 2>&1)
+(cd "$cfg_multi" && "$HANDOFF" config set workers.agy.default beta/gamma:1 >/dev/null 2>&1)
+if jq -e '.workers.agy.models == ["alpha", "beta/gamma:1", "mistral-large"]
+    and .workers.agy.default == "beta/gamma:1"' \
+  "$cfg_multi/.handoff.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "config writes the model list and default for a worker"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL config writes the model list and default for a worker\n'
+  jq -c '.workers.agy' "$cfg_multi/.handoff.json" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# The old spelling keeps working: a config that says `model` still runs on it,
+# and the first write of `default` moves the file to the one name.
+cfg_legacy="$(new_repo)"
+set_config "$cfg_legacy" '.workers.agy = {"model": "legacy-id"}'
+legacy_model="$(cd "$cfg_legacy" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" status --json |
+  jq -r '.workers[] | select(.name == "agy") | .default_model')"
+(cd "$cfg_legacy" && "$HANDOFF" config set workers.agy.default new-id >/dev/null 2>&1)
+if [[ "$legacy_model" == "legacy-id" ]] &&
+  jq -e '.workers.agy.default == "new-id" and (.workers.agy | has("model") | not)' \
+    "$cfg_legacy/.handoff.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "a config that still says model keeps running, and migrates on write"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL a config that still says model keeps running, and migrates on write\n'
+  jq -c '.workers.agy' "$cfg_legacy/.handoff.json" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# An id is one token: a list that cannot be stored as ids is refused rather than
+# written and puzzled over later.
+set +e
+(cd "$cfg_multi" && "$HANDOFF" config set workers.agy.models "ok, two words" \
+  >"$cfg_multi/bad.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 3 ]] && grep -qF 'not a model id' "$cfg_multi/bad.txt"; then
+  printf 'ok   %s\n' "config refuses a model id that is not one token"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL config refuses a model id that is not one token: exit %s\n' "$rc"
+  sed 's/^/    /' "$cfg_multi/bad.txt"
+  FAIL=$((FAIL + 1))
+fi
+
+# Every configured model is priced, not only the one a run would pick: the table
+# is what tells you which id still has no number.
+(cd "$cfg_multi" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" config --user set \
+  prices.alpha.in 1 >/dev/null 2>&1)
+multi_prices="$(cd "$cfg_multi" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" prices --json 2>/dev/null)"
+if jq -e '([.models[] | select(.model == "alpha")][0].priced == true)
+    and ([.models[] | select(.model == "mistral-large")][0].priced == false)
+    and ([.models[] | select(.model == "beta/gamma:1")][0].priced == false)' \
+  <<<"$multi_prices" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "prices covers every model a worker is configured with"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL prices covers every model a worker is configured with\n'
+  jq -c '[.models[].model]' <<<"$multi_prices" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# status carries the default model and the set, so the interface can offer a
+# switch without a second read of the config.
+if (cd "$cfg_multi" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" status --json) |
+  jq -e '.workers[] | select(.name == "agy")
+    | .default_model == "beta/gamma:1"
+      and .models == ["alpha", "beta/gamma:1", "mistral-large"]' >/dev/null 2>&1; then
+  printf 'ok   %s\n' "status carries the default model and the configured set"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL status carries the default model and the configured set\n'
+  (cd "$cfg_multi" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" status --json) |
+    jq -c '.workers[] | select(.name == "agy") | {default_model, models}' | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# doctor says what it cannot check: the old key name, and a default outside the
+# configured list (a CLI may accept ids it will not list, so it warns).
+cfg_doc="$(new_repo)"
+set_config "$cfg_doc" '.workers.agy = {"model": "old-id", "models": ["a", "b"], "default": "c"}'
+doc_out="$(cd "$cfg_doc" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" doctor 2>&1)"
+if grep -qF 'is the old name for the default model' <<<"$doc_out" &&
+  grep -qF 'not in its .models list' <<<"$doc_out"; then
+  printf 'ok   %s\n' "doctor names the old model key and a default outside the list"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL doctor names the old model key and a default outside the list\n'
+  sed 's/^/    /' <<<"$doc_out" | grep -E 'model|✗' | head -5
+  FAIL=$((FAIL + 1))
+fi
+
+set_config "$cfg_doc" '.workers.agy.models = "not-a-list"'
+set +e
+(cd "$cfg_doc" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" doctor >"$cfg_doc/badlist.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 1 ]] && grep -qF 'must be a list of model ids' "$cfg_doc/badlist.txt"; then
+  printf 'ok   %s\n' "doctor fails a model set that is not a list"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL doctor fails a model set that is not a list: exit %s\n' "$rc"
+  grep -E 'model' "$cfg_doc/badlist.txt" | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi
 

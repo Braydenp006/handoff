@@ -18,6 +18,20 @@ adapter_validate() {
   return 0
 }
 
+# No listing subcommand (`vibe models` starts an interactive session), so the
+# aliases are not readable from here. Vibe refuses an alias it does not know and
+# prints the ones this machine has — before it calls a model, so it costs
+# nothing — and the same aliases sit in its own config.
+adapter_models() {
+  printf '%s\n' \
+    "vibe has no listing subcommand; it takes a model alias (--model <ALIAS>)." \
+    "An alias it does not know is refused with the list it does know, before any" \
+    "request is sent, and the aliases are also in ~/.vibe/config.toml:" \
+    "  handoff config set workers.vibe.default <alias>" \
+    "a model is fixed when a session starts, so it applies to new sessions only."
+  return 1
+}
+
 adapter_args() {
   local prompt="$1" conv="$2"
   # Vibe may count turns over the whole session, so raise the cap by one

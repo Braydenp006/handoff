@@ -6,6 +6,16 @@
 # FAKE_ARGS_FILE (optional) to record the argv of each round.
 set -euo pipefail
 
+# `agy models` is the one discovery call the harness makes. The real CLI prints a
+# progress line first, then id<TAB>label, so this fake does the same and the test
+# proves that line is dropped rather than parsed as a model.
+if [[ "${1:-}" == "models" ]]; then
+  printf 'Fetching available models...\n'
+  printf 'fake-high\tFake (High)\n'
+  printf 'fake-low\tFake (Low)\n'
+  exit 0
+fi
+
 CONV=""
 if [[ -n "${FAKE_ARGS_FILE:-}" ]]; then
   printf '%s\n' "${*//$'\n'/ }" >>"$FAKE_ARGS_FILE"

@@ -387,7 +387,8 @@ cmd_quota() {
     configured=false
     enabled=true
     if [[ "$cfg_valid" == true ]]; then
-      model="$(jq -r --arg w "$name" '.workers[$w].model // empty' "$QuotaCfg")"
+      model="$(jq -r --arg w "$name" \
+        '.workers[$w].default // .workers[$w].model // empty' "$QuotaCfg")"
       command="$(jq -r --arg w "$name" '.workers[$w].command // empty' "$QuotaCfg")"
       [[ "$(jq -r --arg w "$name" '.workers | has($w)' "$QuotaCfg")" == "true" ]] && configured=true
       [[ "$(jq -r --arg w "$name" 'if .workers[$w].enabled == false then "false" else "true" end' "$QuotaCfg")" == "false" ]] && enabled=false

@@ -21,6 +21,17 @@ adapter_validate() {
   return 0
 }
 
+# No listing command (`codex models` is read as a prompt and wants a terminal),
+# and the ids it accepts come from its own config and docs. Say so and stop.
+adapter_models() {
+  printf '%s\n' \
+    "codex has no listing command, so its ids are not readable from here." \
+    "It takes one as -m/--model, or through its own config:" \
+    "  handoff config set workers.codex.default <model>" \
+    "and check it landed: handoff <brief> --model <model> --dry-run"
+  return 1
+}
+
 adapter_args() {
   local prompt="$1" conv="$2"
   local effort=""

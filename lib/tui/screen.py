@@ -417,7 +417,22 @@ class Screen:
             model = self.prompt(f"model for {name} (empty clears): ")
             if model is None:
                 return True
-            self.config_action("set", f"workers.{name}.model", model)
+            self.config_action("set", f"workers.{name}.default", model)
+            return True
+        if key == ord("M"):
+            # Step through the models configured for this worker: a worker often
+            # has several useful ones, and switching should not mean retyping an
+            # id from memory.
+            options = worker.get("models") or []
+            if not options:
+                self.state["message"] = (
+                    f"{name} has no model list yet: set one with "
+                    f"handoff config set workers.{name}.models a,b")
+                return True
+            current = worker.get("default_model") or ""
+            at = options.index(current) if current in options else -1
+            self.config_action("set", f"workers.{name}.default",
+                               options[(at + 1) % len(options)])
             return True
         if key == ord("a"):
             if worker.get("configured"):

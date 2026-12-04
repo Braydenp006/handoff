@@ -107,8 +107,12 @@ prices_config_json() {
     view="$cfg"
   fi
   if [[ -n "$view" ]]; then
-    used="$(jq -c '[(.workers // {}) | to_entries[] | (.value.model // empty)] | unique' \
-      "$view" 2>/dev/null || printf '[]')"
+    # Both spellings, and the whole set: a worker configured with several models
+    # leaves every one of them to be priced, not only the one a run would pick.
+    used="$(jq -c '[
+        ((.workers // {}) | to_entries[] | (.value.default // .value.model // empty)),
+        ((.workers // {}) | to_entries[] | ((.value.models // [])[]))
+      ] | map(select(length > 0)) | unique' "$view" 2>/dev/null || printf '[]')"
   fi
   [[ -f "$cfg" ]] && prices="$(jq -c '.prices // {}' "$cfg" 2>/dev/null || true)"
   [[ -n "$prices" ]] || prices='{}'

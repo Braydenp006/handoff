@@ -13,6 +13,18 @@ from .bench import baseline_fact, sweep_argv
 VIEWS = ["Overview", "Workers", "History", "Run", "Benchmarks", "Settings", "Planned"]
 
 
+def model_cell(worker):
+    """The worker's default model, and how many others are configured beside it.
+
+    A worker often has several useful models (opencode carries its provider in
+    the id, vibe takes an alias), so the cell says +N instead of hiding them.
+    """
+    default = worker.get("default_model") or ""
+    extra = max(0, len(worker.get("models") or []) - (1 if default in (worker.get("models") or []) else 0))
+    text = default or "default"
+    return f"{clip(text, 24)} +{extra}" if extra else clip(text, 24)
+
+
 def view_benchmarks(doc, state=None, width=100):
     """The list of sweeps, then the selected one: pass rate, time, cost, ledger."""
     state = state or {}
@@ -261,7 +273,7 @@ def view_overview(doc, state=None, width=100):
             name,
             worker_state(worker),
             worker.get("provider") or "-",
-            worker.get("model") or "default",
+            model_cell(worker),
             str(stat.get("runs", 0)) if stat else "-",
             f"{stat.get('pass_rate', 0)}%" if stat else "-",
             money(stat.get("cost"), stat.get("cost_known")) if stat else "-",
@@ -348,7 +360,7 @@ def view_workers(doc, state=None, width=100):
             name,
             worker_state(worker),
             worker.get("provider") or "-",
-            worker.get("model") or "default",
+            model_cell(worker),
             str(stat.get("runs", 0)) if stat else "-",
             f"{stat.get('pass_rate', 0)}%" if stat else "-",
             money(stat.get("cost"), stat.get("cost_known")) if stat else "-",
@@ -370,7 +382,8 @@ def view_workers(doc, state=None, width=100):
         ("on PATH", "yes" if worker.get("installed") else "no — install the CLI"),
         ("adapter", "ready" if worker.get("ready", True) else "still a template, will not run"),
         ("provider", worker.get("provider") or "(the adapter's own answer)"),
-        ("model", worker.get("model") or "(adapter default)"),
+        ("default model", worker.get("default_model") or "(the adapter's own)"),
+        ("models", ", ".join(worker.get("models") or []) or "(no list configured)"),
         ("resumes", worker.get("resume") or "no resume flag"),
         ("in config", "yes" if worker.get("configured") else "no — press a to add it"),
         ("enabled", "yes" if worker.get("enabled", True) else "no — a run refuses it"),
@@ -380,7 +393,7 @@ def view_workers(doc, state=None, width=100):
         pairs += [
             ("usage", f"{stat['runs']} run(s) {glyphs()['dot']} {stat['pass_rate']}% passed "
                       f"{glyphs()['dot']} cost {money(stat.get('cost'), stat.get('cost_known'))}"),
-            ("models", ", ".join(sorted({(g.get('model') or '').partition(':')[2]
+            ("models used", ", ".join(sorted({(g.get('model') or '').partition(':')[2]
                                          for g in groups
                                          if (g.get('model') or '').startswith(name + ':')})) or "-"),
         ]
@@ -396,7 +409,7 @@ def view_workers(doc, state=None, width=100):
     lines += ["", S_DIM + "    credentials stay in the worker's own CLI; "
                           "handoff never stores them"]
     lines += [S_DIM + "    d set default · e enable/disable · m set model · "
-                      "a add to config · x remove from config"]
+                      "M next configured model · a add to config · x remove"]
     return lines
 
 

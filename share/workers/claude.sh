@@ -18,6 +18,19 @@ adapter_validate() {
   return 0
 }
 
+# No listing command: `claude models` is not a subcommand, it is a prompt, and it
+# spends a request. The model is picked inside a session with /model, or named
+# with --model, so this adapter says how rather than pretending to know the ids.
+adapter_models() {
+  printf '%s\n' \
+    "claude has no listing command (typing 'claude models' sends a prompt, so" \
+    "handoff does not). In a session, /model shows what this account has and" \
+    "switches to it; from here, name the id you want:" \
+    "  handoff config set workers.claude.default <id>   (passed as --model)" \
+    "and check it landed: handoff <brief> --model <id> --dry-run"
+  return 1
+}
+
 adapter_args() {
   local prompt="$1" conv="$2"
   ARGS=(

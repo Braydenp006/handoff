@@ -43,6 +43,7 @@ Usage: handoff [tui]                 open the management interface (a terminal)
        handoff <task-file> [options]  run one brief
        handoff status [--json]
        handoff quota [--json] [--live] [--local] [--cached] [--refresh] [--worker NAME]
+       handoff models [--worker NAME] [--json] [--refresh]
        handoff prices [--json] [--model NAME] [--tokens IN,OUT] [--cache-read N]
                       [--stale-days N] [--usd]
        handoff benchmark <task-file> [--workers a,b] [--models x,y] [--repeat N]
@@ -78,6 +79,17 @@ Subcommands:
                         ignores a cached reading. A worker with no published
                         source says so rather than showing a number. The settings
                         are per machine, not per repo: see `handoff config --user`.
+  models                what model ids each worker offers, or the way to find
+                        them. Only `agy` and `opencode` can be asked: `agy models`
+                        and `opencode models` print their catalogue, which is
+                        cached for a day (--refresh asks again). The other CLIs
+                        publish no list - `claude models` is a prompt that spends
+                        a request, `codex models` wants a terminal, copilot has no
+                        such subcommand - so their adapter prints what to do
+                        instead. A provider that cannot be asked is an answer,
+                        not an error: nothing here invents an id.
+                          --worker NAME     one worker (default: every adapter)
+                          --json            one object: id, label, source, cache
   prices                what a model costs per million tokens, typed by you and
                         stamped with the day you typed it (no vendor page is
                         fetched, and no catalogue is shipped, because nothing
@@ -150,15 +162,19 @@ Subcommands:
                           handoff config --user set quota.mode|quota.ttl <value>
                                        (quota belongs to the account, not to a
                                         repo; a repo may override it)
-                          handoff config add-worker <name> [--model <id>]
-                                     [--command <cli>] [--provider <p>]
-                                     [--effort <level>] [--disabled]
+                          handoff config add-worker <name> [--default <id>]
+                                     [--models a,b] [--command <cli>]
+                                     [--provider <p>] [--effort <level>]
+                                     [--disabled]   (--model is the old name)
                           handoff config remove-worker <name>
                           handoff config enable|disable <name>
                         Keys: default_worker, branch_prefix, timeouts.*,
                         continue.*, warnings.*, preflight.*,
                         quota.mode, quota.ttl (preferably per machine, --user),
-                        workers.<name>.{model,command,provider,effort,
+                        workers.<name>.models (the ids it may run),
+                        workers.<name>.default (the model a run picks; .model is
+                        the old spelling of this key and still accepted),
+                        workers.<name>.{command,provider,effort,
                         max_turns,max_price,enabled}
 
 Options:
@@ -254,6 +270,12 @@ if [[ $# -gt 0 ]]; then
     SUBCOMMAND=quota
     shift
     cmd_quota "$@"
+    exit $?
+    ;;
+  models)
+    SUBCOMMAND=models
+    shift
+    cmd_models "$@"
     exit $?
     ;;
   prices)

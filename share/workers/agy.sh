@@ -15,6 +15,24 @@ adapter_validate() {
   return 0
 }
 
+# The one shipped CLI that publishes its catalogue on demand: `agy models`
+# prints a progress line, then `id<TAB>label` rows. The progress line has no tab
+# and no id shape, so the filter below drops it instead of guessing.
+adapter_models() {
+  local out list
+  out="$("${WORKER_CMD:-agy}" models 2>/dev/null)" &&
+    list="$(awk -F'\t' '$1 ~ /^[A-Za-z0-9][A-Za-z0-9._:\/-]*$/ {
+             printf "%s\t%s\n", $1, (NF > 1 ? $2 : "") }' <<<"$out")"
+  if [[ -n "${list:-}" ]]; then
+    printf '%s\n' "$list"
+    return 0
+  fi
+  printf '%s\n' \
+    "agy lists its models itself: agy models" \
+    "then set one: handoff config set workers.agy.default <id>"
+  return 1
+}
+
 adapter_args() {
   local prompt="$1" conv="$2"
   ARGS=(

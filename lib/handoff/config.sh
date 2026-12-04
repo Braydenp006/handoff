@@ -380,7 +380,8 @@ cmd_config() {
     quota.ttl)
       write_cfg --argjson v "$(number "$value" quota.ttl)" '.quota.ttl = $v'
       ;;
-    workers.*.model | workers.*.command | workers.*.provider | workers.*.effort | \
+    workers.*.models | workers.*.default | workers.*.model | workers.*.command | \
+      workers.*.provider | workers.*.effort | \
       workers.*.max_turns | workers.*.max_price | workers.*.enabled)
       # Three declarations, not one: under `set -u`, `local a=.. b=$a` expands
       # $a while the local is still unset, and the command dies.
@@ -409,6 +410,48 @@ cmd_config() {
           ;;
         esac
         ;;
+      model | default)
+        # The key is `default` (which model this worker uses when a run names
+        # none). It was called `model`, and a config may still say so: the old
+        # spelling is accepted and writes the new one, so a script or an older
+        # TUI keeps working and the file converges on one name.
+        if [[ -z "$value" ]]; then
+          write_cfg --arg w "$name" 'del(.workers[$w].default, .workers[$w].model)'
+        else
+          write_cfg --arg w "$name" --arg v "$value" '
+            .workers = ((.workers // {}) + {($w): (((.workers[$w] // {}) + {default: $v}) | del(.model))})'
+        fi
+        ;;
+      models)
+        # The set to choose from: one worker CLI often has several useful models
+        # (opencode and vibe in particular), and a run picks one with --model.
+        # Comma or space separated, like `forbidden`; empty clears the set.
+        if [[ -z "$value" ]]; then
+          write_cfg --arg w "$name" 'del(.workers[$w].models)'
+        else
+          # Commas separate ids, and nothing else does: a model id is one token,
+          # so "two words" is a typo to refuse rather than three models to guess
+          # at. (Unlike `forbidden`, which takes paths that may contain nothing
+          # but still reads a space as a separator.)
+          local bad="" one
+          local -a ids=()
+          IFS=, read -r -a ids <<<"$value"
+          for one in ${ids[@]+"${ids[@]}"}; do
+            one="${one#"${one%%[![:space:]]*}"}"
+            one="${one%"${one##*[![:space:]]}"}"
+            [[ "$one" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]] || bad="${one:-<empty>}"
+          done
+          [[ -z "$bad" ]] || {
+            echo "error: not a model id: $bad" >&2
+            echo "       an id is one token, with no spaces; separate several with commas" >&2
+            exit 3
+          }
+          write_cfg --arg w "$name" --arg v "$value" '
+            ($v | split(",") | map(gsub("^ +| +$"; ""))
+             | map(select(length > 0))) as $ids
+            | .workers = ((.workers // {}) + {($w): ((.workers[$w] // {}) + {models: $ids})})'
+        fi
+        ;;
       *)
         # An empty value clears the key, so the adapter's own default returns.
         if [[ -z "$value" ]]; then
@@ -431,7 +474,9 @@ cmd_config() {
       echo "             prices.<model>.{in,out,cache_read} (--user, usd per Mtok)," >&2
       echo "             currency.code, currency.per_usd (--user)," >&2
       echo "             credits.<worker|provider>.{monthly_usd,used_usd,reset_day,note}" >&2
-      echo "             workers.<name>.{model,command,provider,effort,max_turns,max_price,enabled}" >&2
+      echo "             workers.<name>.models (ids, comma separated)" >&2
+      echo "             workers.<name>.default (model, also accepted as .model)," >&2
+      echo "             workers.<name>.{command,provider,effort,max_turns,max_price,enabled}" >&2
       exit 3
       ;;
     esac
@@ -443,13 +488,18 @@ cmd_config() {
       echo "error: handoff config add-worker needs a worker name" >&2
       exit 3
     }
-    local name model="" command="" provider="" effort="" enabled=true
+    local name model="" models="" command="" provider="" effort="" enabled=true
     name="$(worker_name "$1")"
     shift
     while [[ $# -gt 0 ]]; do
       case "$1" in
-      --model)
-        model="${2:?--model needs a value}"
+      --default | --model)
+        # --model is the old name for this flag; both write the `default` key.
+        model="${2:?--default needs a value}"
+        shift 2
+        ;;
+      --models)
+        models="${2:?--models needs a comma-separated list}"
         shift 2
         ;;
       --command)
@@ -469,15 +519,19 @@ cmd_config() {
         shift
         ;;
       *)
-        echo "error: add-worker takes --model, --command, --provider, --effort, --disabled (got: $1)" >&2
+        echo "error: add-worker takes --default (--model), --models, --command, --provider, --effort, --disabled (got: $1)" >&2
         exit 3
         ;;
       esac
     done
     local patch
-    patch="$(jq -nc --arg m "$model" --arg c "$command" --arg p "$provider" \
-      --arg e "$effort" --argjson en "$enabled" '
-        (if $m != "" then {model: $m} else {} end)
+    patch="$(jq -nc --arg m "$model" --arg ms "$models" --arg c "$command" \
+      --arg p "$provider" --arg e "$effort" --argjson en "$enabled" '
+        (if $m != "" then {default: $m} else {} end)
+        + (if $ms != ""
+           then {models: ($ms | split(",") | map(gsub("^ +| +$"; ""))
+                          | map(select(length > 0)))}
+           else {} end)
         + (if $c != "" then {command: $c} else {} end)
         + (if $p != "" then {provider: $p} else {} end)
         + (if $e != "" then {effort: $e} else {} end)

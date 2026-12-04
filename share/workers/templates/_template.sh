@@ -26,6 +26,17 @@ adapter_ready=0                   # 0 refuses to run; set 1 once it works
 # MAX_TURNS, MAX_PRICE, SANDBOX, MODEL, EFFORT, WORKER_EXIT (after the round).
 # Functions: adapter_args gets <prompt> and <session-to-resume>.
 
+# Optional: what this CLI offers. Print `<id>` or `<id>\t<label>` per line and
+# return 0, or return 1 with the instructions a person needs instead (most CLIs
+# publish no list). Return 4 / delete this function when you have nothing to say.
+# Only write what you ran yourself: `$cli models` on the wrong CLI spends money.
+adapter_models() {
+  printf '%s\n' \
+    "example has no listing command; name a model yourself:" \
+    "  handoff config set workers.example.default <id>"
+  return 1
+}
+
 adapter_validate() {
   # Refuse combinations the CLI cannot honour, and stay harmless until edited.
   if [[ "${adapter_ready:-0}" -ne 1 ]]; then

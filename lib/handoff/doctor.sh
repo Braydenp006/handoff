@@ -123,6 +123,39 @@ cmd_doctor() {
       record warn "worker: $dw" "disabled in the config; a run refuses it (handoff config enable $dw)"
     fi
 
+    # The model key: `default` names the model a run picks, `models` is the set it
+    # may pick from. `model` is the old spelling and still read, so an existing
+    # config is not broken - but say so once, because everything now writes the
+    # new name.
+    local legacy bad_ids adrift
+    legacy="$(jq -r '[(.workers // {}) | to_entries[]
+      | select(.value.model != null) | .key] | join(" ")' "$cfg_read")"
+    if [[ -n "$legacy" ]]; then
+      record warn "model key" \
+        "workers.$legacy.model is the old name for the default model; set workers.<name>.default to move it"
+    fi
+    bad_ids="$(jq -r '[(.workers // {}) | to_entries[]
+      | select((.value.models != null)
+               and (((.value.models | type) != "array")
+                    or ((.value.models | map(type) | any(. != "string")))))
+      | .key] | join(" ")' "$cfg_read")"
+    if [[ -n "$bad_ids" ]]; then
+      record fail "model set" "workers.$bad_ids.models must be a list of model ids"
+    else
+      # A model that is not in the configured set is allowed - a CLI may accept
+      # ids it will not list - but then nothing else here can check it, so it is
+      # a warning and never a quiet assumption.
+      adrift="$(jq -r '[(.workers // {}) | to_entries[]
+        | select((.value.models // []) | length > 0)
+        | select((.value.default // .value.model // "") as $d
+                 | ($d != "") and ((.value.models | index($d)) == null))
+        | .key] | join(" ")' "$cfg_read")"
+      if [[ -n "$adrift" ]]; then
+        record warn "model default" \
+          "workers.$adrift.default is not in its .models list (custom, so unverified)"
+      fi
+    fi
+
     wcmd=""
     if [[ -n "$dw" ]]; then
       wcmd="$(jq -r --arg w "$dw" '.workers[$w].command // empty' "$cfg_read")"

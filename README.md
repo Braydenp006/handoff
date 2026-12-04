@@ -133,7 +133,8 @@ log is one keypress away in History.
 | --- | --- | --- |
 | `d` | make it the default worker | `handoff config set default_worker <name>` |
 | `e` | enable / disable it (a disabled worker is refused by a run) | `handoff config enable\|disable <name>` |
-| `m` | set or clear its model | `handoff config set workers.<name>.model <value>` |
+| `m` | set or clear its default model | `handoff config set workers.<name>.default <value>` |
+| `M` | switch to the next model in its list | `handoff config set workers.<name>.default <id>` |
 | `a` | add it to the config | `handoff config add-worker <name>` |
 | `x` ×2 | remove it from the config (the adapter file stays) | `handoff config remove-worker <name>` |
 
@@ -231,21 +232,45 @@ handoff doctor   # check everything a run assumes, in one pass
 ```
 
 The seven steps are what this machine has, where claude code is, which worker
-CLIs to use (and each one's model), how a run behaves, what each allowance is,
-which paths a worker may never write, and a check of the result:
+CLIs to use and their models, how a run behaves, what each allowance is, which
+paths a worker may never write, and a check of the result.
+
+The model question is answered from `handoff models`. `agy` and `opencode`
+publish a catalogue, so the wizard prints it and you pick by number — several
+ids if you want them, then which one is the default. The other CLIs have no
+listing command (`claude models` is a prompt that spends a request), so their
+adapter prints how to choose one there and the wizard takes the ids you type.
+Either way the answer is written through `handoff config`, which is what the
+wizard shows:
 
 ```text
  3/7  workers
   a worker is a CLI that does the edit. One adapter ships per provider;
   only the ones on PATH are offered here.
 
-  use agy? [Y/n]:   model for agy (empty = the CLI's own default): [pro]
+  use agy? [Y/n]:     agy offers 4 model(s):
+      1. gemini-4-hydrogen-high
+      2. gemini-4-hydrogen-xhigh
+      3. gemini-4-hydrogen-medium
+      4. gemini-4-hydrogen-low
+
+  models to use for agy (numbers or all): 1,2
+    which one should a run use by default?
+      1. gemini-4-hydrogen-high
+      2. gemini-4-hydrogen-xhigh
+  default model for agy (number, empty = 1 = gemini-4-hydrogen-high): 2
 
   agy keeps its allowance in its own /usage and writes no number down.
   antigravity-usage (npm, MIT) reads the same account; without it agy's
   quota row says why it has no figure.
   install antigravity-usage now (npm install -g)? [y/N]: n
-  use claude? [Y/n]:
+  use claude? [Y/n]: y
+    handoff cannot ask claude for its models. Its adapter says how:
+      claude has no listing command (typing 'claude models' sends a prompt, so
+      handoff does not). In a session, /model shows what this account has and
+      switches to it; from here, name the id you want:
+        handoff config set workers.claude.default <id>   (passed as --model)
+  model ids for claude, comma separated (empty = the CLI's own default): claude-opus-5-5
 ```
 
 Three rules hold it together. **Every answer is written as you give it**, through
@@ -373,7 +398,8 @@ worker screen calls these, and nothing else writes the config:
 ```bash
 handoff config                                  # show it
 handoff config set default_worker vibe          # one dotted key at a time
-handoff config set workers.vibe.model glm-5     # (an empty value clears it)
+handoff config set workers.vibe.default glm-5   # (an empty value clears it)
+handoff config set workers.vibe.models glm-5,mistral-large-4-0,ministral-14b-latest
 handoff config add-worker opencode --model zai/glm-5-3#high
 handoff config enable vibe | handoff config disable vibe
 handoff config remove-worker codex              # the adapter file stays
@@ -432,6 +458,15 @@ are priced). `handoff report [--json]` is the run log, `handoff prices [--json]`
 the typed price table. `--dry-run` resolves the config and prints the plan
 without spending quota.
 `--json` works with `--dry-run` too.
+
+`handoff models [--worker NAME] [--json] [--refresh]` says what model ids a
+worker CLI offers, or how to find them. Only `agy` and `opencode` publish a
+catalogue (`agy models`, `opencode models`), which is cached for a day; the
+others have no listing command — `claude models` is a prompt that spends a
+request, `codex models` wants a terminal, copilot has no such subcommand — so
+their adapter prints the command that sets the model instead. Nothing here
+invents an id, no model list is shipped, and a provider that cannot be asked is
+an answer rather than an error.
 
 `--continue-rounds 2` resumes a worker that stopped at a turn or time cap, in
 the same session, up to two extra rounds. `--continue-budget` caps the total
@@ -813,7 +848,7 @@ and a repo's `.handoff.json` overrides any of them key by key:
 
 | machine file (`config --user`) | repo file (`.handoff.json`) |
 | --- | --- |
-| `default_worker`, `workers.*` (command, model, effort, max_turns, max_price, enabled) | `forbidden`, `refuse_if_exists`, `allow_refuse_env` |
+| `default_worker`, `workers.*` (command, default, models, effort, max_turns, max_price, enabled) | `forbidden`, `refuse_if_exists`, `allow_refuse_env` |
 | `timeouts.*`, `continue.*`, `warnings.*`, `preflight.*` | `branch_prefix`, `worker_card` |
 | `quota.*`, `credits.*` | `quota.*` and `workers.*` as deliberate overrides |
 

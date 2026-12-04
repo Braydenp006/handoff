@@ -28,6 +28,22 @@ adapter_validate() {
   return 0
 }
 
+# `opencode models` prints one `provider/model` per line and nothing else, so
+# the id is the whole line: no separate label to show.
+adapter_models() {
+  local list
+  list="$("${WORKER_CMD:-opencode}" models 2>/dev/null |
+    awk 'NF == 1 && $1 ~ /^[A-Za-z0-9][A-Za-z0-9._:\/-]*$/ { print $1 }')"
+  if [[ -n "${list:-}" ]]; then
+    printf '%s\n' "$list"
+    return 0
+  fi
+  printf '%s\n' \
+    "opencode lists its models itself: opencode models" \
+    "then set one: handoff config set workers.opencode.default provider/model"
+  return 1
+}
+
 adapter_args() {
   local prompt="$1" conv="$2"
   ARGS=("$WORKER_CMD" run "$prompt" --format json --auto)

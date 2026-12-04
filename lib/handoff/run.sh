@@ -90,7 +90,10 @@ command -v "$WORKER_CMD" >/dev/null || {
 }
 
 if [[ "$MODEL_SET" -eq 0 ]]; then
-  MODEL="$(jq -r --arg w "$WORKER" '.workers[$w].model // empty' "$CONFIG_READ")"
+  # `default` is the key; `model` is what it was called, still read so an
+  # existing config keeps working without a migration step.
+  MODEL="$(jq -r --arg w "$WORKER" \
+    '.workers[$w].default // .workers[$w].model // empty' "$CONFIG_READ")"
 fi
 # What we asked for, versus what the worker says it used: they differ when the
 # CLI resolves an alias, and only the pair makes a cost comparison honest.
