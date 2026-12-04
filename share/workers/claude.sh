@@ -31,6 +31,21 @@ adapter_models() {
   return 1
 }
 
+# The aliases and the ids the family was known to take when this was written.
+# A built-in list, not a reading: `claude models` is a prompt that spends a
+# request, so the ids cannot be checked from here and may be out of date.
+adapter_known_models() {
+  printf '%s\t%s\n' \
+    fable "alias: latest Fable" \
+    opus "alias: latest Opus" \
+    sonnet "alias: latest Sonnet" \
+    haiku "alias: latest Haiku" \
+    claude-fable-5-2 "Claude Fable 5.2" \
+    claude-opus-5-5 "Claude Opus 5.5" \
+    claude-sonnet-5-5 "Claude Sonnet 5.5" \
+    claude-haiku-5-5 "Claude Haiku 5.5"
+}
+
 adapter_args() {
   local prompt="$1" conv="$2"
   ARGS=(

@@ -29,6 +29,12 @@ adapter_models() {
   return 1
 }
 
+# `auto` is the one id worth writing down: it is not a name we invented, it is
+# what copilot accepts when it should choose per task.
+adapter_known_models() {
+  printf '%s\t%s\n' auto "Copilot picks per task"
+}
+
 adapter_args() {
   local prompt="$1" conv="$2"
   ARGS=(

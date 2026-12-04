@@ -20,11 +20,11 @@ MODELS_FAILURE_TTL=300      # a failure is remembered for five minutes, not a da
 # Run one adapter's hook out of process, under timeout, with the worker's own
 # command name available to it. Exit code 4 means the adapter has no such hook:
 # a stated gap, not a failure (the same convention as quota_hook).
-models_hook() { # <adapter file> <command> <seconds>
+models_hook() { # <adapter file> <command> <seconds> [hook name]
   WORKER_CMD="$2" timeout "$3" bash -c '
     source "$1" >/dev/null 2>&1 || exit 3
-    declare -F adapter_models >/dev/null 2>&1 || exit 4
-    adapter_models' handoff-models "$1"
+    declare -F "$2" >/dev/null 2>&1 || exit 4
+    "$2"' handoff-models "$1" "${4:-adapter_models}"
 }
 
 # models_entry: one worker as JSON. Reads the cache unless refreshing, and only
@@ -32,7 +32,7 @@ models_hook() { # <adapter file> <command> <seconds>
 # nothing to repeat).
 models_entry() { # <name> <adapter file> <command> <configured model> <refresh 0|1>
   local name="$1" file="$2" cmd="$3" model="$4" refresh="$5"
-  local provider entry="" rc=0 out="" err="" epoch at
+  local provider entry="" rc=0 out="" err="" epoch at known=""
 
   provider="$(source "$file" >/dev/null 2>&1; printf '%s' "${adapter_provider:-}")"
   epoch="$(date -u +%s)"
@@ -85,14 +85,21 @@ models_entry() { # <name> <adapter file> <command> <configured model> <refresh 0
          observed_at: $at, observed_epoch: $e}')"
     ;;
   1)
-    entry="$(jq -nc --arg n "$name" --arg p "$provider" --arg c "$cmd" --arg m "$model" \
-      --arg i "$out" --arg r "$why" '
-      {name: $n, provider: (if $p == "" then null else $p end), command: $c,
-       model: (if $m == "" then null else $m end), installed: true,
-       source: "instructions",
-       models: [], instructions: $i,
-       reason: (if $r == "" then null else $r end), observed_at: null,
-       observed_epoch: 0}')"
+    # The CLI cannot be asked, but its adapter may still print the ids its author
+    # knows it takes. That is a built-in list, not a reading: when there is one,
+    # the entry says "known" and the prose says it may be out of date.
+    known="$(models_hook "$file" "$cmd" "$MODELS_TIMEOUT" adapter_known_models 2>/dev/null || true)"
+    entry="$(printf '%s' "$known" | jq -Rn --arg n "$name" --arg p "$provider" \
+      --arg c "$cmd" --arg m "$model" --arg i "$out" --arg r "$why" '
+      [inputs | split("\t")
+       | {id: (.[0] // ""), label: (.[1] // "")}
+       | select(.id | test("^[A-Za-z0-9][A-Za-z0-9._:/-]*$"))] as $models
+      | {name: $n, provider: (if $p == "" then null else $p end), command: $c,
+         model: (if $m == "" then null else $m end), installed: true,
+         source: (if ($models | length) > 0 then "known" else "instructions" end),
+         models: $models, instructions: $i,
+         reason: (if $r == "" then null else $r end), observed_at: null,
+         observed_epoch: 0}')"
     ;;
   4)
     entry="$(jq -nc --arg n "$name" --arg p "$provider" --arg c "$cmd" --arg m "$model" '
@@ -280,6 +287,15 @@ cmd_models() {
          + (if .model then "   default: \(.model)" else "" end)
          + "\n" + ([.models[] | "      " + .id + (if .label == "" then "" else "   " + .label end)
                     + (if .free then "   (free)" else "" end)] | join("\n"))
+       elif .source == "known" then
+         "  ~ \(.name)\(if .provider then "  \(.provider)" else "" end)   "
+         + ((.models | length) | tostring) + " known model(s), may be out of date"
+         + (if .model then "   default: \(.model)" else "" end)
+         + "\n" + ([.models[] | "      " + .id
+                    + (if .label == "" then "" else "   " + .label end)
+                    + (if .free then "   (free)" else "" end)] | join("\n"))
+         + (if (.instructions // "") == "" then ""
+            else "\n" + (.instructions | split("\n") | map("      " + .) | join("\n")) end)
        elif .source == "instructions" then
          "  - \(.name)\(if .provider then "  \(.provider)" else "" end)   cannot be listed"
          + (if .model then "   default: \(.model)" else "" end)

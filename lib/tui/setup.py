@@ -218,6 +218,18 @@ class Setup:
                 if entry.get("source") == "listed":
                     for model in entry.get("models") or []:
                         rows.append(("model", name, model.get("id", "")))
+                elif entry.get("source") == "known":
+                    # A built-in list for a CLI that cannot be asked: the ids its
+                    # author knows it takes, then whatever is already picked and
+                    # missing from it, so a configured id is never unreachable.
+                    rows.append(("instructions", name, ""))
+                    known = [model.get("id", "") for model in entry.get("models") or []]
+                    for model_id in known:
+                        rows.append(("model", name, model_id))
+                    for model_id in self.picked(name):
+                        if model_id and model_id not in known:
+                            rows.append(("model", name, model_id))
+                    rows.append(("ids", name, ""))
                 else:
                     # The instructions say how to find an id; the box under them is
                     # where it goes, so the answer is entered where it is asked for.
@@ -652,6 +664,7 @@ class Setup:
                 source = entry.get("source") or ("asking" if row_name in self.asking else "")
                 label = {
                     "listed": f"{len(entry.get('models') or [])} model(s) from the CLI",
+                    "known": f"{len(entry.get('models') or [])} known model(s) · built in, may be out of date",
                     "instructions": "no listing command",
                     "unavailable": f"not asked: {clip(entry.get('reason') or '', 40)}",
                     "unknown": "the adapter says nothing",

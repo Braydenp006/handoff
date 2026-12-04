@@ -32,6 +32,24 @@ adapter_models() {
   return 1
 }
 
+# Its own cache is the closest thing to a listing: codex writes the models it
+# knows into $CODEX_HOME/models_cache.json, so read the slugs from there. The
+# auto-review helper is not a model a run may choose. With no cache, the ids are
+# a built-in list, and out of date like any list that cannot be checked.
+adapter_known_models() {
+  local cache="${CODEX_HOME:-$HOME/.codex}/models_cache.json"
+  if [[ -f "$cache" ]] && jq -e '(.models | type) == "array"' "$cache" >/dev/null 2>&1; then
+    jq -r '.models[] | select((.slug // "") != "codex-auto-review")
+      | "\(.slug)\t\(.display_name // "")"' "$cache" 2>/dev/null
+    return 0
+  fi
+  printf '%s\t%s\n' \
+    gpt-6-luna "GPT-6-Luna" \
+    gpt-5.6-luna "GPT-5.6-Luna" \
+    gpt-5.6-terra "GPT-5.6-Terra" \
+    gpt-reserve "GPT-Reserve"
+}
+
 adapter_args() {
   local prompt="$1" conv="$2"
   local effort=""
