@@ -13,9 +13,14 @@
 #   test/try-wizard.sh              a fresh sandbox, removed when the wizard exits
 #   test/try-wizard.sh --keep       keep it, and print the paths to poke at
 #   test/try-wizard.sh --repo DIR   use an existing repo (writes DIR/.handoff.json)
-#   test/try-wizard.sh --force      ask every question again, even what is set
+#   test/try-wizard.sh --line       the older line-by-line interview instead of
+#                                   the screen (it asks on stdin, one question at
+#                                   a time; `handoff init --wizard` is the same)
+#   test/try-wizard.sh --force      the line wizard asks everything again, even
+#                                   what is already set (implies --line)
 #
-# It needs a terminal: the wizard reads answers from stdin.
+# It needs a terminal: the screen is curses, and the line wizard reads answers
+# from stdin. q closes the screen; the line wizard ends on its own.
 
 set -euo pipefail
 
@@ -23,19 +28,21 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KEEP=0
 FORCE=""
 REPO=""
+LINE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
   --keep) KEEP=1; shift ;;
   --repo) REPO="${2:?--repo needs a directory}"; shift 2 ;;
-  --force) FORCE="--force"; shift ;;
+  --line) LINE=1; shift ;;
+  --force) FORCE="--force"; LINE=1; shift ;;
   -h | --help)
     awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' \
       "${BASH_SOURCE[0]}"
     exit 0
     ;;
   *)
-    echo "error: try-wizard takes --keep, --repo DIR, --force and --help (got: $1)" >&2
+    echo "error: try-wizard takes --keep, --repo DIR, --line, --force and --help (got: $1)" >&2
     exit 3
     ;;
   esac
@@ -89,8 +96,18 @@ printf 'repo:    %s\n' "$REPO"
 printf 'config:  %s (yours is not touched)\n\n' "$XDG_CONFIG_HOME/handoff/config.json"
 
 cd "$REPO"
-# shellcheck disable=SC2086
-"$ROOT/bin/handoff" init --wizard $FORCE
+if [[ "$LINE" -eq 1 ]] || ! command -v python3 >/dev/null 2>&1 ||
+  [[ ! -x "$ROOT/bin/handoff-tui" ]]; then
+  # The line interview: the same questions as words, and the way in for a
+  # machine with no python3 (the screen needs it).
+  [[ "$LINE" -eq 1 ]] || printf '(no python3 or no handoff-tui here: the line wizard)\n\n'
+  # shellcheck disable=SC2086
+  "$ROOT/bin/handoff" init --wizard $FORCE
+else
+  # What a first run of `handoff` shows: the setup screen, on its own, so q
+  # leaves you back in the shell with the files written behind you.
+  "$ROOT/bin/handoff-tui" --setup
+fi
 
 printf '\nwhat was written:\n'
 for f in "$REPO/.handoff.json" "$XDG_CONFIG_HOME/handoff/config.json"; do

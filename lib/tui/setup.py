@@ -5,6 +5,10 @@ have no screen. This is the same interview for a person at a terminal: the worke
 list is a list, the models are the ids the CLI itself publishes, and nothing is
 written until the review stage is confirmed.
 
+Five stages, not six: environment, workers, models, execution, review. What a run
+may write and how it behaves are one question — the Execution stage holds both,
+one row per setting and one line saying what the selected setting does.
+
 Two rules carry over unchanged from the line version:
 
   * every write is a `handoff config ...` call, so the core stays the only
@@ -13,16 +17,40 @@ Two rules carry over unchanged from the line version:
     runs `doctor`. A required check that fails leaves the configuration written
     and the machine unmarked.
 
+The model catalogues are asked for in the background: `handoff models` is a
+subprocess that may spend its whole timeout, and a form that opens only when the
+slowest CLI has answered is a form that reads as a hang.
+
 This module holds the state machine and its rendering. `screen.py` owns the
 terminal: keys arrive here, and every fact leaves through the `run` callable.
 """
 
 import json
+import threading
 
 from .fmt import table
-from .style import S_BAD, S_DIM, S_HEAD, S_OK, S_STRONG, S_WARN, clip, glyphs
+from .style import S_BAD, S_DIM, S_HEAD, S_OK, S_PICK, S_STRONG, S_WARN, clip, glyphs
 
-STAGES = ("Environment", "Workers", "Models", "Execution", "Safety", "Review")
+STAGES = ("Environment", "Workers", "Models", "Execution", "Review")
+
+# Run behaviour and guardrails, in the order a person thinks about them: who
+# runs, how long, how often, then what no run may touch.
+EXECUTION = (
+    ("default_worker", "default worker",
+     "the worker a run uses when the brief does not name one"),
+    ("timeout", "worker timeout (s)",
+     "how long one round may take before the run calls it a failure"),
+    ("rounds", "resume rounds (0-9)",
+     "how many times a capped worker may be resumed, in the same session"),
+    ("budget", "resume budget (s)",
+     "total worker seconds across those rounds; empty means the worker timeout"),
+    ("forbidden", "a run may never write",
+     "repo-relative prefixes a worker must not change; a diff that touches one fails the run"),
+    ("refuse", "must not exist before a run",
+     "leftovers such as .env: a run refuses to start while one is present"),
+    ("prefix", "branch prefix",
+     "the branch a run creates is this prefix plus the brief's name"),
+)
 
 
 def _facts(doc):
@@ -37,6 +65,7 @@ def _facts(doc):
         "default_worker": text(cfg.get("default_worker")),
         "timeout": text(timeouts.get("worker")),
         "rounds": text(cfg.get("continue_rounds", 0)),
+        "budget": text(cfg.get("continue_budget")),
         "forbidden": " ".join(cfg.get("forbidden") or []),
         "refuse": " ".join(cfg.get("refuse_if_exists") or []),
         "prefix": text(cfg.get("branch_prefix")) or "handoff/",
@@ -69,16 +98,17 @@ class Setup:
         self.enabled = {name: bool(w.get("enabled", True)) for name, w in self.workers.items()}
         self.added = []
         self.changes = {}         # config key -> value, applied on confirm
-        self.models = {}          # name -> `handoff models` object (loaded lazily)
+        self.models = {}          # name -> `handoff models` object, once it answers
+        self.asking = set()       # workers a thread is asking the CLI about now
+        self.shape = None         # what the cursor rows were built from
+        self.typing = None        # {"worker": name, "text": "..."} while a box is open
         self.rows = []            # the flattened list the cursor moves over
         self.retry()
 
     # --- the model catalogues ------------------------------------------------
 
-    def load_models(self, name, refresh=False):
-        """Ask the core what this CLI offers, once per worker."""
-        if name in self.models and not refresh:
-            return self.models[name]
+    def _ask_models(self, name, refresh=False):
+        """The one place that runs `handoff models`; returns its document or None."""
         args = ["models", "--worker", name, "--json"]
         if refresh:
             args.append("--refresh")
@@ -89,10 +119,46 @@ class Setup:
                 doc = json.loads(out)
             except json.JSONDecodeError:
                 doc = None
-        if doc is None:
-            self.message = f"handoff models {name} failed: {clip((err or out).strip(), 70)}"
+        if doc is None and (err or out).strip():
+            self.message = f"handoff models {name}: {clip((err or out).strip(), 70)}"
         self.models[name] = doc
         return doc
+
+    def load_models(self, name, refresh=False):
+        """Ask and wait. A dump has no loop to fall back into; the screen does not
+        use this — `start_models` asks without blocking."""
+        if name in self.models and not refresh:
+            return self.models[name]
+        self.asking.discard(name)
+        return self._ask_models(name, refresh)
+
+    def start_models(self, refresh=False):
+        """Ask every enabled CLI in the background, so the stage opens at once.
+
+        Each answer lands in `models` when it arrives; the loop redraws on its
+        tick, so the list fills in under the cursor instead of holding the whole
+        screen hostage to the slowest subprocess.
+        """
+        for name in self.order:
+            if not self.enabled.get(name) or name in self.asking:
+                continue
+            if name in self.models and not refresh:
+                continue
+            if refresh:
+                self.models.pop(name, None)
+            self.asking.add(name)
+            threading.Thread(target=self._ask_models_quietly, args=(name, refresh),
+                             daemon=True).start()
+
+    def _ask_models_quietly(self, name, refresh):
+        """The thread body: never raises into a background thread's void."""
+        try:
+            self._ask_models(name, refresh)
+        except Exception as exc:                                   # noqa: BLE001
+            self.models[name] = None
+            self.message = f"handoff models {name}: {clip(str(exc), 70)}"
+        finally:
+            self.asking.discard(name)
 
     def catalogue(self, name):
         doc = self.models.get(name) or {}
@@ -142,32 +208,63 @@ class Setup:
                 if not self.enabled.get(name):
                     continue
                 rows.append(("worker", name, ""))
+                if name in self.asking:
+                    rows.append(("waiting", name, ""))
+                    continue
                 entry = self.catalogue(name)
                 if entry.get("source") == "listed":
                     for model in entry.get("models") or []:
                         rows.append(("model", name, model.get("id", "")))
                 else:
-                    rows.append(("hint", name, ""))
+                    # The instructions say how to find an id; the box under them is
+                    # where it goes, so the answer is entered where it is asked for.
+                    rows.append(("instructions", name, ""))
+                    rows.append(("ids", name, ""))
             return rows
         if stage == "Execution":
-            return [("field", "default_worker", ""), ("field", "timeout", ""),
-                    ("field", "rounds", "")]
-        if stage == "Safety":
-            return [("field", "forbidden", ""), ("field", "refuse", ""),
-                    ("field", "prefix", "")]
+            return [("field", field, "") for field, _label, _what in EXECUTION]
         return []
 
-    def retry(self):
+    def retry(self, keep=False):
+        """Rebuild the cursor rows, staying on the same line when it survived."""
+        before = None
+        if keep and self.rows and 0 <= self.index < len(self.rows):
+            before = self.rows[self.index]
         self.rows = self.rows_for_stage()
-        self.index = max(0, min(self.index, len(self.rows) - 1)) if self.rows else 0
+        if before is not None and before in self.rows:
+            self.index = self.rows.index(before)
+        elif self.rows:
+            self.index = max(0, min(self.index, len(self.rows) - 1))
+        else:
+            self.index = 0
 
-    def go(self, stage):
+    def sync(self):
+        """Called before every draw: keep the open stage's rows in step.
+
+        A background answer changes how many rows the Models stage has, and the
+        cursor must not jump when it does.
+        """
+        if STAGES[self.stage] != "Models":
+            return
+        self.start_models()
+        shape = (frozenset(self.asking), tuple(sorted(self.models)))
+        if shape != self.shape:
+            self.shape = shape
+            self.retry(keep=True)
+
+    def go(self, stage, wait=False):
+        """Move to a stage. `wait` asks the CLIs and blocks — a dump needs the
+        answers in the frame it is about to print."""
         self.stage = max(0, min(stage, len(STAGES) - 1))
         self.index = 0
+        self.typing = None
         if STAGES[self.stage] == "Models":
-            for name in self.order:
-                if self.enabled.get(name):
-                    self.load_models(name)
+            if wait:
+                for name in self.order:
+                    if self.enabled.get(name):
+                        self.load_models(name)
+            else:
+                self.start_models()
         self.retry()
 
     # --- keys ----------------------------------------------------------------
@@ -176,6 +273,9 @@ class Setup:
         """One keystroke. Returns True when the screen should redraw."""
         stage = STAGES[self.stage]
         self.message = ""
+
+        if self.typing is not None:
+            return self.type_key(code)
 
         if code in (ord("q"),):
             self.closed = True
@@ -188,6 +288,11 @@ class Setup:
             return True
         if code in (curses_left, curses_right, curses_tab):
             self.go(self.stage + (-1 if code == curses_left else 1))
+            return True
+        if ord("1") <= code <= ord("9"):
+            # The tabs are numbered, so the numbers work; inside a box they are
+            # characters, which is why the typing branch comes first.
+            self.go(min(code - ord("1"), len(STAGES) - 1))
             return True
         if code in (curses_up, ord("k")) and self.rows:
             self.index = max(0, self.index - 1)
@@ -219,16 +324,24 @@ class Setup:
             return True
 
         if stage == "Models":
-            if kind == "worker":
+            if kind in ("worker", "waiting"):
                 if code in (10, 13, curses_enter):
                     self.go(3)
+                elif code == ord("r") and kind == "worker":
+                    # Re-ask this one CLI, still without blocking the screen.
+                    self.models.pop(name, None)
+                    self.start_models()
                 return True
-            if kind == "hint":
-                if code in (ord("t"), 10, 13, curses_enter):
-                    self.type_ids(name)
-                elif code == ord("r"):
-                    self.load_models(name, refresh=True)
-                    self.retry()
+            if kind in ("instructions", "ids"):
+                # The box is the answer: typing at it opens it, seeded with what is
+                # already chosen, so a person can edit rather than retype.
+                if code in (10, 13, curses_enter, ord("t")):
+                    self.open_box(name)
+                elif 32 <= code < 127:
+                    self.open_box(name, chr(code))
+                elif code == ord("r") and kind == "instructions":
+                    self.models.pop(name, None)
+                    self.start_models()
                 return True
             # a model row
             if code in (ord(" "), 10, 13, curses_enter):
@@ -237,17 +350,46 @@ class Setup:
                 self.make_default(name, value)
             return True
 
-        if stage in ("Execution", "Safety"):
-            field = name
-            if stage == "Execution" and field == "default_worker":
+        if stage == "Execution":
+            if name == "default_worker":
                 if code in (ord(" "), 10, 13, curses_enter):
                     self.cycle_default()
-                return True
+                    return True
             if code in (10, 13, curses_enter, ord("e")):
-                self.edit(field)
+                self.edit(name)
             return True
 
         return True
+
+    def open_box(self, name, seed=""):
+        """Open the ids box under a CLI's instructions, holding what is chosen."""
+        self.typing = {"worker": name, "text": ", ".join(self.picked(name)) + seed}
+        self.retry(keep=True)
+
+    def type_key(self, code):
+        text = self.typing["text"]
+        if code in (10, 13, curses_enter):
+            self.commit_ids()
+        elif code == 27:
+            self.typing = None
+        elif code in (curses_backspace, 127, 8):
+            self.typing["text"] = text[:-1]
+        elif 32 <= code < 127:
+            self.typing["text"] = text + chr(code)
+        return True
+
+    def commit_ids(self):
+        """Take the box's answer: ids separated by commas or spaces."""
+        box = self.typing or {}
+        self.typing = None
+        name = box.get("worker") or ""
+        raw = box.get("text") or ""
+        ids = [x for x in raw.replace(",", " ").split() if x]
+        if name not in self.workers:
+            return
+        self.changes[f"workers.{name}.models"] = ",".join(ids)
+        self.changes[f"workers.{name}.default"] = ids[0] if ids else ""
+        self.retry(keep=True)
 
     def cycle_default(self):
         """Step the default worker through the ones that would actually run."""
@@ -260,21 +402,11 @@ class Setup:
         at = usable.index(current) if current in usable else -1
         self.facts["default_worker"] = usable[(at + 1) % len(usable)]
 
-    def type_ids(self, name):
-        """A CLI with no listing command: take the ids the person learned there."""
-        answer = self.ask(f"model ids for {name}, comma separated: ")
-        if not answer:
-            return
-        ids = [x.strip() for x in answer.replace(" ", ",").split(",") if x.strip()]
-        if not ids:
-            return
-        self.changes[f"workers.{name}.models"] = ",".join(ids)
-        self.changes[f"workers.{name}.default"] = ids[0]
-        self.retry()
-
     def edit(self, field):
+        """Ask for one value on the bottom line and keep it if it fits."""
         label = {"timeout": "worker timeout in seconds: ",
                  "rounds": "resume rounds (0-9): ",
+                 "budget": "resume budget in worker seconds (empty = the timeout): ",
                  "forbidden": "paths a worker must never write: ",
                  "refuse": "paths that must not exist before a run: ",
                  "prefix": "branch prefix: "}.get(field, f"{field}: ")
@@ -288,6 +420,9 @@ class Setup:
         elif field == "rounds" and not (answer.isdigit() and int(answer) <= 9):
             self.message = "resume rounds are 0 to 9; not saved"
             self.facts[field] = _facts(self.doc)["rounds"]
+        elif field == "budget" and not answer.isdigit():
+            self.message = "a budget is a whole number of seconds; not saved"
+            self.facts[field] = _facts(self.doc)["budget"]
 
     # --- the plan ------------------------------------------------------------
 
@@ -304,8 +439,9 @@ class Setup:
             if self.enabled.get(name):
                 out.append((["config", "add-worker", name], f"workers.{name} added"))
         for field, key in (("default_worker", "default_worker"), ("timeout", "timeouts.worker"),
-                           ("rounds", "continue.rounds"), ("forbidden", "forbidden"),
-                           ("refuse", "refuse_if_exists"), ("prefix", "branch_prefix")):
+                           ("rounds", "continue.rounds"), ("budget", "continue.budget"),
+                           ("forbidden", "forbidden"), ("refuse", "refuse_if_exists"),
+                           ("prefix", "branch_prefix")):
             value = self.facts.get(field, "")
             if value != _facts(self.doc).get(field, ""):
                 out.append((["config", "set", key, value], f"{key} = {value or '(cleared)'}"))
@@ -346,8 +482,15 @@ class Setup:
 
     # --- rendering -----------------------------------------------------------
 
-    def lines(self, width=100):
-        mark = glyphs()
+    def lines(self, width=100, room=None):
+        """The screen as lines. `room` is how many lines the terminal gives it.
+
+        A stage can be longer than the terminal — opencode alone publishes a
+        couple of dozen ids — so the body is a window around the cursor, with the
+        count of what is above and below. The header, the plan count and the key
+        hints stay put: they are what tells a person where they are.
+        """
+        self.sync()
         out = [""]
         tabs = []
         for i, name in enumerate(STAGES):
@@ -356,7 +499,13 @@ class Setup:
 
         stage = STAGES[self.stage]
         body = getattr(self, f"stage_{stage.lower()}", None)
-        out += [""] + (body(width) if body else [])
+        stage_lines = body(width) if body else []
+        cursor = getattr(self, "cursor_line", 0)
+        if room:
+            # head(2) + the blank under it + the blank above the count + the
+            # count + the hint
+            stage_lines = self.window(stage_lines, cursor, room - 6)
+        out += [""] + stage_lines
         out.append("")
 
         if stage == "Review":
@@ -364,26 +513,69 @@ class Setup:
         else:
             out += self.plan_line(width)
 
-        hint = {
-            "Environment": "enter next · q cancel",
-            "Workers": "space on/off · ↑/↓ move · enter next · esc back · q cancel",
-            "Models": "space pick · d make default · t type ids · r re-ask the CLI · enter next",
-            "Execution": "space cycles the default worker · e edit · enter next",
-            "Safety": "e edit · enter next · esc back",
-            "Review": "enter apply · esc back · q close",
-        }[stage]
-        out.append(S_DIM + "  " + hint)
+        out.append(S_DIM + "  " + self.hint())
         return out
 
+    @staticmethod
+    def window(body, cursor, room):
+        """The slice of `body` that holds the cursor, and how much is left over."""
+        if room <= 0 or len(body) <= room:
+            return body
+        cursor = max(0, min(cursor, len(body) - 1))
+        above = cursor >= room - 1
+        below = len(body) - cursor > room
+        room = max(1, room - (1 if above else 0) - (1 if below else 0))
+        start = max(0, min(cursor - room // 2, len(body) - room))
+        out = list(body[start:start + room])
+        if start:
+            out[0] = S_DIM + f"    … {start} line(s) above"
+        if start + room < len(body):
+            out[-1] = S_DIM + f"    … {len(body) - start - room} line(s) below"
+        return out
+
+    def hint(self):
+        stage = STAGES[self.stage]
+        if self.typing is not None:
+            return "ids, comma separated · enter saves · esc cancels"
+        return {
+            "Environment": "enter next · q cancel",
+            "Workers": "space on/off · ↑/↓ move · enter next · esc back · q cancel",
+            "Models": "space pick · d default · type over a box to name an id · "
+                      "r re-ask the CLI · enter next",
+            "Execution": "↑/↓ move · space cycles the default worker · e edit · enter next",
+            "Review": "enter apply · esc back · q close",
+        }[stage]
+
     def stage_environment(self, width):
+        """What this machine and this repo are — the facts the rest is built on.
+
+        This is where the read-only page lives now: the config file, its state,
+        the display currency, what is priced and what setup still wants. The
+        values a person changes are in Execution, next to what they do; there is
+        no separate settings screen to go and find.
+        """
         doc = self.doc
         checks = (doc.get("diagnostics") or {}).get("checks") or []
         failed = [c for c in checks if c.get("status") == "fail"]
+        cfg = doc.get("config") or {}
+        setup = doc.get("setup") or {}
+        cur = doc.get("currency") or {}
+        code = cur.get("code") or "USD"
+        if cur.get("per_usd"):
+            currency = f"{code} at {cur.get('per_usd')} per USD ({cur.get('source') or 'typed'})"
+        elif code == "USD":
+            currency = "USD (as vendors report it)"
+        else:
+            currency = f"{code}, no rate: amounts stay in USD · handoff currency"
+        needs = [] if setup.get("completed") else (setup.get("needs") or [])
         lines = [
             f"    repo          {doc.get('repo') or '(not a git repository)'}",
-            f"    config        {(doc.get('config') or {}).get('path') or '(none yet)'}",
-            f"    setup         {((doc.get('setup') or {}).get('completed_at') or 'never marked')}",
-            "",
+            f"    config        {cfg.get('path') or '(none yet)'}"
+            + ("" if cfg.get("valid") else "  (no valid config yet)"),
+            f"    setup         {(setup.get('completed_at') or 'never marked')}",
+            f"    currency      {currency}",
+            f"    prices        {(doc.get('prices') or {}).get('priced', 0)} model(s) priced"
+            " · handoff prices",
         ]
         if checks:
             lines.append(f"    doctor        {len(checks) - len([c for c in checks if c.get('status') != 'ok'])} ok"
@@ -392,7 +584,13 @@ class Setup:
                 lines.append(S_BAD + f"    ✗ {check.get('name')}: {clip(check.get('detail', ''), width - 24)}")
         else:
             lines.append("    doctor        not run yet (enter to go on, or d on the main screen)")
+        if needs:
+            lines.append("")
+            lines.append(S_WARN + "    still to do:")
+            for need in needs[:6]:
+                lines.append(S_DIM + "      - " + clip(need, width - 10))
         lines += ["", S_DIM + "    nothing is written until the review stage"]
+        self.cursor_line = 0
         return lines
 
     def stage_workers(self, width):
@@ -413,74 +611,97 @@ class Setup:
                     "resumes" if worker.get("resume") else "no resume",
                     "ready" if worker.get("ready", True) else "template"])),
             ]
-            rows.append(("" if on else S_DIM, cells))
+            # The cursor is the highlight: reverse video, not only a triangle, so
+            # it reads at a glance in a table and inside a submenu alike.
+            rows.append((S_PICK if here else ("" if on else S_DIM), cells))
+        self.cursor_line = 0
         if not self.order:
             return [S_WARN + "    no adapter files found in share/workers/"]
+        # header and rule come first, so the selected row is that much lower.
+        self.cursor_line = 2 + self.index
         return table(["worker", "use", "on PATH", "model", "what it says about itself"],
                      rows, aligns="lllll", width=width)
 
     def stage_models(self, width):
+        self.cursor_line = 0
         if not self.rows:
             return [S_WARN + "    no worker is enabled, so there is nothing to choose"]
-        kind, name, value = self.rows[self.index]
+        mark = glyphs()
         out = []
         for i, (row_kind, row_name, row_value) in enumerate(self.rows):
             here = i == self.index
+            pick = S_PICK if here else ""
+            if here:
+                # The window follows this line, so it must be the line the
+                # cursor actually lands on — including the first line of a block
+                # of instructions, which is several lines tall.
+                self.cursor_line = len(out)
             if row_kind == "worker":
                 entry = self.catalogue(row_name) if row_name in self.models else {}
-                source = entry.get("source") or ""
+                source = entry.get("source") or ("asking" if row_name in self.asking else "")
                 label = {
                     "listed": f"{len(entry.get('models') or [])} model(s) from the CLI",
                     "instructions": "no listing command",
                     "unavailable": f"not asked: {clip(entry.get('reason') or '', 40)}",
                     "unknown": "the adapter says nothing",
+                    "asking": "asking the CLI…",
                 }.get(source, "…")
                 picked = self.picked(row_name)
-                out.append((S_STRONG if here else "") +
-                           (f" {mark_tri()} " if here else "   ") +
+                out.append((pick or S_STRONG) +
+                           (f" {mark['tri']} " if here else "   ") +
                            f"{row_name} · {label} · {len(picked)} chosen")
                 continue
-            if row_kind == "hint":
+            if row_kind == "waiting":
+                continue
+            if row_kind == "instructions":
                 for line in (self.catalogue(row_name).get("instructions") or "").splitlines():
                     out.append(S_DIM + "        " + clip(line, width - 12))
                 continue
+            if row_kind == "ids":
+                box = self.typing if (self.typing or {}).get("worker") == row_name else None
+                text = box["text"] if box else ", ".join(self.picked(row_name))
+                caret = mark["caret"] if box else ""
+                shown = text or "(the CLI's own default)"
+                line = f"      ids [ {shown}{caret} ]"
+                if box:
+                    out.append(pick + clip(line, width - 6))
+                else:
+                    out.append((pick or S_DIM) + clip(line, width - 6))
+                continue
             picked = self.picked(row_name)
             is_default = row_value == self.default_of(row_name)
-            box = "[×]" if row_value in picked else "[ ]"
+            box = f"[{mark['times']}]" if row_value in picked else "[ ]"
             line = f"        {box} {clip(row_value, width - 26)}"
             if is_default:
                 line += "   ← default"
-            out.append((S_OK if is_default else "") + line)
+            out.append((pick or (S_OK if is_default else "")) + line)
         return out
 
     def stage_execution(self, width):
         facts = self.facts
         rows = []
-        for i, (field, label) in enumerate((("default_worker", "default worker"),
-                                            ("timeout", "worker timeout (s)"),
-                                            ("rounds", "resume rounds (0-9)"))):
+        for i, (field, label, _what) in enumerate(EXECUTION):
             here = i == self.index
-            value = facts.get(field) or ("(the CLI's own)" if field == "default_worker" else "-")
-            rows.append(("" if here else S_DIM,
-                         [(f"{mark_tri()} {label}" if here else f"   {label}"), str(value)]))
+            value = facts.get(field) or ("(the CLI's own)" if field == "default_worker" else "(none)")
+            rows.append((S_PICK if here else S_DIM,
+                         [(f"{mark_tri()} {label}" if here else f"   {label}"),
+                          clip(str(value), 40)]))
+        self.cursor_line = 2 + self.index
         out = table(["setting", "value"], rows, aligns="ll", width=width)
+        # What the highlighted setting does, in one line: a table of key names is
+        # not a question a person can answer.
+        field = self._field_at_cursor()
+        what = next((w for f, _l, w in EXECUTION if f == field), "")
+        if what:
+            out.append(S_DIM + "    " + clip(what, width - 6))
         out.append(S_DIM + "    resume rounds only work for a worker that can resume a session")
         return out
 
-    def stage_safety(self, width):
-        facts = self.facts
-        rows = []
-        for i, (field, label) in enumerate((("forbidden", "a run may never write"),
-                                            ("refuse", "must not exist before a run"),
-                                            ("prefix", "branch prefix"))):
-            here = i == self.index
-            rows.append(("" if here else S_DIM,
-                         [(f"{mark_tri()} {label}" if here else f"   {label}"),
-                          clip(facts.get(field) or "(none)", 44)]))
-        out = table(["setting", "value"], rows, aligns="ll", width=width)
-        if not (self.doc.get("repo") or ""):
-            out.append(S_WARN + "    not in a repository: these only mean something per repo")
-        return out
+    def _field_at_cursor(self):
+        if not self.rows:
+            return ""
+        kind, name, _value = self.rows[self.index]
+        return name if kind == "field" else ""
 
     def plan_line(self, width):
         plan = self.planned()
@@ -524,6 +745,7 @@ curses_left = 260
 curses_right = 261
 curses_enter = 343
 curses_tab = 9
+curses_backspace = 263
 
 
 def mark_tri():

@@ -79,7 +79,7 @@ handoff-tui --dump benchmarks           # the sweeps this repo has run
 ```
 
 ```text
- 1 Overview   2 Workers   3 History   4 Run   5 Benchmarks   6 Settings   7 Planned
+ 1 Overview   2 Workers   3 History   4 Run   5 Benchmarks   6 Planned
 
   SYSTEM ──────────────────────────────────────────────────────────────
     repo          /home/you/app                config        valid · default agy
@@ -118,6 +118,11 @@ view renders `handoff status --json`; every action is a CLI call:
 for worker management — `handoff config`, which is the only thing that writes
 `.handoff.json`. Nothing can drift, and `handoff status` stays useful on its own
 for scripts and CI.
+
+There is no settings tab. The facts it showed are in the setup screen's first
+stage (repo, config path, setup state, currency, prices, doctor), and the values
+it let you read are in its Execution stage, next to a line saying what each one
+does — read where you change it, not somewhere else.
 
 **Overview** is the landing screen and carries system, workers, quota and usage
 together, because those are the four things a first look is for. The quota rows
@@ -231,10 +236,25 @@ ends: the screen is a form (lists of workers and model ids, a review stage that
 shows every change before it is written), and the line version asks the same
 questions in words. Neither spends quota.
 
+The form is five stages — environment, workers, models, execution, review —
+drawn as one column centred in the terminal, with the row under the cursor in
+reverse video. Execution holds both how a run behaves and what it may not
+touch, one row per setting with a line saying what the selected one does. On
+the models stage the catalogue is asked for in the background, so the stage
+opens at once and fills in as each CLI answers; a CLI with no listing command
+gets its instructions and a box under them to type the ids into, and they are
+written exactly as `handoff config set workers.<name>.models` would.
+
 ```bash
 handoff init     # the wizard: workers, models, allowances, protected paths
 handoff doctor   # check everything a run assumes, in one pass
 ```
+
+To walk through the wizard without touching this machine's `~/.config/handoff`,
+`test/try-wizard.sh` builds a throwaway repo and points the config, cache and
+state at a directory beside it: `--keep` leaves the sandbox behind so you can
+poke at what was written, and `--line` runs the older interview instead of the
+screen.
 
 The seven steps are what this machine has, where claude code is, which worker
 CLIs to use and their models, how a run behaves, what each allowance is, which

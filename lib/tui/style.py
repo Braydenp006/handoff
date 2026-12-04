@@ -18,8 +18,14 @@ S_HEAD, S_OK, S_BAD, S_WARN, S_DIM, S_STRONG = "\x01\x02\x03\x04\x05\x06"
 S_TIGHT, S_ON, S_OVER, S_WORSE = "\x07\x08\x09\x0a"
 
 
+# Not a colour: the row the cursor is on. The setup screen is a form, and a
+# triangle at the start of a line is not a highlight — this draws the row in
+# reverse, in a table and inside a submenu alike.
+S_PICK = "\x0b"
+
+
 MARKS = (S_HEAD, S_OK, S_BAD, S_WARN, S_DIM, S_STRONG,
-         S_TIGHT, S_ON, S_OVER, S_WORSE)
+         S_TIGHT, S_ON, S_OVER, S_WORSE, S_PICK)
 
 
 # Colour by pace band, not by what is left: which of the two matters depends on
@@ -29,11 +35,11 @@ PACE_MARKS = {"comfortable": S_OK, "tight": S_TIGHT, "on-time": S_ON,
 
 
 UNICODE = {"rule": "─", "sep": "│", "dot": "·", "ell": "…", "tri": "▸",
-           "full": "█", "empty": "░", "times": "×"}
+           "full": "█", "empty": "░", "times": "×", "caret": "▏"}
 
 
 ASCII = {"rule": "-", "sep": "|", "dot": "-", "ell": "...", "tri": ">",
-         "full": "#", "empty": ".", "times": "x"}
+         "full": "#", "empty": ".", "times": "x", "caret": "|"}
 
 
 _ASCII_ONLY = None

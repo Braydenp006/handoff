@@ -127,7 +127,7 @@ Usage:
     handoff-tui <brief>      interactive, with that brief preselected in Run
     handoff-tui --plan BRIEF print the plan Run would ask you to confirm
     handoff-tui --dump VIEW [--width N] [--stage N]
-                             (setup: stage 1..6)
+                             (setup: stage 1..5)
                              print one frame as text (tests, pipes, no TTY)
     handoff-tui --json       print the status object it would render
 
@@ -135,14 +135,14 @@ Usage left is drawn from `handoff quota` (the core, never a guess here): a bar,
 the percentage left and when each window resets, on tab 1 and for the selected
 worker on tab 2.
 
-Every view renders the core, never its own arithmetic: six of them render
+Every view renders the core, never its own arithmetic: five of them render
 `handoff status --json`, and the fifth, Benchmarks, renders
 `handoff benchmark list --json` and `handoff benchmark show --json` — the sweeps
 this repo has run, and the selected one as a matrix of workers × models with pass
 rate, median time, tokens and cost (`-` when the worker reported none), each row
 checked against usage.csv by the core.
 
-Keys: 1-7 or ←/→ switch views · ↑/↓ move · r refresh · d doctor · p prune ·
+Keys: 1-6 or ←/→ switch views · ↑/↓ move · r refresh · d doctor · p prune ·
 ? what is not built. In Run: enter resolves the plan, y runs it. In Workers:
 d default, e enable/disable, m model, a add, x remove from the config. In
 Benchmarks: ↑/↓ picks a sweep, b plans one (choose a brief, enter resolves the

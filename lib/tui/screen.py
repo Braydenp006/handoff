@@ -6,13 +6,17 @@ import os
 import threading
 import time
 
-from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_ON, S_OVER, S_STRONG, S_TIGHT, S_WARN, S_WORSE, clip, plain
+from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_ON, S_OVER, S_PICK, S_STRONG, S_TIGHT, S_WARN, S_WORSE, clip, plain
 from .core import brief_candidates, handoff, handoff_live, plan, status
 from .quota import QUOTA_REFRESH_S
 from .run import busy_label, new_run, run_brief, run_is_busy, start_core
 from .bench import BENCH_REFRESH_S, bench_fetch, new_bench, sweep_argv, sweep_plan, sweep_workers
 from .setup import Setup
 from .views import VIEWS, render
+
+# The setup form is drawn as one centred column of this width at most: wide
+# enough for a model id and its instructions, narrow enough to read as a form.
+SETUP_WIDTH = 92
 
 
 class Screen:
@@ -259,6 +263,10 @@ class Screen:
                 return style.get("on", style.get("warn", 0))
             if mark == S_OVER:
                 return style.get("over", style.get("bad", 0))
+            if mark == S_PICK:
+                # The row the cursor is on: the whole row, so a table and a
+                # submenu highlight the same way.
+                return curses.A_REVERSE | curses.A_BOLD
             if mark == S_WORSE:
                 # The last band is not just red: it is red and insistent, which
                 # is the one shade the eight-colour fold cannot give.
@@ -281,11 +289,20 @@ class Screen:
         setup = self.state.get("setup")
         if setup is not None:
             # The setup screen draws its own stages, list and hints; it is not a
-            # view over status, it is a form.
-            body = setup.lines(cols)
-            for i, line in enumerate(body[: max(1, height - 3)]):
+            # view over status, it is a form. A form reads as one column, so the
+            # body is a fixed-width block centred in the terminal — not stretched
+            # across a wide one, where the eye has to cross the whole screen to
+            # find a value.
+            block = min(cols, SETUP_WIDTH)
+            left = max(0, (cols - block) // 2)
+            # The stage body scrolls inside this: a page of model ids is longer
+            # than a terminal, and a form that silently drops the rest is worse
+            # than one that says how much is left.
+            body = setup.lines(block, room=max(6, height - 3))[: max(1, height - 3)]
+            top = max(1, (height - len(body)) // 2)
+            for i, line in enumerate(body):
                 mark = line[0] if line[:1] in MARKS else ""
-                self.put(1 + i, 0, plain(line), cols, attr_for(mark))
+                self.put(top + i, left, plain(line), block, attr_for(mark))
         elif doc is None:
             if self.state.get("loading"):
                 self.put(2, 2, "reading status…", cols, curses.A_DIM)
@@ -769,6 +786,11 @@ class Screen:
                 return
             if self.state.get("setup") is not None:
                 self.setup_keys(key)
+                if self.state.get("quit"):
+                    # The wizard was the whole job (--setup): leave now, rather
+                    # than drawing an interface frame and waiting for a second
+                    # keystroke to dismiss it.
+                    return
                 continue
             view = VIEWS[self.state["view"]]
             if view == "Workers" and self.worker_keys(key):

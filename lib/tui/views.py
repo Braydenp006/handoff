@@ -11,7 +11,9 @@ from .bench import baseline_fact, sweep_argv
 from .setup import STAGES, Setup
 
 
-VIEWS = ["Overview", "Workers", "History", "Run", "Benchmarks", "Settings", "Planned"]
+# Six views: what this machine reads (Execution, the settings that change
+# things, lives in the setup screen beside the wizard that writes them).
+VIEWS = ["Overview", "Workers", "History", "Run", "Benchmarks", "Planned"]
 
 
 def model_cell(worker):
@@ -255,8 +257,7 @@ def view_overview(doc, state=None, width=100):
     # checks that merely warn (§5: the wizard is resumable, and visible).
     setup = doc.get("setup") or {}
     if not setup.get("completed"):
-        lines.append(S_WARN + "      setup is not finished: press 6 then w, "
-                              "or run handoff init")
+        lines.append(S_WARN + "      setup is not finished: press w, or run handoff init")
         for need in setup.get("needs") or []:
             lines.append(S_DIM + f"        - {need}")
     for check in (diag.get("checks") or []) if diag else []:
@@ -440,63 +441,6 @@ def view_history(doc, state=None, width=100):
     return lines
 
 
-def view_settings(doc, state=None, width=100):
-    cfg = doc.get("config") or {}
-    git = doc.get("git") or {}
-    setup = doc.get("setup") or {}
-    lines = ["", section("settings", width),
-             S_DIM + "    read-only: edit with `handoff config set <key> <value>` "
-                     "or the file, then press r",
-             S_DIM + "    w runs the setup wizard again (handoff init): workers, "
-                     "models, allowances, paths", ""]
-    pairs = [("path", cfg.get("path") or "-")]
-    if cfg.get("valid"):
-        timeouts = cfg.get("timeouts") or {}
-        pairs += [
-            ("default_worker", cfg.get("default_worker") or "-"),
-            ("branch_prefix", cfg.get("branch_prefix") or "-"),
-            ("continue", f"{cfg.get('continue_rounds', 0)} resume round(s), "
-                         f"budget {cfg.get('continue_budget') or '(worker x (rounds+1))'}"),
-            ("timeouts", f"worker {timeouts.get('worker')}s, acceptance {timeouts.get('accept')}s"),
-            ("forbidden", f"{cfg.get('forbidden_count', 0)} path(s)"),
-        ]
-        refuse = cfg.get("refuse_if_exists") or []
-        if refuse:
-            pairs.append(("refuse", " ".join(refuse)))
-    else:
-        pairs.append(("state", "no valid config — handoff init writes one"))
-    cur = doc.get("currency") or {}
-    code = cur.get("code") or "USD"
-    prices = doc.get("prices") or {}
-    if code == "USD":
-        pairs.append(("currency", "USD (as vendors report it)"))
-    elif cur.get("per_usd"):
-        pairs.append(("currency", f"{code} at {cur.get('per_usd')} per USD "
-                                 f"(typed {cur.get('rate_at') or '?'})"))
-    else:
-        pairs.append(("currency", f"{code}, no rate typed: amounts stay in USD"))
-    pairs.append(("prices", f"{prices.get('priced', 0)} model(s) priced"
-                            f" {glyphs()['dot']} handoff prices"))
-    if setup.get("completed"):
-        pairs.append(("setup", f"done {setup.get('completed_at') or ''}".strip()))
-    else:
-        needs = setup.get("needs") or []
-        pairs.append(("setup", "not finished — press w"
-                               + (f", {len(needs)} left" if needs else "")))
-    lines += facts(pairs, width, label=15)
-    for need in ([] if setup.get("completed") else setup.get("needs") or []):
-        lines.append(S_DIM + f"                  - {need}")
-    lines += ["", section("worktrees", width)]
-    worktrees = git.get("worktrees") or []
-    if not worktrees:
-        lines += [S_DIM + "    none"]
-    else:
-        rows = [[wt.get("path") or "-", wt.get("branch") or "-",
-                 "uncommitted work" if wt.get("dirty") else "clean"] for wt in worktrees]
-        lines += table(["path", "branch", "state"], rows, aligns="lll", width=width)
-    return lines
-
-
 def view_planned(doc, state=None, width=100):
     return [
         "",
@@ -524,7 +468,7 @@ def view_planned(doc, state=None, width=100):
         "  antigravity-usage helper installed and logged in; copilot is the one",
         "  stated gap, and a typed credits.* figure covers it.",
         S_DIM + "    The layout is the design's; what is left of the content is",
-        S_DIM + "    above. `handoff init` (or w in Settings) is the wizard, and",
+        S_DIM + "    above. `handoff init` (or w, the setup screen) is the wizard, and",
         S_DIM + "    tab 5 is the benchmark view.",
     ]
 
@@ -605,7 +549,9 @@ def view_setup(doc, state=None, width=100):
     state = state or {}
     stage = max(0, min(int(state.get("setup_stage") or 0), len(STAGES) - 1))
     form = Setup(doc or {}, handoff, lambda label: "")
-    form.go(stage)
+    # wait: a dump has no loop to fall back into, so the model lists must be in
+    # the frame being printed. The screen asks for them in the background.
+    form.go(stage, wait=True)
     return form.lines(width)
 
 
@@ -615,7 +561,6 @@ RENDER = {
     "history": view_history,
     "run": view_run,
     "benchmarks": view_benchmarks,
-    "settings": view_settings,
     "planned": view_planned,
     "setup": view_setup,
 }
