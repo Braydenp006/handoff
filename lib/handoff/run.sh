@@ -799,6 +799,24 @@ spend_record "$REPO_ROOT" "$WORKER" "${PROVIDER_NAME:-unknown}" "${MODEL_USED:-$
   "$RUN_COST" "${TOTAL_TOKENS:-0}" "${ACCEPT_RESULT%% *}"
 }
 
+# accept_summary: the lines of an acceptance log worth reading. When one of
+# them looks like a failure, print the first dozen of those and the log's last
+# line; otherwise the last dozen lines. Nothing for a missing or empty log.
+accept_summary() {
+  local log="$1" hits last
+  [[ -s "$log" ]] || return 0
+  hits="$(grep -E '^FAIL|[Ee]rror|ERROR|Traceback|panic:|[0-9]+ failed' "$log" | sed -n '1,12p' || true)"
+  if [[ -z "$hits" ]]; then
+    tail -12 "$log"
+    return 0
+  fi
+  printf '%s\n' "$hits"
+  last="$(tail -1 "$log")"
+  if ! printf '%s\n' "$hits" | grep -qxF -- "$last"; then
+    printf '%s\n' "$last"
+  fi
+}
+
 # write_report: the report on disk, then prose or JSON, then exit
 write_report() {
 {
@@ -868,7 +886,7 @@ write_report() {
   if [[ "$ACCEPT_EXIT" -ne 0 ]]; then
     printf 'acceptance output (tail):\n'
     if [[ -s "$RUN_DIR/last-accept.log" ]]; then
-      tail -20 "$RUN_DIR/last-accept.log" | sed 's/^/  /'
+      accept_summary "$RUN_DIR/last-accept.log" | sed 's/^/  /'
     else
       printf '  (no output)\n'
     fi
@@ -906,6 +924,12 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
   [[ "$J_COST" =~ ^[0-9]+([.][0-9]+)?$ ]] || J_COST=0
   CHANGED_JSON="$(json_lines ${CHANGED_PATHS:+"$CHANGED_PATHS"})"
   WARNINGS_JSON="$(json_lines "${WARNINGS[@]}")"
+  ACCEPT_SUMMARY=()
+  if [[ "$ACCEPT_EXIT" -ne 0 ]]; then
+    while IFS= read -r line; do ACCEPT_SUMMARY+=("$line"); done \
+      < <(accept_summary "$RUN_DIR/last-accept.log")
+  fi
+  ACCEPT_SUMMARY_JSON="$(json_lines ${ACCEPT_SUMMARY[@]+"${ACCEPT_SUMMARY[@]}"})"
   jq -n \
     --arg verdict "$VERDICT" --argjson exit_code "$EXIT_CODE" --arg reason "$VERDICT_REASON" \
     --arg branch "$BRANCH" --arg worker "$WORKER" --arg model "${MODEL:-default}" \
@@ -916,6 +940,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
     --arg acceptance "$ACCEPT_RESULT" --argjson acceptance_exit "$ACCEPT_EXIT" \
     --arg acceptance_cmd "$ACCEPT" \
     --argjson files_changed "$CHANGED_COUNT" --argjson changed "$CHANGED_JSON" \
+    --argjson acceptance_summary "$ACCEPT_SUMMARY_JSON" \
     --argjson input_tokens "$J_IN" --argjson cache_read_tokens "$J_CACHE" \
     --argjson output_tokens "$J_OUT" --argjson thinking_tokens "$J_THINK" \
     --argjson total_tokens "$J_TOTAL" --argjson duration_s "$J_DURATION" \
@@ -928,7 +953,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       worktree: $worktree, commit: $commit_sha,
       provider: $provider, model_requested: $model_requested, model_used: $model_used,
       worker_status: $worker_status, run_status: $run_status,
-      acceptance: {result: $acceptance, exit_code: $acceptance_exit, command: $acceptance_cmd},
+      acceptance: {result: $acceptance, exit_code: $acceptance_exit, command: $acceptance_cmd,
+                   summary: $acceptance_summary},
       files_changed: $files_changed, changed: $changed,
       tokens: {input: $input_tokens, cache_read: $cache_read_tokens,
                output: $output_tokens, thinking: $thinking_tokens, total: $total_tokens},
