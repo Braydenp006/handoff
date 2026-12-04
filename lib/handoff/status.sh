@@ -182,6 +182,33 @@ cmd_status() {
   version="$(jq -r '.version // "unknown"' "$SHARE_DIR/../.claude-plugin/plugin.json" 2>/dev/null || true)"
   [[ -n "$version" && "$version" != "null" ]] || version="unknown"
 
+  # Runs in progress: every .handoff/runs/*/state.json whose pid is alive. A run
+  # that died leaves its last stage behind, so a dead pid is skipped rather than
+  # listed as running; elapsed_s is the age of the run, not of its stage.
+  local running_tsv="" state_file r_pid r_worker r_model r_branch r_stage r_round
+  local r_started r_elapsed r_now
+  r_now="$(date +%s)"
+  if [[ -n "$repo" ]]; then
+    for state_file in "$repo"/.handoff/runs/*/state.json; do
+      [[ -f "$state_file" ]] || continue
+      IFS=$'\x1f' read -r r_pid r_worker r_model r_branch r_stage r_round r_started < <(
+        jq -r '"\(.pid // 0)\u001f\(.worker // "")\u001f\(.model // "")\u001f\(.branch // "")\u001f\(.stage // "")\u001f\(.round // 0)\u001f\(.started // 0)"' \
+          "$state_file" 2>/dev/null) || continue
+      [[ "$r_pid" =~ ^[0-9]+$ ]] || continue
+      kill -0 "$r_pid" 2>/dev/null || continue
+      r_elapsed=0
+      if [[ "$r_started" =~ ^[0-9]+$ ]]; then r_elapsed=$((r_now - r_started)); fi
+      [[ "$r_elapsed" -ge 0 ]] || r_elapsed=0
+      running_tsv+="${state_file%/state.json}"$'\x1f'"$r_pid"$'\x1f'"$r_worker"$'\x1f'"$r_model"$'\x1f'"$r_branch"$'\x1f'"$r_stage"$'\x1f'"$r_round"$'\x1f'"$r_elapsed"$'\n'
+    done
+  fi
+  local running
+  running="$(printf '%s' "$running_tsv" | jq -Rn '
+    [inputs | select(length > 0) | split("\u001f")
+     | {run: (.[0] | split("/") | last), pid: (.[1] | tonumber),
+        worker: .[2], model: .[3], branch: .[4], stage: .[5],
+        round: (.[6] | tonumber), elapsed_s: (.[7] | tonumber)}]')"
+
   local doc
   doc="$(jq -n \
     --arg version "$version" --arg repo "$repo" \
@@ -189,6 +216,7 @@ cmd_status() {
     --argjson usage "$usage" --argjson diagnostics "$diagnostics" \
     --argjson quota "$quota" --argjson setup "$setup_json" \
     --argjson currency "$currency_json" --argjson prices "$prices_json" \
+    --argjson running "$running" \
     --argjson workers "$(printf '%s' "$workers_tsv" | jq -Rn '
       [inputs | select(length > 0) | split("\u001f")
        | {name: .[0], provider: (.[1] // ""), command: .[2], installed: (.[3] == "true"),
@@ -200,7 +228,7 @@ cmd_status() {
       repo: (if $repo == "" then null else $repo end),
       config: $config, workers: $workers, git: $git,
       usage: $usage, quota: $quota, diagnostics: $diagnostics, setup: $setup,
-      currency: $currency, prices: $prices}')"
+      currency: $currency, prices: $prices, running: $running}')"
 
   if [[ "$json" -eq 1 ]]; then
     printf '%s\n' "$doc"

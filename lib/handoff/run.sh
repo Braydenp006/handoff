@@ -9,6 +9,28 @@ wt_branch() {
   git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null
 }
 
+# mark_stage: what this run is doing, written where a display can read it. It
+# costs no model token: a status screen reads the file and a pid, nothing else.
+mark_stage() {
+  local stage="$1" round="${2:-0}"
+  if [[ "${DRY_RUN:-0}" -eq 1 ]]; then return 0; fi
+  if [[ -z "${RUN_DIR:-}" ]]; then return 0; fi
+  mkdir -p "$RUN_DIR" 2>/dev/null || return 0
+  local now tmp
+  now="$(date +%s)"
+  : "${RUN_STARTED:=$now}"
+  tmp="$RUN_DIR/state.json.tmp"
+  if jq -n --argjson pid "$$" --arg worker "${WORKER:-}" --arg model "${MODEL:-}" \
+    --arg branch "${BRANCH:-}" --arg stage "$stage" --argjson round "$round" \
+    --argjson started "$RUN_STARTED" --argjson stage_started "$now" \
+    '{pid: $pid, worker: $worker, model: $model, branch: $branch,
+      stage: $stage, round: $round, started: $started, stage_started: $stage_started}' \
+    >"$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$RUN_DIR/state.json" 2>/dev/null || rm -f "$tmp"
+  fi
+  return 0
+}
+
 # cap_reason prints the limit that stopped this round, or nothing if the round
 # finished or failed hard. Only turn and time limits are resumable; a quota or
 # a usage error would just fail again.
@@ -512,6 +534,7 @@ while :; do
   if [[ "$REMAINING" -lt "$ROUND_TIMEOUT" ]]; then ROUND_TIMEOUT="$REMAINING"; fi
   [[ "$ROUND_TIMEOUT" -ge 1 ]] || ROUND_TIMEOUT=1
   ROUND_MAX_TURNS=$((MAX_TURNS * ROUND_INDEX))
+  mark_stage worker "$ROUND_INDEX"
   adapter_args "$ROUND_PROMPT" "$ROUND_CONV"
 
   # adapter_parse may read side files the CLI wrote (vibe's export.json), and a
@@ -929,10 +952,16 @@ run_flow() {
   preflight
   prepare_branch
   dry_run_plan
+  # From here the run has a RUN_DIR to write its stage into, and a reader
+  # elsewhere on the machine can see it is in progress and where it got to;
+  # on_exit removes the file however the run ends.
   prepare_worktree
   load_prompt
-  run_rounds
+  run_rounds # marks "worker" with its round
+  mark_stage accept
   assess_run
+  mark_stage commit
   record_commit
+  mark_stage report
   write_report
 }

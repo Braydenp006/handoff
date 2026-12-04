@@ -28,7 +28,9 @@ So cut **steps** first, then **context per step**.
 1. **One test file per feature or batch**, not one long script. A worker opens
    only the file it adds to (about 100 lines), never a 3,000-line suite. A
    shared helper file (`test/lib.sh`, `conftest.py`) holds the fixtures, and
-   every test file sources it.
+   every test file sources it. This repo is the example: `test/lib.sh`,
+   `test/cases/NNN-name.sh`, and `test/run.sh [file…]`. A fixture that two
+   files need goes in `lib.sh`, never in one of the two files.
 2. **Every file can run on its own**: `bash test/savings.sh`,
    `pytest tests/test_savings.py`. That command is the brief's `Acceptance:`.
    The full suite is the reviewer's check at merge time, which costs no model

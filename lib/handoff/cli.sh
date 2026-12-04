@@ -223,6 +223,8 @@ EOF
 on_exit() {
   local rc=$?
   [[ -n "${CFG_MERGED:-}" ]] && rm -f "$CFG_MERGED"
+  # A finished run leaves no state.json: a stale one would read as still going.
+  [[ -n "${RUN_DIR:-}" ]] && rm -f "$RUN_DIR/state.json"
   if [[ -z "$SUBCOMMAND" && "$VERDICT_DONE" -eq 0 && "$rc" -ne 0 ]]; then
     if [[ "$JSON_MODE" -eq 1 ]] && command -v jq >/dev/null 2>&1; then
       jq -n --argjson exit_code "$rc" --arg reason "${VERDICT_REASON:-setup}" \

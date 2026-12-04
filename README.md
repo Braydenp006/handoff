@@ -1038,8 +1038,14 @@ LICENSE                          MIT
 ## Tests
 
 ```bash
-test/run.sh
+test/run.sh                              # every file in test/cases/, in order
+test/run.sh test/cases/070-prices.sh     # one file, on its own
 ```
+
+`test/lib.sh` holds the setup and shared fixtures; each feature has its own file
+in `test/cases/`, and every file passes run on its own as well as in the full
+suite. A new feature gets a new file, so a brief's `Acceptance:` runs that file
+and a worker reads ~100 lines instead of the whole suite (`share/tests.md`).
 
 The tests use fake `agy` and `vibe` binaries on `PATH`; they do not call a real
 model. They cover success, acceptance failure, forbidden scope, forbidden

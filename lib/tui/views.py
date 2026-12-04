@@ -316,6 +316,46 @@ def view_overview(doc, state=None, width=100):
                       f"{totals.get('failed', 0)} failed {glyphs()['dot']} "
                       f"{totals.get('pass_rate', 0)}% {glyphs()['dot']} cost {cost_text}"]
 
+    # The tally is a fact the core already counted; the view only reads it,
+    # never the csv, and wraps it when the terminal is too narrow for one line.
+    savings = usage.get("savings") or {}
+    tally = savings.get("tokens") or {}
+    delegated_runs = int(tally.get("delegated_runs") or 0)
+    claude_runs = int(tally.get("claude_runs") or 0)
+    if savings and (delegated_runs or claude_runs):
+        label = "saved     "
+        one = (f"    {label}{human(tally.get('delegated'))} tokens delegated "
+               f"({delegated_runs} runs) {glyphs()['dot']} "
+               f"{human(tally.get('sent_to_claude'))} sent to claude "
+               f"({claude_runs} runs)")
+        if len(one) <= width:
+            lines.append(one)
+        else:
+            lines += [f"    {label}{human(tally.get('delegated'))} delegated "
+                      f"({delegated_runs} runs)",
+                      f"    {' ' * len(label)}"
+                      f"{human(tally.get('sent_to_claude'))} to claude "
+                      f"({claude_runs} runs)"]
+
+    running = doc.get("running") or []
+    if running:
+        lines += ["", section("running", width)]
+        rows = []
+        for run in running:
+            stage = run.get("stage") or "?"
+            rounds = int(run.get("round") or 0)
+            if rounds > 0:
+                stage = f"{stage} {rounds}"
+            rows.append((S_OK, [
+                clip(run.get("worker") or "-", 14),
+                clip(run.get("model") or "default", 18),
+                clip(stage, 18),
+                seconds(run.get("elapsed_s")),
+                branch_short(run.get("branch") or "-"),
+            ]))
+        lines += table(["worker", "model", "stage", "took", "branch"],
+                       rows, aligns="lllrl", width=width)
+
     recent = usage.get("recent") or []
     if recent:
         lines += ["", section("recent", width)]
@@ -449,14 +489,11 @@ def view_planned(doc, state=None, width=100):
         "",
         "  Marketplace     discover and add workers. Today: drop a file in",
         "                  share/workers/, then `handoff config add-worker`.",
-        "  Savings         the measured half is built: with claude in a sweep,",
-        "                  tab 5 shows what each row saved against claude's own",
-        "                  reported cost for the same brief. The price table is",
-        "                  built too (`handoff prices`: typed USD per Mtok, stamped",
-        "                  with its date, in your own currency). What is left is",
-        "                  the estimate that table enables - what claude would",
-        "                  have cost - and the running tally in money and claude",
-        "                  tokens. Both are specified in docs/savingsnext.md.",
+        "  Savings         built: the overview counts the tokens delegated to",
+        "                  other workers and those sent to claude, and tab 5's",
+        "                  saved column estimates (~$) a side with no reported",
+        "                  cost from the typed price table. Still to come: the",
+        "                  running money tally. docs/savingsnext.md §2.",
         "  Recommend       pick a worker for a task by what it has measured. The",
         "                  benchmark data exists (tab 5); nothing reads it back into",
         "                  default_worker yet, and one sweep is not evidence.",
