@@ -3682,5 +3682,78 @@ else
   printf 'skip tui pty tests (no script(1))\n'
 fi
 
+# --- Batch: handoff-report token tally ---------------------------------------
+# The tally is a fact, not an estimate: tokens a non-claude worker spent are
+# tokens claude never saw. Two claude rows and two delegated rows, one of each
+# on each side of the --since line.
+savings_repo() {
+  local dir
+  dir="$(new_repo)"
+  mkdir -p "$dir/.handoff"
+  cat >"$dir/.handoff/usage.csv" <<'CSV'
+timestamp,branch,model,agy_status,worker_status,duration_s,input_tokens,output_tokens,thinking_tokens,total_tokens,files_changed,acceptance,cache_read_tokens,steps,rounds
+2026-12-01T10:00:00Z,handoff/a,claude:sonnet,SUCCESS,done,100,1000,100,0,2000,3,PASS,500,10,1
+2026-12-01T11:00:00Z,handoff/b,vibe:m1,SUCCESS,done,200,2000,200,0,4000,2,PASS,1000,20,2
+2026-12-02T10:00:00Z,handoff/c,claude:opus,SUCCESS,done,50,500,50,0,1000,1,PASS,0,,1
+2026-12-02T11:00:00Z,handoff/d,agy:m2,SUCCESS,done,70,700,70,0,3000,2,PASS,0,,1
+CSV
+  printf '%s\n' "$dir"
+}
+
+# --since narrows the tally the same way it narrows every other aggregation.
+dir="$(savings_repo)"
+set +e
+savings="$(cd "$dir" && "$ROOT/bin/handoff-report" --since 2026-12-02 --json)"
+rc=$?
+set -e
+if [[ "$rc" -eq 0 ]] && jq -e '
+  .savings.window == "2026-12-02"
+  and .savings.tokens.delegated == 3000 and .savings.tokens.delegated_runs == 1
+  and .savings.tokens.sent_to_claude == 1000 and .savings.tokens.claude_runs == 1' \
+  <<<"$savings" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "report savings honors --since"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL report savings honors --since: exit %s\n' "$rc"
+  sed 's/^/    /' <<<"$savings"
+  FAIL=$((FAIL + 1))
+fi
+
+# Without a window the tally is exactly the non-claude total_tokens, and the
+# prose gains the same two numbers under the totals.
+set +e
+savings="$(cd "$dir" && "$ROOT/bin/handoff-report" --json)"
+prose="$(cd "$dir" && "$ROOT/bin/handoff-report" 2>&1)"
+rc=$?
+set -e
+if [[ "$rc" -eq 0 ]] &&
+  jq -e '.savings.window == null
+    and .savings.tokens == {delegated: 7000, sent_to_claude: 3000,
+      delegated_runs: 2, claude_runs: 2}' <<<"$savings" >/dev/null 2>&1 &&
+  grep -qF "tokens: 7,000 delegated, 3,000 sent to claude" <<<"$prose"; then
+  printf 'ok   %s\n' "report savings counts the non-claude tokens"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL report savings counts the non-claude tokens: exit %s\n' "$rc"
+  sed 's/^/    /' <<<"$savings"
+  sed 's/^/    /' <<<"$prose" | tail -20
+  FAIL=$((FAIL + 1))
+fi
+
+# status embeds the report as .usage, so the TUI reads the same savings object.
+set +e
+(cd "$dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" status --json >"$dir/status.json" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 0 ]] &&
+  [[ "$(jq -c '.usage.savings' "$dir/status.json" 2>/dev/null)" == "$(jq -c '.savings' <<<"$savings")" ]]; then
+  printf 'ok   %s\n' "status usage savings match the report"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL status usage savings match the report: exit %s\n' "$rc"
+  sed 's/^/    /' "$dir/status.json"
+  FAIL=$((FAIL + 1))
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

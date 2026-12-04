@@ -144,6 +144,19 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
         field("rounds"), field("model_used")
     }' "$CSV" | tail -n 50 | tac 2>/dev/null || true)"
 
+  # Tokens claude never saw because a run went to another worker: a fact, not
+  # an estimate, so no prices here. The worker is the model column's prefix.
+  savings_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
+    since != "" && substr(field("timestamp"), 1, 10) < since { next }
+    {
+      w = field("model")
+      sub(/:.*/, "", w)
+      if (w == "claude") { sent += number("total_tokens"); sentr++ }
+      else { deleg += number("total_tokens"); delegr++ }
+    }
+    END { printf "%.0f\t%.0f\t%d\t%d\n", deleg, sent, delegr, sentr }
+  ' "$CSV")"
+
   jq -n --arg since "$SINCE" \
     --argjson groups "$(printf '%s' "$groups_tsv" | jq -Rn '
       [inputs | select(length > 0) | split("\t")
@@ -161,6 +174,10 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
           cost: (.[7] | num), duration_s: (.[8] | num),
           files_changed: (.[9] | num), rounds: ((.[10] | num) // 1),
           model_used: (.[11] // "")}]')" \
+    --argjson savings "$(printf '%s' "$savings_tsv" | jq -Rn '
+      inputs | split("\t")
+      | {delegated: (.[0] | tonumber), sent_to_claude: (.[1] | tonumber),
+         delegated_runs: (.[2] | tonumber), claude_runs: (.[3] | tonumber)}')" \
     '{since: (if $since == "" then null else $since end),
       groups: ($groups | sort_by(-.runs)),
       totals: (($groups | map(.runs) | add // 0) as $r
@@ -169,7 +186,9 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
                   pass_rate: (if $r > 0 then (($p * 100 / $r) | floor) else 0 end)}),
       cost: {known: (($groups | map(select(.cost_known)) | length) > 0),
              total: ($groups | map(.cost) | add // 0)},
-      recent: $recent}'
+      recent: $recent,
+      savings: {window: (if $since == "" then null else $since end),
+        tokens: $savings}}'
   exit 0
 fi
 
@@ -212,6 +231,10 @@ awk -F, -v since="$SINCE" "$AWK_LIB"'
     }
     tok[m, ++ntok[m]] = number("total_tokens")
     dur[m, ++ndur[m]] = number("duration_s")
+    w = field("model")
+    sub(/:.*/, "", w)
+    if (w == "claude") { sent += number("total_tokens"); sentr++ }
+    else { deleg += number("total_tokens"); delegr++ }
   }
   END {
     if (total == 0) {
@@ -253,6 +276,7 @@ awk -F, -v since="$SINCE" "$AWK_LIB"'
       total, totalpass, total - totalpass
     if (total > 0) printf " (%d%%)", int(totalpass * 100 / total + 0.5)
     printf "\n"
+    printf "tokens: %s delegated, %s sent to claude\n", commas(deleg), commas(sent)
   }
 ' "$CSV"
 
