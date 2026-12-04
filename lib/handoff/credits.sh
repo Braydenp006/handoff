@@ -2,16 +2,23 @@
 # credits.sh — the usage ledger, and credits folded into the quota object
 #
 # Sourced by bin/handoff; defines functions only, runs nothing.
-spend_record() { # <repo> <worker> <provider> <model> <cost> <tokens> <acceptance>
-  local dir
+spend_record() { # <repo> <worker> <provider> <model> <cost> <tokens> <acceptance> [in] [out] [cache_read]
+  local dir header old
+  header='timestamp,repo,worker,provider,model,cost_usd,total_tokens,acceptance,input_tokens,output_tokens,cache_read_tokens'
+  old='timestamp,repo,worker,provider,model,cost_usd,total_tokens,acceptance'
   dir="$(dirname "$SPEND_LEDGER")"
   mkdir -p "$dir" 2>/dev/null || return 0
-  [[ -f "$SPEND_LEDGER" ]] || printf '%s\n' \
-    'timestamp,repo,worker,provider,model,cost_usd,total_tokens,acceptance' \
-    >>"$SPEND_LEDGER" 2>/dev/null || return 0
-  printf '%s,%s,%s,%s,%s,%s,%s,%s\n' \
+  if [[ ! -f "$SPEND_LEDGER" ]]; then
+    printf '%s\n' "$header" >>"$SPEND_LEDGER" 2>/dev/null || return 0
+  elif [[ "$(head -1 "$SPEND_LEDGER" 2>/dev/null)" == "$old" ]]; then
+    # Rows are read by column position, so the old rows stay as they are and read
+    # as zero for the three columns added at the end.
+    sed -i "1s/.*/$header/" "$SPEND_LEDGER" 2>/dev/null || true
+  fi
+  printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${1//,/ }" "${2//,/ }" "${3//,/ }" "${4//,/ }" \
-    "${5:-0}" "${6:-0}" "${7//,/ }" >>"$SPEND_LEDGER" 2>/dev/null || true
+    "${5:-0}" "${6:-0}" "${7//,/ }" "${8:-0}" "${9:-0}" "${10:-0}" \
+    >>"$SPEND_LEDGER" 2>/dev/null || true
 }
 
 # The cycle a monthly allowance runs on: reset_day (1 to 28, default 1) is the
