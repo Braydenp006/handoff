@@ -1,0 +1,63 @@
+diff --git a/styles.css b/styles.css
+index 605bcb9..4c77138 100644
+--- a/styles.css
++++ b/styles.css
+@@ -1,43 +1,43 @@
+ .card {
+-  background: #FAFAF7;
+-  border: 1px solid #d8d8d0;
+-  color: #1B1B1F;
++  background: var(--color-paper);
++  border: 1px solid var(--color-line);
++  color: var(--color-ink);
+ }
+ 
+ .card__title {
+-  color: #1b1b1f;
++  color: var(--color-ink);
+   font-size: 1.125rem;
+   font-weight: 600;
+ }
+ 
+ .card__note {
+-  color: #6B6B76;
++  color: var(--color-muted);
+   margin-top: 0.5rem;
+ }
+ 
+ .button {
+-  background: #2F6F4E;
+-  color: #FAFAF7;
++  background: var(--color-brand);
++  color: var(--color-paper);
+   padding: 0.5rem 1rem;
+ }
+ 
+ .button--ghost {
+-  border: 1px solid #2f6f4e;
+-  color: #2F6F4E;
++  border: 1px solid var(--color-brand);
++  color: var(--color-brand);
+   background: none;
+ }
+ 
+ .alert {
+-  background: #B3261E;
+-  color: #fafaf7;
++  background: var(--color-alert);
++  color: var(--color-paper);
+ }
+ 
+ .tag {
+-  border: 1px solid #D8D8D0;
+-  color: #6b6b76;
++  border: 1px solid var(--color-line);
++  color: var(--color-muted);
+ }
+ 
+ .footer {
+-  border-top: 1px solid #d8d8d0;
+-  color: #6B6B76;
++  border-top: 1px solid var(--color-line);
++  color: var(--color-muted);
+ }
