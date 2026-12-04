@@ -296,6 +296,13 @@ def view_benchmarks(doc, state=None, width=100):
     if sweeps:
         lines += [""] + table(["benchmark", "when", "pass", "workers"],
                               sweeps, aligns="llrl", width=width)
+    else:
+        # The presets are rows whatever this repo has swept, so "nothing here
+        # yet" is now a line under them, not a screen that hides them.
+        lines += ["", S_WARN + "    no sweeps yet — press b to plan one",
+                  S_DIM + "    the CLI does it too: handoff benchmark "
+                          "<brief> --workers a,b"]
+        return lines + tail
 
     if detail is None or detail.get("id") != chosen:
         return lines + ["", S_DIM + "    reading the selected sweep…"] + tail

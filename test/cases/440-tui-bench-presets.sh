@@ -31,6 +31,12 @@ if command -v script >/dev/null 2>&1; then
     | .workers.codex = {"enabled": false}
     | .workers.copilot = {"enabled": false}
     | .workers.opencode = {"enabled": false}'
+  # Which category sits under `all` is the shipped set's business, not this
+  # case's: read the order off the dump the first check already took, so a new
+  # category (api, devops, vision) does not silently rewrite this assertion.
+  presets="$(grep -oE '^ +[^()]+ \([0-9]+ benchmark' <<<"$dump_out" \
+    | sed -E 's/^ +//; s/ \([0-9]+ benchmark$//')"
+  first_cat="$(sed -n 2p <<<"$presets")"
   out="$( (printf '5'; sleep 4; printf 'j'; sleep 1; printf '\r'; sleep 2
     printf '\r'; sleep 2; printf 'nq') | \
     PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 60 \
@@ -43,7 +49,7 @@ if command -v script >/dev/null 2>&1; then
   if grep -qE 'all \([0-9]+ benchmark' <<<"$out" &&
     grep -qE 'data \(1 benchmark' <<<"$out" &&
     grep -qF "vibe:default" <<<"$out" &&
-    grep -qF "handoff benchmark --suite bugfix" <<<"$out" &&
+    grep -qF "handoff benchmark --suite $first_cat" <<<"$out" &&
     grep -qF -- "--jobs 3" <<<"$out" &&
     grep -qF "cancelled" <<<"$out" && ! grep -q "Traceback" <<<"$out" &&
     [[ -z "$spent" ]]; then
@@ -68,7 +74,11 @@ if command -v script >/dev/null 2>&1; then
     | .workers.codex = {"enabled": false}
     | .workers.copilot = {"enabled": false}
     | .workers.opencode = {"enabled": false}'
-  out="$( (printf '5'; sleep 4; printf 'jj'; sleep 1; printf '\r'; sleep 2
+  # `data` is one fixture with three fake samples: the cheapest preset to run
+  # for real, wherever the shipped categories have moved it to.
+  data_row="$(grep -nxF data <<<"$presets" | cut -d: -f1)"
+  pages="$(printf '%*s' "$(( ${data_row:-1} - 1 ))" '' | tr ' ' 'j')"
+  out="$( (printf '5'; sleep 4; printf '%s' "$pages"; sleep 1; printf '\r'; sleep 2
     printf '\r'; sleep 1; printf 'y'; sleep 20; printf 'q') | \
     PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 90 \
     script -qec "cd '$run_repo' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
