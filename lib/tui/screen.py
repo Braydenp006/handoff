@@ -10,7 +10,7 @@ from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_ON, S_OVER, S_PICK, S_ST
 from .core import brief_candidates, handoff, handoff_live, plan, status
 from .quota import QUOTA_REFRESH_S
 from .run import busy_label, new_run, run_brief, run_is_busy, start_core
-from .bench import BENCH_REFRESH_S, bench_fetch, model_rows, models_doc, new_bench, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers, tab_rows
+from .bench import BENCH_REFRESH_S, bench_fetch, group_rows, model_rows, models_doc, new_bench, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers, tab_rows
 from .setup import Setup
 from .views import VIEWS, render
 
@@ -692,12 +692,18 @@ class Screen:
         extras and its failure is not worth an error line.
         """
         models = bench.get("models") or {}
+        models_error = ""
         if not models:
             # Short timeout: the listing asks every installed CLI at once, and a
             # picker that waits on a slow one is worse than one with fewer ids.
-            models, _ = models_doc(timeout=15)
+            # One CLI that hangs costs every worker its ids, so the failure is
+            # said out loud (`u` retries) instead of looking like a machine
+            # with one model per worker.
+            models, err = models_doc(timeout=15)
             bench["models"] = models
-        bench.update(stage="picker", preset=preset, pair_index=0,
+            models_error = "" if models else (err or "no ids listed")
+        bench.update(stage="picker", preset=preset, pair_index=0, opened=[],
+                     models_error=models_error,
                      pairs=model_rows(self.state["doc"] or {}, models,
                                       sweep_workers(self.state["doc"])),
                      suite=preset, suite_models=[], suite_dry=None,
@@ -754,15 +760,39 @@ class Screen:
 
         if stage == "picker":
             pairs = bench.get("pairs") or []
-            index = max(0, min(bench.get("pair_index") or 0, max(0, len(pairs) - 1)))
-            if key in (curses.KEY_DOWN, ord("j")) and pairs:
-                bench["pair_index"] = min(len(pairs) - 1, index + 1)
+            rows = group_rows(pairs, bench.get("opened"))
+            index = max(0, min(bench.get("pair_index") or 0, max(0, len(rows) - 1)))
+            opened = list(bench.get("opened") or [])
+            if key in (curses.KEY_DOWN, ord("j")) and rows:
+                bench["pair_index"] = min(len(rows) - 1, index + 1)
                 return True
-            if key in (curses.KEY_UP, ord("k")) and pairs:
+            if key in (curses.KEY_UP, ord("k")) and rows:
                 bench["pair_index"] = max(0, index - 1)
                 return True
-            if key in (10, 13, curses.KEY_ENTER) and pairs:
-                pair = pairs[index]
+            if key in (curses.KEY_RIGHT, ord("l")) and rows:
+                worker = rows[index].get("worker") or ""
+                if rows[index].get("more") and worker not in opened:
+                    bench["opened"] = opened + [worker]
+                return True
+            if key in (curses.KEY_LEFT, ord("h")) and rows:
+                worker = rows[index].get("worker") or ""
+                if worker in opened:
+                    folded = [name for name in opened if name != worker]
+                    bench["opened"] = folded
+                    after = group_rows(pairs, folded)
+                    bench["pair_index"] = next(
+                        (i for i, row in enumerate(after)
+                         if row.get("head") and row.get("worker") == worker), index)
+                return True
+            if key == ord("u"):
+                # Ask the CLIs again: a listing that timed out once is worth a
+                # second try, and nothing else in this screen can produce ids.
+                bench["models"] = {}
+                bench["models_error"] = ""
+                self.open_picker(bench, bench.get("preset") or "all")
+                return True
+            if key in (10, 13, curses.KEY_ENTER) and rows:
+                pair = rows[index].get("pair") or {}
                 suite = bench.get("preset") or "all"
                 workers = [pair.get("worker") or ""]
                 models = [pair.get("model") or ""]

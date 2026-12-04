@@ -7,7 +7,7 @@ from .core import handoff, plan, plan_lines
 from .fmt import branch_short, delta_money, facts, human, money, seconds, section, section_exact, table, when
 from .quota import doctor_summary, quota_of, quota_section, worker_quota, worker_state, worker_stats
 from .run import new_run, run_log_lines
-from .bench import baseline_fact, suite_argv, sweep_argv, tab_rows
+from .bench import baseline_fact, group_rows, suite_argv, sweep_argv, tab_rows
 from .setup import STAGES, Setup
 
 
@@ -86,21 +86,41 @@ def view_benchmarks(doc, state=None, width=100):
     if stage == "picker":
         preset = bench.get("preset") or "all"
         pairs = bench.get("pairs") or []
+        rows = group_rows(pairs, bench.get("opened"))
         lines = ["", section(f"pick a model for {preset}", width),
                  S_DIM + "    the preset runs 3 samples for the model you pick: "
                          "the core plans it before anything spends", ""]
-        if not pairs:
+        if not rows:
             lines += [S_WARN + "    no worker is installed, ready and enabled; "
                                "tab 2 fixes that"]
         else:
-            index = max(0, min(bench.get("pair_index") or 0, len(pairs) - 1))
+            index = max(0, min(bench.get("pair_index") or 0, len(rows) - 1))
+            # A worker's ids fold under it, but a worker with sixty of them
+            # would push the header off the screen: the window follows the
+            # cursor instead.
+            room = max(4, (state.get("rows") or 20) - 6)
+            total = len(rows)
+            start = max(0, min(index - room // 2, max(0, total - room)))
             lines.append("    worker:model")
-            for i, pair in enumerate(pairs):
+            for i in range(start, min(total, start + room)):
+                row = rows[i]
+                pair = row.get("pair") or {}
                 mark = g["tri"] if i == index else " "
-                lines.append(f"     {mark} {clip(pair.get('label') or '?', 34)} "
-                             f"{g['dot']} {pair.get('provider') or '-'}")
-        lines += ["", S_DIM + "    enter shows the plan (nothing is spent) · "
-                              "esc cancels"]
+                label = clip(pair.get("label") or "?", max(12, width - 16))
+                more = int(row.get("more") or 0)
+                if row.get("head") and more:
+                    label += f" +{more}" if not row.get("open") else f" -{more}"
+                lead = "     " if row.get("head") else "       "
+                lines.append(f"{lead}{mark} {label} {g['dot']} "
+                             f"{pair.get('provider') or '-'}")
+            if total > room:
+                lines.append(S_DIM + f"    {index + 1} of {total} {g['dot']} "
+                                     "↑/↓ moves · enter plans it")
+        if bench.get("models_error"):
+            lines.append(S_WARN + "    ids not listed: "
+                         + clip(bench.get("models_error"), max(10, width - 26)) + " · u retries")
+        lines += ["", S_DIM + "    → or l opens a worker, ← or h folds it · "
+                              "enter shows the plan · esc cancels"]
         return lines
 
     if stage == "suite_confirm":
