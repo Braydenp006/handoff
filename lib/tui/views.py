@@ -322,20 +322,49 @@ def view_overview(doc, state=None, width=100):
     tally = savings.get("tokens") or {}
     delegated_runs = int(tally.get("delegated_runs") or 0)
     claude_runs = int(tally.get("claude_runs") or 0)
+    def runs_text(n):
+        return f"{n} run" if n == 1 else f"{n} runs"
+
     if savings and (delegated_runs or claude_runs):
         label = "saved     "
         one = (f"    {label}{human(tally.get('delegated'))} tokens delegated "
-               f"({delegated_runs} runs) {glyphs()['dot']} "
+               f"({runs_text(delegated_runs)}) {glyphs()['dot']} "
                f"{human(tally.get('sent_to_claude'))} sent to claude "
-               f"({claude_runs} runs)")
+               f"({runs_text(claude_runs)})")
         if len(one) <= width:
             lines.append(one)
         else:
             lines += [f"    {label}{human(tally.get('delegated'))} delegated "
-                      f"({delegated_runs} runs)",
+                      f"({runs_text(delegated_runs)})",
                       f"    {' ' * len(label)}"
                       f"{human(tally.get('sent_to_claude'))} to claude "
-                      f"({claude_runs} runs)"]
+                      f"({runs_text(claude_runs)})"]
+
+    # Under the tally, what it saved in money: the core prices it, the view
+    # only prints that figure, or the reason there is none.
+    saved_money = savings.get("money") if isinstance(savings, dict) else None
+    if isinstance(saved_money, dict):
+        priced_runs = int(saved_money.get("priced_runs") or 0)
+        unpriced_runs = int(saved_money.get("unpriced_runs") or 0)
+        if priced_runs + unpriced_runs > 0:
+            label = "money     "
+            counts = runs_text(priced_runs)
+            if unpriced_runs:
+                counts += f", {unpriced_runs} unpriced"
+            counts = f"({counts})"
+            usd = saved_money.get("usd")
+            baseline = saved_money.get("baseline_model") or "claude"
+            if usd is None:
+                reason = str(saved_money.get("reason") or "not priced")
+                lines.append(clip(f"    {label}n/a - {reason}", width))
+            else:
+                head = f"    {label}~{money(usd)} saved"
+                tail = f"vs {baseline} {counts}"
+                if len(head) + len(tail) + 1 <= width:
+                    lines.append(clip(f"{head} {tail}", width))
+                else:
+                    lines += [clip(head, width),
+                              clip(f"    {' ' * len(label)}{tail}", width)]
 
     running = doc.get("running") or []
     if running:
