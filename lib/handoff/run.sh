@@ -637,6 +637,7 @@ WORKER_STATUS=""
 SUMMARY=""
 TESTS_RUN=""
 UNCERTAINTIES=""
+FINDINGS_JSON='[]'
 FILES_REPORTED=()
 FILES_REPORTED_KNOWN=0
 if [[ -n "$RESPONSE_JSON" ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$RESPONSE_JSON"; then
@@ -644,6 +645,9 @@ if [[ -n "$RESPONSE_JSON" ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$RE
   SUMMARY="$(jq -r '.summary // empty' <<<"$RESPONSE_JSON")"
   TESTS_RUN="$(jq -r '.tests_run // empty' <<<"$RESPONSE_JSON")"
   UNCERTAINTIES="$(jq -r '.uncertainties[]? // empty' <<<"$RESPONSE_JSON")"
+  if jq -e '.findings | type == "array"' >/dev/null 2>&1 <<<"$RESPONSE_JSON"; then
+    FINDINGS_JSON="$(jq -c '.findings' <<<"$RESPONSE_JSON")"
+  fi
   if jq -e 'has("files_changed")' >/dev/null 2>&1 <<<"$RESPONSE_JSON"; then
     FILES_REPORTED_KNOWN=1
     mapfile -t FILES_REPORTED < <(jq -r '.files_changed[]? // empty' <<<"$RESPONSE_JSON")
@@ -952,6 +956,10 @@ write_report() {
       if [[ -n "$line" ]]; then printf '  - %s\n' "$line"; fi
     done <<<"$UNCERTAINTIES"
   fi
+  if [[ "$FINDINGS_JSON" != '[]' ]]; then
+    printf 'findings:\n'
+    jq -r '.[] | "  [\(.severity)] \(.file):\(.line)  \(.claim)"' <<<"$FINDINGS_JSON"
+  fi
   if [[ ${#WARNINGS[@]} -gt 0 ]]; then
     printf 'warnings:\n'
     for w in "${WARNINGS[@]}"; do printf '  - %s\n' "$w"; done
@@ -1021,6 +1029,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
     --argjson total_tokens "$J_TOTAL" --argjson duration_s "$J_DURATION" \
     --argjson steps "$J_STEPS" --argjson cost_usd "$J_COST" \
     --argjson warnings "$WARNINGS_JSON" --arg summary "$SUMMARY" \
+    --argjson findings "$FINDINGS_JSON" \
     --arg conversation "$CONV_ID" --arg report "$REL_RUN/last-report.md" \
     --argjson rounds "$ROUNDS_DONE" \
     '{verdict: $verdict, exit_code: $exit_code, reason: $reason,
@@ -1036,7 +1045,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       tokens: {input: $input_tokens, cache_read: $cache_read_tokens,
                output: $output_tokens, thinking: $thinking_tokens, total: $total_tokens},
       duration_s: $duration_s, steps: $steps, cost_usd: $cost_usd, rounds: $rounds,
-      warnings: $warnings, summary: $summary, conversation: $conversation,
+      warnings: $warnings, summary: $summary, findings: $findings,
+      conversation: $conversation,
       report: $report}'
 else
   cat "$RUN_DIR/last-report.md"
