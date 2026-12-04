@@ -113,6 +113,68 @@ NR == 1 {
 }
 '
 
+# Money the delegation saved: the same tokens on the configured claude model,
+# minus what the run actually cost. A passed, non-claude run inside the window
+# counts; its own cost_usd wins over a price lookup because 0 there is a real
+# cost. Prices come from `handoff prices`, so there is one table, not two.
+money_json() {
+  # shortcut: repo config only, not --user; use handoff config when it can print merged
+  local baseline prices rows
+  baseline="$(jq -r '.workers.claude.default // .workers.claude.model // empty' \
+    "$REPO_ROOT/.handoff.json" 2>/dev/null || true)"
+  prices="$("$(dirname "$0")/handoff" prices --json --usd 2>/dev/null || true)"
+  [[ -n "$prices" ]] || prices='{"models": []}'
+  rows="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
+    since != "" && substr(field("timestamp"), 1, 10) < since { next }
+    {
+      w = field("model"); sub(/:.*/, "", w)
+      if (w == "claude") { next }
+      if (field("acceptance") !~ /^PASS/) { next }
+      m = field("model_used")
+      if (m == "") m = field("model_requested")
+      if (m == "") { m = field("model"); sub(/^[^:]*:/, "", m) }
+      gsub(/\t/, " ", m)
+      printf "%.0f\t%.0f\t%.0f\t%s\t%s\n", number("input_tokens"),
+        number("output_tokens"), number("cache_read_tokens"),
+        field("cost_usd"), m
+    }
+  ' "$CSV")"
+  printf '%s' "$rows" | jq -Rn --argjson prices "$prices" --arg baseline "$baseline" '
+    def price($m): ([$prices.models[]? | select(.model == $m)] | .[0]);
+    def priced($m): (price($m) as $p | $p != null and ($p.priced // false));
+    def cost($m; $in; $out; $cache):
+      price($m) as $p
+      | if $p == null or (($p.priced // false) | not) then null
+        else ($in / 1000000 * ($p.in_usd // 0))
+             + ($out / 1000000 * ($p.out_usd // 0))
+             + (if $p.cache_read_usd == null then 0
+                else $cache / 1000000 * $p.cache_read_usd end)
+        end;
+    def round4: ((. * 10000) | round) / 10000;
+    [inputs | select(length > 0) | split("\t")
+     | {model: .[4], in: (.[0] | tonumber), out: (.[1] | tonumber),
+        cache: (.[2] | tonumber),
+        spent: (if .[3] == "" then null else (.[3] | tonumber) end)}] as $rows
+    | (if $baseline == ""
+       then "no claude model is configured: set workers.claude.default"
+       elif (priced($baseline) | not)
+       then "no price for \($baseline): set it with handoff prices"
+       else "" end) as $reason
+    | ([$rows[] | . as $r
+        | {claude: cost($baseline; $r.in; $r.out; $r.cache),
+           run: (if $r.spent != null then $r.spent
+                 else cost($r.model; $r.in; $r.out; $r.cache) end)}]) as $each
+    | ($each | map(select(.run != null))) as $known
+    | {baseline_model: $baseline,
+       usd: (if $reason != "" then null
+             else (($known | map(.claude - .run) | add // 0) | round4) end),
+       priced_runs: ($known | length),
+       unpriced_runs: (($each | length) - ($known | length)),
+       estimated: true,
+       reason: $reason,
+       runs: ($rows | length)}'
+}
+
 if [[ "$JSON_MODE" -eq 1 ]]; then
   # TSV out of awk, jq for the shape: jq does the escaping, awk does the maths.
   groups_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
@@ -159,7 +221,10 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
 
   # A run that failed its acceptance saved nothing, so it is left out of the
   # delegated tally; claude's spend counts whether or not it passed.
+  money="$(money_json)"
+
   jq -n --arg since "$SINCE" \
+    --argjson money "$money" \
     --argjson groups "$(printf '%s' "$groups_tsv" | jq -Rn '
       [inputs | select(length > 0) | split("\t")
        | {model: .[0], runs: (.[1] | tonumber), passed: (.[2] | tonumber),
@@ -190,7 +255,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
              total: ($groups | map(.cost) | add // 0)},
       recent: $recent,
       savings: {window: (if $since == "" then null else $since end),
-        tokens: $savings}}'
+        tokens: $savings,
+        money: ($money | del(.runs))}}'
   exit 0
 fi
 
@@ -281,6 +347,20 @@ awk -F, -v since="$SINCE" "$AWK_LIB"'
     printf "tokens: %s delegated, %s sent to claude\n", commas(deleg), commas(sent)
   }
 ' "$CSV"
+
+# The same money in a sentence, under the tokens line. It is computed once,
+# above, so the prose and --json cannot disagree about "unpriced".
+money="$(money_json)"
+IFS=$'\t' read -r money_usd money_priced money_unpriced money_runs money_reason < <(
+  jq -r '[.usd, .priced_runs, .unpriced_runs, .runs, .reason] | map(tostring) | @tsv' <<<"$money")
+if [[ "$money_runs" -gt 0 ]]; then
+  if [[ "$money_usd" == "null" ]]; then
+    printf 'money: n/a - %s\n' "$money_reason"
+  else
+    printf 'money: ~$%.2f saved over %d run(s) (%d unpriced)\n' \
+      "$money_usd" "$money_priced" "$money_unpriced"
+  fi
+fi
 
 HAS_COST=0
 head -1 "$CSV" | grep -q 'cost_usd' && HAS_COST=1
