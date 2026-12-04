@@ -106,6 +106,14 @@ Report: files changed, tests run, uncertainties. Do not commit.
     batch (6, 18 and 19 steps: a review fixture, two benchmark fixtures, and
     a TUI action touching two views). Prefer deepseek with a tighter brief.
     Use glm for one hard function, not for a multi-file feature.
+  - `--model zai-glm-5-3-flash` (2026-12-04): 14 steps, 262K tokens for a
+    two-file shell change with a new 115-line test. Cheap enough to use as the
+    probe for an unproven brief. It wrote the happy path and left the failure
+    path wrong (a concurrent sweep's exit code lost to `set -e`, so a failing
+    sample reported a pass), so review its diff as if it had not been tested.
+  - **A brief over about four files does not fit a cheap model at all**: the
+    same day, deepseek hit the 20-turn cap on a five-file TUI feature at 897K
+    tokens with the tests unwritten. Split by file set and by stage instead.
   - Mistral-hosted models cost $0 in money, so Vibe's `--max-price` never
     fires. Turns and time are the only brakes, and the quota is what you
     actually spend.
