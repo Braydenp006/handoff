@@ -1,0 +1,25 @@
+diff --git a/README.md b/README.md
+index 55faee8..1e93f7e 100644
+--- a/README.md
++++ b/README.md
+@@ -8,10 +8,17 @@ a skeleton to copy when you need a script that does a bit more.
+ 
+ Run it from the repository root with bash:
+ 
+-    bash tool.sh
++    bash tool.sh --input note.txt --output note.out.txt
+ 
+-It needs a source file to read and a place to write the result, and it exits
+-with a message on stderr when one of them is missing.
++Options:
++
++- `--input <file>` — the source text file to read. Required.
++- `--output <file>` — where to write the result. Required.
++- `--dry-run` — report what would happen without writing anything.
++- `--verbose` — print each step as it runs.
++- `--limit <n>` — process at most `n` lines, keeping the first `n`.
++
++It exits with a message on stderr when a required option is missing.
+ 
+ ## License
+ 
