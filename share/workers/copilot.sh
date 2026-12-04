@@ -60,13 +60,59 @@ adapter_args() {
   return 0
 }
 
-# No JSON to read: wrap the text so the rest of the harness is unchanged.
+# The printed text has no numbers, but copilot keeps its own session log in
+# ${COPILOT_HOME:-$HOME/.copilot}/session-state/<id>/events.jsonl: session.start
+# names the directory the run worked in, every assistant.turn_start is a step,
+# and session.shutdown carries the token totals per model. A log whose cwd is
+# this worktree is adopted; the text stays the response either way.
 adapter_parse() {
-  local status="ERROR"
+  local status="ERROR" home="" wt="" f="" found="" steps="0" sid="" model="" usage=""
   [[ "${WORKER_EXIT:-1}" -eq 0 ]] && status="SUCCESS"
-  jq -n --rawfile t "$RUN_DIR/last-run.txt" --arg st "$status" \
-    '{status: $st, response: ($t | {status: "done", summary: .[0:1200]} | tojson)}' \
-    >"$RUN_DIR/last-run.json" 2>/dev/null || : >"$RUN_DIR/last-run.json"
+  home="${COPILOT_HOME:-$HOME/.copilot}"
+  wt="${WT_PATH:-$PWD}"
+  # A long-lived $COPILOT_HOME accumulates thousands of logs; the 20 newest are
+  # enough for a run that just finished.
+  while IFS= read -r f; do
+    [[ -f "$f" ]] || continue
+    if head -n 20 "$f" 2>/dev/null | jq -se --arg cwd "$wt" \
+      'any(.[]; .type == "session.start" and (.data.context.cwd // "") == $cwd)' \
+      >/dev/null 2>&1; then
+      found="$f"
+      break
+    fi
+  done < <(ls -t "$home"/session-state/*/events.jsonl 2>/dev/null | head -n 20)
+  if [[ -n "$found" ]]; then
+    steps="$(jq -s '[.[] | select(.type == "assistant.turn_start")] | length' \
+      "$found" 2>/dev/null)" || steps="0"
+    sid="$(jq -sr 'first(.[] | select(.type == "session.start") | .data.sessionId) // ""' \
+      "$found" 2>/dev/null)" || sid=""
+    model="$(jq -sr 'last(.[] | select(.type == "session.shutdown"))
+      | (.data.modelMetrics // {}) | keys_unsorted[0] // ""' "$found" 2>/dev/null)" || model=""
+    # The last shutdown wins; every model in it is summed, missing numbers are 0.
+    usage="$(jq -sc '
+      map(select(.type == "session.shutdown")) | last
+      | (.data.modelMetrics // {})
+      | [.[] | {i: (.usage.inputTokens // 0), o: (.usage.outputTokens // 0),
+                c: (.usage.cacheReadTokens // 0), r: (.usage.reasoningTokens // 0)}] as $m
+      | {input_tokens: (($m | map(.i) | add) // 0),
+         cache_read_tokens: (($m | map(.c) | add) // 0),
+         output_tokens: (($m | map(.o) | add) // 0),
+         thinking_tokens: (($m | map(.r) | add) // 0)}
+      | . + {total_tokens: (.input_tokens + .output_tokens)}
+    ' "$found" 2>/dev/null)" || usage=""
+  fi
+  if [[ -n "$found" && -n "$usage" ]]; then
+    jq -n --rawfile t "$RUN_DIR/last-run.txt" --arg st "$status" \
+      --argjson u "$usage" --arg steps "${steps:-0}" --arg sid "$sid" --arg m "$model" \
+      '{status: $st, response: ($t | {status: "done", summary: .[0:1200]} | tojson),
+        usage: $u, steps: ($steps | tonumber? // 0),
+        conversation_id: $sid, model_used: $m}' \
+      >"$RUN_DIR/last-run.json" 2>/dev/null || : >"$RUN_DIR/last-run.json"
+  else
+    jq -n --rawfile t "$RUN_DIR/last-run.txt" --arg st "$status" \
+      '{status: $st, response: ($t | {status: "done", summary: .[0:1200]} | tojson)}' \
+      >"$RUN_DIR/last-run.json" 2>/dev/null || : >"$RUN_DIR/last-run.json"
+  fi
   return 0
 }
 
