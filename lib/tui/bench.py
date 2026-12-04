@@ -54,6 +54,8 @@ def new_bench(initial=""):
         "thread": None, "stage": "browse", "briefs": brief_candidates(initial),
         "index": 0, "brief": "", "plan": None, "plan_error": "",
         "workers": [], "run": None,
+        "suites": [], "suite_index": 0, "suite": "all",
+        "suite_dry": None, "suite_error": "",
     }
 
 
@@ -74,6 +76,43 @@ def sweep_workers(doc):
         if name:
             names.append(name)
     return names
+
+
+def suite_list():
+    """The shipped baseline suites: category, name and difficulty only."""
+    code, out, err = handoff("benchmark", "suites", "--json", timeout=120)
+    if code != 0 or not out.strip():
+        return []
+    try:
+        doc = json.loads(out)
+    except json.JSONDecodeError:
+        return []
+    return doc if isinstance(doc, list) else []
+
+
+def suite_rows(suites):
+    """'all' first, then each category with how many benchmarks it carries."""
+    counts = {}
+    for suite in suites or []:
+        category = suite.get("category") or "?"
+        counts[category] = counts.get(category, 0) + 1
+    return [("all", len(suites or []))] + list(counts.items())
+
+
+def suite_argv(suite, workers):
+    """The command the suite confirmation shows, and the one that runs."""
+    argv = ["benchmark", "--suite", suite]
+    if workers:
+        argv += ["--workers", ",".join(workers)]
+    return argv
+
+
+def suite_plan(suite, workers):
+    """The core's own dry run, kept as its output lines: a typo costs nothing."""
+    code, out, err = handoff(*suite_argv(suite, workers), "--dry-run", timeout=120)
+    if code != 0:
+        return None, (err.strip() or out.strip() or f"handoff exited {code}")
+    return out.splitlines(), None
 
 
 def sweep_argv(brief, workers):

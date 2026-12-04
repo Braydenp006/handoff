@@ -10,7 +10,7 @@ from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_ON, S_OVER, S_PICK, S_ST
 from .core import brief_candidates, handoff, handoff_live, plan, status
 from .quota import QUOTA_REFRESH_S
 from .run import busy_label, new_run, run_brief, run_is_busy, start_core
-from .bench import BENCH_REFRESH_S, bench_fetch, new_bench, sweep_argv, sweep_plan, sweep_workers
+from .bench import BENCH_REFRESH_S, bench_fetch, new_bench, suite_argv, suite_list, suite_plan, suite_rows, sweep_argv, sweep_plan, sweep_workers
 from .setup import Setup
 from .views import VIEWS, render
 
@@ -674,6 +674,47 @@ class Screen:
                 return True
             return False
 
+        if stage == "suites":
+            rows = suite_rows(bench.get("suites"))
+            index = max(0, min(bench.get("suite_index") or 0, max(0, len(rows) - 1)))
+            if key in (curses.KEY_DOWN, ord("j")) and rows:
+                bench["suite_index"] = min(len(rows) - 1, index + 1)
+                return True
+            if key in (curses.KEY_UP, ord("k")) and rows:
+                bench["suite_index"] = max(0, index - 1)
+                return True
+            if key in (10, 13, curses.KEY_ENTER) and rows:
+                suite = rows[index][0]
+                dry, err = suite_plan(suite, bench.get("workers") or [])
+                bench.update(suite=suite, suite_dry=dry, suite_error=err or "")
+                if dry is not None:
+                    bench["stage"] = "suite_confirm"
+                    self.state["offset"] = 0
+                else:
+                    self.state["message"] = f"plan failed: {err}"[:110]
+                return True
+            if key in (27, ord("s")):
+                bench["stage"] = "browse"
+                self.state["message"] = "cancelled — nothing ran"
+                return True
+            return False
+
+        if stage == "suite_confirm":
+            if key == ord("y"):
+                argv = suite_argv(bench.get("suite") or "all",
+                                  bench.get("workers") or [])
+                bench["run"] = new_run()
+                start_core(self.state, bench["run"], argv, " ".join(argv))
+                bench["stage"] = "running"
+                self.state["offset"] = 0
+                self.state["message"] = "suite started"
+                return True
+            if key in (ord("n"), 27):
+                bench.update(stage="browse", suite_dry=None)
+                self.state["message"] = "cancelled — nothing ran"
+                return True
+            return False
+
         if stage in ("running", "done") and run:
             if key in (curses.KEY_DOWN, ord("j")):
                 self.state["offset"] = min(max(0, len(run.get("log") or []) - 1),
@@ -724,6 +765,12 @@ class Screen:
             bench.update(stage="choose", briefs=brief_candidates(), index=0,
                          workers=sweep_workers(self.state["doc"]), plan=None,
                          plan_error="", brief="")
+            self.state["offset"] = 0
+            return True
+        if key == ord("s"):
+            bench.update(stage="suites", suites=suite_list(), suite_index=0,
+                         workers=sweep_workers(self.state["doc"]),
+                         suite="all", suite_dry=None, suite_error="")
             self.state["offset"] = 0
             return True
         if key == ord("r"):

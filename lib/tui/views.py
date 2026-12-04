@@ -7,7 +7,7 @@ from .core import handoff, plan, plan_lines
 from .fmt import branch_short, delta_money, facts, human, money, seconds, section, section_exact, table, when
 from .quota import doctor_summary, quota_of, quota_section, worker_quota, worker_state, worker_stats
 from .run import new_run, run_log_lines
-from .bench import baseline_fact, sweep_argv
+from .bench import baseline_fact, suite_argv, suite_rows, sweep_argv
 from .setup import STAGES, Setup
 
 
@@ -62,6 +62,45 @@ def view_benchmarks(doc, state=None, width=100):
                                    "tab 2 fixes that"]
         lines += ["", S_DIM + "    enter resolves the plan (nothing is spent) · "
                               "esc cancels"]
+        return lines
+
+    if stage == "suites":
+        lines = ["", section("run a baseline suite", width),
+                 S_DIM + "    shipped, validated benchmarks, 3 samples per worker "
+                         "each: the core plans it before anything spends", ""]
+        rows = suite_rows(bench.get("suites"))
+        if not rows:
+            lines += [S_WARN + "    no suite found. handoff benchmark suites "
+                               "lists what shipped."]
+        else:
+            index = max(0, min(bench.get("suite_index") or 0, len(rows) - 1))
+            lines.append("    suite:")
+            for i, (name, count) in enumerate(rows):
+                mark = g["tri"] if i == index else " "
+                lines.append(f"     {mark} {name} ({count} benchmark(s))")
+        workers = bench.get("workers") or []
+        if workers:
+            lines += ["", f"    workers: {', '.join(workers)} {g['dot']} each one's "
+                          "configured model"]
+        else:
+            lines += ["", S_WARN + "    no worker is installed, ready and enabled; "
+                                   "tab 2 fixes that"]
+        lines += ["", S_DIM + "    enter shows the plan (nothing is spent) · "
+                              "esc cancels"]
+        return lines
+
+    if stage == "suite_confirm":
+        argv_text = "handoff " + " ".join(suite_argv(bench.get("suite") or "all",
+                                                     bench.get("workers") or []))
+        lines = ["", section("confirm", width), f"    {clip(argv_text, width - 8)}", "",
+                 S_WARN + "    every sample is a real run: this spends each worker's "
+                          "quota"]
+        for line in bench.get("suite_dry") or []:
+            lines.append(S_DIM + "    " + clip(line, width - 6))
+        if bench.get("suite_error"):
+            lines.append(S_BAD + f"    plan failed: {bench['suite_error']}")
+        lines += ["", S_OK + "    y runs it",
+                  "    n or esc cancels — nothing has run yet"]
         return lines
 
     if stage == "confirm":
@@ -215,7 +254,7 @@ def view_benchmarks(doc, state=None, width=100):
         if notes:
             lines.append(S_WARN + f"    {notes} combination(s) disagree with usage.csv: "
                                   "read the run log, not this table")
-    lines += ["", S_DIM + "    b plans a sweep · ↑/↓ picks one · r reloads · "
+    lines += ["", S_DIM + "    b plans a sweep · s runs a suite · ↑/↓ picks one · r reloads · "
                           "git -C .handoff/worktrees/<branch> diff shows the work"]
     return lines
 
