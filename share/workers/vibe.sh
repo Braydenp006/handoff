@@ -56,6 +56,14 @@ adapter_args() {
   else
     [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
     [[ -n "$EFFORT" ]] && ARGS+=(--thinking "$EFFORT")
+    # workers.vibe.slim: only the tools a brief needs (Vibe searches through
+    # bash; it has no grep tool) and a short prompt in place of Vibe's own.
+    # Fixed when the session starts, like the model, so a resume keeps them.
+    if [[ "${VIBE_SLIM:-}" == "true" ]]; then
+      ARGS+=(--enabled-tools read_file --enabled-tools write_file
+        --enabled-tools edit --enabled-tools bash
+        --system-prompt-file "$SHARE_DIR/workers/vibe-system.md")
+    fi
   fi
   [[ -n "$MAX_PRICE" ]] && ARGS+=(--max-price "$MAX_PRICE")
   return 0

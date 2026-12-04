@@ -403,7 +403,7 @@ cmd_config() {
       ;;
     workers.*.models | workers.*.default | workers.*.model | workers.*.command | \
       workers.*.provider | workers.*.effort | \
-      workers.*.max_turns | workers.*.max_price | workers.*.enabled)
+      workers.*.max_turns | workers.*.max_price | workers.*.enabled | workers.*.slim)
       # Three declarations, not one: under `set -u`, `local a=.. b=$a` expands
       # $a while the local is still unset, and the command dies.
       local rest="${key#workers.}"
@@ -427,6 +427,22 @@ cmd_config() {
           ;;
         *)
           echo "error: enabled takes true or false, got: $value" >&2
+          exit 3
+          ;;
+        esac
+        ;;
+      slim)
+        # vibe only: fewer tools and a short system prompt on a new session.
+        case "$value" in
+        true)
+          write_cfg --arg w "$name" \
+            '.workers = ((.workers // {}) + {($w): ((.workers[$w] // {}) + {slim: true})})'
+          ;;
+        false)
+          write_cfg --arg w "$name" 'del(.workers[$w].slim)'
+          ;;
+        *)
+          echo "error: slim takes true or false, got: $value" >&2
           exit 3
           ;;
         esac
@@ -497,7 +513,7 @@ cmd_config() {
       echo "             credits.<worker|provider>.{monthly_usd,used_usd,reset_day,note}" >&2
       echo "             workers.<name>.models (ids, comma separated)" >&2
       echo "             workers.<name>.default (model, also accepted as .model)," >&2
-      echo "             workers.<name>.{command,provider,effort,max_turns,max_price,enabled}" >&2
+      echo "             workers.<name>.{command,provider,effort,max_turns,max_price,enabled,slim}" >&2
       exit 3
       ;;
     esac

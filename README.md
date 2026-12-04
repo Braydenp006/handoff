@@ -616,6 +616,38 @@ A repo can ship its own adapter at `.handoff/workers/<name>.sh`, but it is only
 read with `HANDOFF_ALLOW_REPO_WORKERS=1`: sourcing one runs that repository's
 shell with your permissions.
 
+### Vibe: a slimmer session (optional)
+
+Every step a worker takes re-sends Vibe's own system prompt and the
+definitions of all 25 of its tools before any of the task, so that fixed part
+is paid again on every step. A handoff only needs to read, write, edit and run
+a command, so one setting trims the rest:
+
+```bash
+handoff config set workers.vibe.slim true          # this repo
+handoff config --user set workers.vibe.slim true   # every repo on this machine
+```
+
+On a new session this passes `--enabled-tools read_file write_file edit bash`
+(Vibe searches through `bash`; it has no `grep` tool) and
+`--system-prompt-file share/workers/vibe-system.md`, a four-line prompt in place
+of Vibe's own. A resumed round keeps what the session started with. Your own
+Vibe sessions are unaffected: nothing is written to `~/.vibe`.
+
+Measured on 2026-12-03 (deepseek-v4-1-flash-1017, one call, empty repo):
+
+| session | input tokens per call |
+| --- | --- |
+| Vibe's defaults | 8,709 |
+| four tools | 7,842 (−10%) |
+| four tools + the short prompt (`slim`) | 6,085 (**−30%**) |
+
+A 17-step run spends about 45K fewer tokens on the fixed part alone. What is
+left is Vibe's built-in plugin catalogue and tool guides, which no flag turns
+off. The trade-off: Vibe's own prompt teaches it its tools and conventions, so
+watch the first few slim runs' `steps` in `.handoff/usage.csv`. If they rise,
+turn it off again with `set workers.vibe.slim false`.
+
 ## Report
 
 ```bash

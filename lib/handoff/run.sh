@@ -155,6 +155,9 @@ if [[ "$MAX_PRICE_SET" -eq 0 ]]; then
   MAX_PRICE="$(cfg '.workers.vibe.max_price')"
   MAX_PRICE="${MAX_PRICE:-0.50}"
 fi
+# Opt-in, measured: four tools and a short system prompt cut vibe's fixed
+# cost per step by about a third (README, "Vibe: a slimmer session").
+VIBE_SLIM="$(cfg '.workers.vibe.slim')"
 BRANCH_PREFIX="$(cfg '.branch_prefix')"
 BRANCH_PREFIX="${BRANCH_PREFIX:-handoff/}"
 [[ "$BRANCH_PREFIX" == */ ]] || BRANCH_PREFIX="$BRANCH_PREFIX/"
