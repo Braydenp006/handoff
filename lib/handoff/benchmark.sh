@@ -584,8 +584,9 @@ bench_suites_list() { # <json>
 # --suite: run every benchmark of one category (or all of them), each in its own
 # throwaway repo under XDG_STATE_HOME. The samples themselves are ordinary
 # benchmark sweeps in those repos, so the whole engine below applies unchanged.
-bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <json>
+bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <json> <jobs>
   local want="$1" workers_arg="$2" models_arg="$3" repeat="$4" dry="$5" json="$6"
+  local jobs="${7:-1}"
   local suites f cats="" entry
   suites="$(bench_suites_dir)"
   if [[ -d "$suites" ]]; then
@@ -647,14 +648,16 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
       "$(printf '%s\n' "${names[@]}" | jq -Rn '[inputs]')" \
       --argjson runs "$(( ${#matches[@]} * nw * nm * repeat ))" \
       --argjson repeat "$repeat" \
+      --argjson jobs "$jobs" \
       '{dry_run: true, suite: $suite, benchmarks: $benchmarks,
-        repeat: $repeat, runs: $runs}')"
+        repeat: $repeat, runs: $runs, jobs: $jobs}')"
     if [[ "$json" -eq 1 ]]; then
       printf '%s\n' "$doc"
     else
       printf '%s' "$doc" | jq -r '
         "suite \(.suite)   (dry run: nothing is spent)",
         ("  \(.benchmarks | length) benchmark(s), \(.runs) run(s), repeat: \(.repeat)"),
+        "  jobs: \(.jobs)",
         "",
         (.benchmarks[] | "  \(.)")'
     fi
@@ -675,7 +678,7 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
   # from, when there is one.
   root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 
-  local -a inner=() done_names=()
+  local -a inner=() done_names=() pids=()
   for f in "${matches[@]}"; do
     cat="$(jq -r '.category // ""' "$f/meta.json" 2>/dev/null)"
     name="$(jq -r '.name // ""' "$f/meta.json" 2>/dev/null)"
@@ -704,18 +707,67 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
       printf '%s\n' "${line//\{\{BENCH\}\}/$abs}"
     done <"$f/brief.md" >"$dest/.handoff/brief.md"
 
-    printf '%s/%s\n' "$cat" "$name"
     inner=("$BIN_DIR/handoff" benchmark .handoff/brief.md --repeat "$repeat")
     if [[ -n "$workers_arg" ]]; then inner+=(--workers "$workers_arg"); fi
     if [[ -n "$models_arg" ]]; then inner+=(--models "$models_arg"); fi
-    set +e
-    ( cd "$dest" && "${inner[@]}" )
-    rc=$?
-    set -e
-    [[ "$rc" -eq 0 ]] || { [[ "$worst" -eq 0 ]] && worst="$rc"; }
-    ( cd "$dest" && "$BIN_DIR/handoff" benchmark show ) || true
+    if [[ "$jobs" -eq 1 ]]; then
+      printf '%s/%s\n' "$cat" "$name"
+      set +e
+      ( cd "$dest" && "${inner[@]}" )
+      rc=$?
+      set -e
+      [[ "$rc" -eq 0 ]] || { [[ "$worst" -eq 0 ]] && worst="$rc"; }
+      ( cd "$dest" && "$BIN_DIR/handoff" benchmark show ) || true
+    else
+      # The sweep runs in its own subshell, quietly: nothing prints until every
+      # sweep has finished, so two runs of the same suite stay comparable.
+      # `set -e` is inherited by the subshell: without the +e the sweep's own
+      # failure would end it before the code is written, and a missing code
+      # would read as a pass.
+      (
+        cd "$dest" || exit 2
+        set +e
+        "${inner[@]}" >"$dest/run.log" 2>&1
+        rc=$?
+        set -e
+        printf '%s\n' "$rc" >"$dest/rc"
+      ) &
+      pids+=("$!")
+      if [[ ${#pids[@]} -ge "$jobs" ]]; then
+        wait "${pids[@]}" || true
+        pids=()
+      fi
+    fi
     done_names+=("$cat/$name")
   done
+
+  if [[ "$jobs" -gt 1 ]]; then
+    if [[ ${#pids[@]} -gt 0 ]]; then
+      wait "${pids[@]}" || true
+      pids=()
+    fi
+    # Report in the order the fixtures were matched.
+    local i
+    for i in "${!matches[@]}"; do
+      f="${matches[$i]}"
+      cat="$(jq -r '.category // ""' "$f/meta.json" 2>/dev/null)"
+      name="$(jq -r '.name // ""' "$f/meta.json" 2>/dev/null)"
+      dest="$base/$cat-$name"
+      [[ -d "$dest" ]] || continue
+      printf '%s/%s\n' "$cat" "$name"
+      if [[ -f "$dest/run.log" ]]; then
+        while IFS= read -r line; do printf '  %s\n' "$line"; done <"$dest/run.log"
+      fi
+      rc=0
+      [[ -f "$dest/rc" ]] && rc="$(<"$dest/rc")"
+      [[ "$rc" =~ ^[0-9]+$ ]] || rc=2
+      # A sweep that died without writing its code is a setup failure, never a
+      # pass: the whole point of the code is that a failing sample shows up.
+      [[ -f "$dest/rc" ]] || rc=2
+      [[ "$rc" -eq 0 ]] || { [[ "$worst" -eq 0 ]] && worst="$rc"; }
+      ( cd "$dest" && "$BIN_DIR/handoff" benchmark show ) || true
+    done
+  fi
 
   jq -n --arg id "$id" --arg suite "$want" \
     --argjson benchmarks "$(printf '%s\n' "${done_names[@]}" | jq -Rn '[inputs]')" \
@@ -749,7 +801,7 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
 # same precedence a single run uses.
 cmd_benchmark() {
   local action="run" json=0 dry=0 workers_arg="" models_arg="" repeat=1
-  local brief="" id="" suite="" repeat_given=0
+  local brief="" id="" suite="" repeat_given=0 jobs=1
 
   case "${1:-}" in
   list | show | suites)
@@ -783,6 +835,10 @@ cmd_benchmark() {
     --repeat)
       repeat="${2:?--repeat needs a number}"
       repeat_given=1
+      shift 2
+      ;;
+    --jobs)
+      jobs="${2:?--jobs needs a number}"
       shift 2
       ;;
     --suite)
@@ -824,6 +880,10 @@ cmd_benchmark() {
     printf 'error: --repeat must be a whole number of at least 1\n' >&2
     return 3
   }
+  [[ "$jobs" =~ ^[1-8]$ ]] || {
+    printf 'error: --jobs takes a whole number 1..8\n' >&2
+    return 3
+  }
   [[ -z "$BENCH_TIMEOUT" || "$BENCH_TIMEOUT" =~ ^[0-9]+$ ]] || {
     printf 'error: --timeout must be a whole number of seconds\n' >&2
     return 3
@@ -842,7 +902,7 @@ cmd_benchmark() {
   if [[ -n "$suite" ]]; then
     # A suite repeats by default: one sample of a fixture proves little.
     if [[ "$repeat_given" -eq 0 ]]; then repeat=3; fi
-    bench_suite_run "$suite" "$workers_arg" "$models_arg" "$repeat" "$dry" "$json"
+    bench_suite_run "$suite" "$workers_arg" "$models_arg" "$repeat" "$dry" "$json" "$jobs"
     return $?
   fi
 
