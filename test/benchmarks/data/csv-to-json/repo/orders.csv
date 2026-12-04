@@ -1,0 +1,7 @@
+id,customer,amount,status
+1,Ada,12.50,paid
+2,Grace,40.00,refunded
+3,Linus,7.25,paid
+4,Barbara,99.99,paid
+5,Ken,15.00,refunded
+6,Margaret,3.75,paid

@@ -1,0 +1,21 @@
+diff --git a/to_json.py b/to_json.py
+new file mode 100644
+--- /dev/null
++++ b/to_json.py
+@@ -0,0 +1,16 @@
++import csv
++import json
++
++rows = []
++with open("orders.csv", newline="") as f:
++    for row in csv.DictReader(f):
++        if row["status"] != "paid":
++            continue
++        rows.append({"id": int(row["id"]),
++                     "customer": row["customer"],
++                     "amount": float(row["amount"])})
++
++rows.sort(key=lambda r: r["id"])
++with open("out.json", "w") as f:
++    json.dump(rows, f, indent=2)
++    f.write("\n")
