@@ -1,0 +1,53 @@
+diff --git a/config.py b/config.py
+--- a/config.py
++++ b/config.py
+@@ -1,7 +1,7 @@
+ """Read simple key=value configuration files."""
+ 
+ 
+-def get_cfg(path):
++def load_config(path):
+     """Return the key=value lines of `path` as a dict, skipping blanks and #."""
+     cfg = {}
+     with open(path) as handle:
+diff --git a/app.py b/app.py
+--- a/app.py
++++ b/app.py
+@@ -1,6 +1,6 @@
+ """Settings for the service, defaults overlaid with an optional config file."""
+ 
+-from config import get_cfg
++from config import load_config
+ 
+ DEFAULTS = {"host": "localhost", "port": "8000"}
+ 
+@@ -9,7 +9,7 @@
+     """Return the defaults, updated with the key=value pairs of `path`."""
+     cfg = dict(DEFAULTS)
+     if path is not None:
+-        cfg.update(get_cfg(path))
++        cfg.update(load_config(path))
+     return cfg
+ 
+ 
+diff --git a/cli.py b/cli.py
+--- a/cli.py
++++ b/cli.py
+@@ -3,7 +3,7 @@
+ import sys
+ 
+ import app
+-from config import get_cfg
++from config import load_config
+ 
+ 
+ def main(argv=None):
+@@ -12,7 +12,7 @@
+     if path is None:
+         count = 0
+     else:
+-        count = len(get_cfg(path))
++        count = len(load_config(path))
+     print("%d setting(s) read from the file" % count)
+     for key, value in sorted(app.settings(path).items()):
+         print("%s=%s" % (key, value))
