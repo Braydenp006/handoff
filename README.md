@@ -999,7 +999,7 @@ claude   anthropic  #-------------------    9% left weekly    resets in 1d15h   
 codex    openai     ############--------   63% left 5h        resets in 12h35m  34% comfortable  just now · fresh
 agy      google     -- no quota source                                            -                antigravity-usage is not installed; npm install -g …
 vibe     mistral    ###################-  95% left vibe budget resets in 28d19h  -                just now · fresh · 143.12 usd left
-copilot  github     -- no quota source                                            -                copilot reports no quota
+copilot  github     #################### 100% left premium req resets in 27d3h  0% comfortable   just now · fresh
 
 PACE is the percentage of the window you would have used when it resets,
 if the average rate of that reading held to the end. Linear, measured from
@@ -1047,7 +1047,7 @@ green/yellow/red where only eight colours exist.
 | `opencode` | OpenRouter's `api/v1/credits`, when its key is in opencode's auth store | prepaid credits, dollars, no reset |
 | `agy` | `antigravity-usage quota --json`, once that helper is installed and logged in | plan credits and the tightest model, with resets — the helper's `n/a` is read as no usage remaining, so that model reads 0% left |
 | `vibe` | `api.mistral.ai/v1/billing/budget` with the key Vibe already uses (`MISTRAL_API_KEY`, else `~/.vibe/.env`) | the plan's monthly budget in dollars, its reset, and a separate window for pay-as-you-go once that is spent |
-| `copilot` | nothing published | stated gap |
+| `copilot` | `api.github.com/copilot_internal/user` under `--live` (undocumented), with `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` or the `gh` login | premium requests per month (and chat or completions when the plan meters them), with the reset date |
 
 `agy` keeps its allowance to itself — it refreshes it over gRPC for its own
 `/usage` screen and writes nothing to disk — so its numbers come from an optional
