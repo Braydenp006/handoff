@@ -145,15 +145,46 @@ def model_rows(status_doc, models_doc, enabled_names):
         if not worker.get("installed") or not worker.get("ready", True):
             continue
         provider = worker.get("provider") or "-"
-        default = worker.get("model") or ""
+        # `status` carries the configured model as `default_model`; `model`
+        # is what the older shape called it. Reading the wrong one showed
+        # `agy:default` for a worker configured with a real id.
+        default = worker.get("default_model") or worker.get("model") or ""
         rows.append({"label": f"{name}:{default or 'default'}", "worker": name,
                      "model": default, "provider": provider})
-        for entry in (listed.get(name) or [])[:8]:
+        for entry in listed.get(name) or []:
             model = (entry or {}).get("id") or ""
             if not model or model == default:
                 continue
             rows.append({"label": f"{name}:{model}", "worker": name,
                          "model": model, "provider": provider})
+    return rows
+
+
+def group_rows(pairs, opened=None):
+    """The picker's rows: one head per run of a worker, its ids folded under it.
+
+    A worker can list dozens of ids, and every one of them is a row, so the
+    head is what keeps a worker reachable when another one has fifty models
+    below it. `opened` names the workers whose ids are shown; a worker is
+    folded by default. Nothing is dropped: the head carries how many ids are
+    under it either way.
+    """
+    groups = []
+    for pair in pairs or []:
+        worker = (pair or {}).get("worker") or ""
+        if groups and groups[-1][0] == worker:
+            groups[-1][1].append(pair)
+        else:
+            groups.append((worker, [pair]))
+    rows = []
+    for worker, run in groups:
+        is_open = worker in (opened or [])
+        rows.append({"pair": run[0], "worker": worker, "head": True,
+                     "more": len(run) - 1, "open": is_open})
+        if is_open:
+            for pair in run[1:]:
+                rows.append({"pair": pair, "worker": worker, "head": False,
+                             "more": 0, "open": True})
     return rows
 
 
