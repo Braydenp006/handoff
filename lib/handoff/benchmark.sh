@@ -49,16 +49,22 @@ bench_update_run() { # <benchmark dir> <index> <patch object>
 # bench_doc <repo> <benchmark dir> -> the whole benchmark as one object.
 #
 # Savings is what the same brief cost claude in this same sweep, minus what a
-# worker reported for it. Three conditions, and all three are the point:
+# worker reported for it. Four conditions, and all four are the point:
 #
-#   1. Measured, never tabled. The baseline is claude's own reported cost (the
-#      median across its samples); there is no price list in this project, so a
-#      worker with no reported cost has no saving, and neither does a sweep with
-#      no claude sample.
-#   2. Only where the work compares. A worker that passed nothing is cheaper than
+#   1. A reported cost always wins. A side that reported a figure never consults
+#      the price table, so a typed price can never overwrite a real bill.
+#   2. A side with no reported cost is estimated, never invented: its median
+#      tokens times the price `handoff prices` holds for its model, through
+#      prices_estimate, which stays the only place a dollar comes from tokens. A
+#      model nobody priced stays n/a with the row to fill named, and cache tokens
+#      are left out when the row carries no cache_read price (the reason says so).
+#   3. Only where the work compares. A worker that passed nothing is cheaper than
 #      claude for the wrong reason, so a saving is claimed only when both sides
 #      passed every sample they finished ($clean and $base_clean).
-#   3. Never a projection. The figure is per sample, not "this month".
+#   4. Never a projection. The figure is per sample, not "this month". An
+#      estimated figure is printed with a ~, and a pair that mixes a bill with a
+#      price reports no figure at all (mixed) rather than a sum that hides which
+#      half was assumed.
 #
 # The manifest says what was asked; every number is recomputed here from the
 # stored run objects, so a hand-edited manifest cannot inflate a result. Each
@@ -110,7 +116,8 @@ bench_doc() {
   fi
 
   local rc=0
-  jq -s --slurpfile m "$manifest" --rawfile ledger "$tmp/ledger.tsv" '
+  local doc1
+  doc1="$(jq -s --slurpfile m "$manifest" --rawfile ledger "$tmp/ledger.tsv" '
     def median: sort as $s | ($s | length) as $n
       | if $n == 0 then null
         elif ($n % 2) == 1 then $s[(($n - 1) / 2) | floor]
@@ -134,6 +141,11 @@ bench_doc() {
             steps: ($r.steps // null), rounds: ($r.rounds // null),
             files_changed: ($r.files_changed // null),
             cost_usd: ($r.cost_usd // null), cost_reported: .cost_reported,
+            model_requested: ($r.model_requested // null),
+            # The model a price row would be keyed by: what actually ran, and the
+            # requested name as the fallback for an adapter that reports neither.
+            price_model: ([$r.model_used, $r.model_requested]
+                          | map(select(. != null and . != "")) | .[0] // null),
             ledger: {rows: ($rows | length),
                      acceptance: ($rows[0].acceptance // null),
                      agrees: (if ($rows | length) == 0 then null
@@ -141,12 +153,23 @@ bench_doc() {
                                    == (($r.acceptance.result // "") | startswith("PASS")) end)}
           })) as $runs
     | ($runs | map(select(.cost_reported == true and .cost_usd != null) | .cost_usd)) as $costs
-    | ($runs | map(select(.worker == "claude" and .cost_reported == true
-                          and .cost_usd != null))) as $baseline_runs
-    | ($baseline_runs | map(.cost_usd) | median) as $base_cost
+    # Every claude sample, not only the ones with a bill: a side that reported no
+    # cost still has tokens, and its model, to be priced from.
+    | ($runs | map(select(.worker == "claude"))) as $baseline_runs
+    | ($baseline_runs | map(select(.cost_reported == true and .cost_usd != null) | .cost_usd)
+       | median) as $base_cost
     | ($baseline_runs | map(select(.verdict != null)) | length) as $base_done
     | ($baseline_runs | map(select(.verdict == "OK")) | length) as $base_ok
     | ($base_done > 0 and $base_ok == $base_done) as $base_clean
+    | ($baseline_runs | map(select(.tokens.input != null) | .tokens.input) | median) as $base_in
+    | ($baseline_runs | map(select(.tokens.output != null) | .tokens.output) | median) as $base_out
+    | ($baseline_runs | map(.tokens.cache_read // 0) | median) as $base_cache
+    # The baseline model is what claude was asked for in this sweep; "default"
+    # is the placeholder the core writes when nobody asked for a model, so it is
+    # not a name a price row could carry.
+    | ($baseline_runs | map(.model_requested)
+       | map(select(. != null and . != "" and . != "default")) | .[0] // null)
+      as $base_model_requested
     | {
         id: $man.id, brief: $man.brief, title: ($man.brief_title // ""),
         base: $man.base, started_at: $man.started_at, finished_at: $man.finished_at,
@@ -175,24 +198,17 @@ bench_doc() {
                 savings: (
                   ($g | map(select(.cost_reported == true and .cost_usd != null))
                      | map(.cost_usd) | median) as $my_cost
-                  | (($done | length) > 0 and ($ok | length) == ($done | length)) as $clean
                   | {
-                      baseline_usd: $base_cost,
-                      usd: (if $base_cost == null or $my_cost == null
-                               or (($clean and $base_clean) | not) then null
-                            else ($base_cost - $my_cost) end),
-                      percent: (if $base_cost == null or $my_cost == null
-                                   or $base_cost <= 0
-                                   or (($clean and $base_clean) | not) then null
-                                else (((($base_cost - $my_cost) / $base_cost) * 100)
-                                      | round) end),
-                      reason: (if $g[0].worker == "claude" then "claude is the baseline"
-                               elif $base_cost == null
-                                 then "no claude sample with a reported cost in this sweep"
-                               elif $my_cost == null then "this worker reported no cost"
-                               elif (($clean and $base_clean) | not)
-                                 then "quality differs: \(($ok | length))/\(($done | length)) passed here, \($base_ok)/\($base_done) with claude"
-                               else "" end)
+                      measured_usd: $my_cost,
+                      price_model: ($g | map(.price_model)
+                                    | map(select(. != null)) | .[0] // null),
+                      tokens: {
+                        input: ($g | map(select(.tokens.input != null) | .tokens.input) | median),
+                        output: ($g | map(select(.tokens.output != null) | .tokens.output) | median),
+                        cache_read: ($g | map(.tokens.cache_read // 0) | median)
+                      },
+                      clean: (($done | length) > 0 and ($ok | length) == ($done | length)),
+                      passed: ($ok | length), finished: ($done | length)
                     }
                 )
               })),
@@ -212,15 +228,143 @@ bench_doc() {
           worker: "claude",
           samples: ($baseline_runs | length),
           cost_usd: $base_cost,
+          model_requested: $base_model_requested,
           quality_ok: $base_clean,
-          reason: (if ($baseline_runs | length) == 0 then
-                     "no claude sample in this sweep: add claude to --workers"
-                   elif $base_cost == null then "claude reported no cost"
-                   else "" end)
+          passed: $base_ok, finished: $base_done,
+          tokens: {input: $base_in, output: $base_out, cache_read: $base_cache}
         }
       }
-  ' "$tmp/pairs.jsonl" || rc=$?
+  ' "$tmp/pairs.jsonl")" || rc=$?
 
+  # --- the price table, where a side reported nothing -------------------------
+  # Measured always wins: an estimate is only asked for where the measured median
+  # is null, and only for a model somebody priced. prices_estimate is the one
+  # place tokens become dollars, so this file reads that answer and never grows a
+  # second pricing function.
+  local view base_model rate sym prices ests reqs key model tin tout tc row est cache_note
+  local doc
+  view="$repo/.handoff.json"
+  [[ -f "$view" ]] || view=""
+  base_model="$(jq -r '.baseline.model_requested // ""' <<<"$doc1" 2>/dev/null || true)"
+  if [[ -z "$base_model" && -n "$view" ]]; then
+    base_model="$(jq -r '(.workers.claude.default // .workers.claude.model // "")' \
+      "$(cfg_merged "$view")" 2>/dev/null || true)"
+  fi
+  currency_state
+  rate="$(currency_rate)"
+  sym="$(money_symbol "$CUR_CODE")"
+  prices="$(prices_doc 90 "$rate" "$sym" "$view")"
+  ests='{}'
+  reqs="$(
+    jq -r --arg bm "$base_model" '
+      select(.baseline.cost_usd == null and $bm != ""
+             and .baseline.tokens.input != null)
+      | ["baseline", $bm, .baseline.tokens.input, .baseline.tokens.output,
+         (.baseline.tokens.cache_read // 0)] | @tsv' <<<"$doc1"
+    jq -r '.combos[]
+      | select(.worker != "claude" and .savings.measured_usd == null
+               and .savings.price_model != null and .savings.tokens.input != null)
+      | [.worker, .savings.price_model, .savings.tokens.input, .savings.tokens.output,
+         (.savings.tokens.cache_read // 0)] | @tsv' <<<"$doc1"
+  )"
+  while IFS=$'\t' read -r key model tin tout tc; do
+    [[ -n "${key:-}" && -n "${model:-}" ]] || continue
+    row="$(jq -c --arg m "$model" 'map(select(.model == $m)) | .[0] // null' <<<"$prices")"
+    # Cache tokens are only priced when the row carries a cache price: leaving
+    # them in at an assumed price would be an invented figure.
+    cache_note=false
+    if [[ "${tc:-0}" != "0" ]] &&
+      [[ "$(jq -r '.cache_read_usd == null' <<<"$row" 2>/dev/null)" == "true" ]]; then
+      cache_note=true
+      tc=0
+    fi
+    est="$(prices_estimate "$prices" "$model" "$tin" "$tout" "$tc" "$rate" "$sym" 2>/dev/null || true)"
+    if [[ -z "$est" || "$est" == "null" ]]; then
+      ests="$(jq -c --arg k "$key" --arg m "$model" \
+        '. + {($k): {priced: false, model: $m}}' <<<"$ests")"
+    else
+      ests="$(jq -c --arg k "$key" --argjson e "$est" --argjson cn "$cache_note" \
+        '. + {($k): {priced: true, model: $e.model, usd: $e.usd, as_of: $e.as_of,
+                     cache_unpriced: $cn}}' <<<"$ests")"
+    fi
+  done <<<"$reqs"
+
+  # The figures themselves: measured where both sides hold a bill, estimated
+  # where both sides hold a price, and no figure (mixed) where the two disagree —
+  # a difference of a bill and a guess is neither.
+  doc="$(jq -e --argjson est "$ests" --arg base_model "$base_model" '
+    def note($e): if ($e.cache_unpriced // false) then ["cache unpriced"] else [] end;
+    (if $base_model == "" then null else $base_model end) as $bm
+    | ($est) as $E
+    | . as $D
+    | ($D.baseline) as $B
+    | ($E.baseline // {priced: false, model: $bm}) as $be
+    | ($B.cost_usd) as $base_measured
+    | (if $base_measured != null then "measured"
+       elif (($be.priced // false) and $be.usd != null) then "estimated"
+       else null end) as $base_kind
+    | (if $base_kind != null then ""
+       elif $bm == null then
+         "no claude model is configured: set workers.claude.default or add claude to --workers"
+       elif $B.samples == 0 then
+         "no claude sample in this sweep: add claude to --workers"
+       else "no price for \($be.model // $bm): handoff prices shows the row to fill" end)
+      as $base_why
+    | (if $base_kind == "measured" then $base_measured
+       elif $base_kind == "estimated" then $be.usd else null end) as $base_usd
+    | .baseline = {
+        worker: "claude",
+        samples: $B.samples,
+        model: ($be.model // $bm),
+        cost_usd: $base_measured,
+        estimated_usd: (if $base_kind == "estimated" then $be.usd else null end),
+        basis: $base_kind,
+        quality_ok: ($B.quality_ok // false),
+        passed: ($B.passed // 0), finished: ($B.finished // 0),
+        notes: (if $base_kind == "estimated" then note($be) else [] end),
+        reason: $base_why
+      }
+    | .combos |= map(
+        . as $c
+        | ($c.savings) as $s
+        | ($E[$c.worker] // {priced: false, model: ($s.price_model // null)}) as $me
+        | (if $s.measured_usd != null then "measured"
+           elif (($me.priced // false) and $me.usd != null) then "estimated"
+           else null end) as $my_kind
+        | ($s.clean == true and ($B.quality_ok == true)) as $both_clean
+        | (if $c.worker == "claude" then "claude is the baseline"
+           elif $base_kind == null then $base_why
+           elif $my_kind == null then
+             (if $s.tokens.input == null then "this worker reported no tokens to price"
+              else "no price for \($s.price_model // "its model"): handoff prices shows the row to fill" end)
+           elif ($both_clean | not) then
+             "quality differs: \($s.passed)/\($s.finished) passed here, \($B.passed)/\($B.finished) with claude"
+           else null end) as $refuse
+        | ($refuse == null) as $claim
+        | ($claim and ((note($me) + note($be)) | length) > 0) as $cache_note
+        | ($claim and $base_kind == "measured" and $my_kind == "measured") as $both_measured
+        | ($claim and $base_kind == "estimated" and $my_kind == "estimated") as $both_estimated
+        | (if $both_measured then ($base_measured - $s.measured_usd)
+           elif $both_estimated then ($be.usd - $me.usd) else null end) as $usd
+        | .savings = {
+            baseline_usd: (if $claim then $base_usd else null end),
+            measured_usd: (if $both_measured then $usd else null end),
+            estimated_usd: (if $both_estimated then $usd else null end),
+            usd: $usd,
+            mixed: ($claim and $base_kind != $my_kind),
+            estimated: ($claim and ($base_kind == "estimated" or $my_kind == "estimated")),
+            priced_model: (if $my_kind == "estimated" then $me.model else null end),
+            percent: (if $usd == null or ($base_usd // 0) <= 0 then null
+                      else ((($usd / $base_usd) * 100) | round) end),
+            notes: (if $cache_note then ["cache unpriced"] else [] end),
+            reason: (if $refuse != null then $refuse
+                     elif $cache_note then "cache unpriced" else "" end)
+          }
+      )
+  ' <<<"$doc1")" || rc=$?
+  [[ -n "$doc" ]] || doc="$doc1"
+
+  printf '%s\n' "$doc"
   rm -rf "$tmp"
   return "$rc"
 }
@@ -237,6 +381,10 @@ bench_render() { # <doc>
       + "  " + $csv;
     def money: if . == null then "n/a" else (.*100|round) as $c
         | "$\(($c/100)|floor).\(($c%100) as $f | if $f < 10 then "0\($f)" else "\($f)" end)" end;
+    # The amount without a sign, for the one column that prints its own.
+    def bare: (.*100|round) as $c
+        | (if $c < 0 then -$c else $c end) as $a
+        | "\(($a/100)|floor).\(($a%100) as $f | if $f < 10 then "0\($f)" else "\($f)" end)";
     # A saving keeps its sign and its unavailability: cheaper is +, dearer is -,
     # and a number nobody published stays n/a rather than becoming 0.
     def signed:
@@ -260,23 +408,45 @@ bench_render() { # <doc>
       (if .median_total_tokens == null then "-" else "\(.median_total_tokens | floor)" end);
       (if .cost.known then (.cost.usd | money) else "n/a" end);
       (if .savings.reason == "claude is the baseline" then "base"
+       elif .savings.usd == null then (if .savings.mixed then "mixed" else "n/a" end)
+       elif .savings.estimated
+       then "~" + (if .savings.usd < 0 then "-$" else "$" end) + (.savings.usd | bare)
        else (.savings.usd | signed) end);
       (if .ledger_rows == 0 then "no row" elif .ledger_disagrees > 0 then "DIFFERS" else "agrees" end))),
     "",
     "  tokens: median total per sample; cost: what the worker reported (n/a when",
     "  it reported none); ledger: the usage.csv row for the same branch, which must",
     "  agree with the stored result.",
-    (if .baseline.cost_usd == null
-     then "  baseline: n/a - " + (.baseline.reason // "no claude baseline")
-     else "  baseline: claude reported " + (.baseline.cost_usd | money)
+    (if .baseline.cost_usd != null
+     then "  baseline: claude reported " + (.baseline.cost_usd | money)
           + " per sample (" + (.baseline.samples | tostring) + " sample(s))"
-     end),
-    "  saved:   that baseline minus this row, claimed only where both sides",
-    "  reported a cost and both passed every sample they finished.",
-    (([.combos[] | .savings.reason
+     elif .baseline.estimated_usd != null
+     then "  baseline: claude estimated ~$" + (.baseline.estimated_usd | bare)
+          + " per sample from prices." + (.baseline.model // "?")
+          + " (" + (.baseline.samples | tostring) + " sample(s))"
+     else "  baseline: n/a - " + (.baseline.reason // "no claude baseline") end),
+    "  saved:   that baseline minus this row, claimed only where both sides passed",
+    "  every sample they finished. A side with no bill is estimated from the price",
+    "  table and printed with a ~; a pair that mixes a bill with a price shows mixed.",
+    (([.combos[] | select(.savings.usd == null) | .savings.reason
        | select(. != "" and . != "claude is the baseline")] | unique) as $why
      | if ($why | length) == 0 then empty
        else "  n/a because: " + ($why | join("; ")) end),
+    # Which side was estimated, and which model priced it: an estimate is
+    # arithmetic on a typed price, never a bill.
+    (([ (if .baseline.estimated_usd != null
+          then ["claude/" + (.baseline.model // "claude")] else [] end),
+         (.combos[] | select(.savings.estimated)
+          | "\(.worker)/\(.savings.priced_model // .model)") ] | flatten) as $est
+     | ([ (.baseline.notes[]?),
+          (.combos[] | select(.savings.estimated) | .savings.notes[]?) ] | unique) as $notes
+     | if ($est | length) == 0 then empty
+       else "  ! estimated: " + ($est | unique | join(", "))
+            + " from typed prices, not from a bill (handoff prices edits them)"
+            + (if ($notes | length) > 0
+               then "; " + ($notes | join("; ")) + ", so cache tokens were left out"
+               else "" end)
+       end),
     (if (.combos | map(select(.finished < .samples)) | length) > 0
      then "  * an unfinished sample: the sweep stopped before it ran" else empty end),
     (if .totals.ledger_disagrees > 0
