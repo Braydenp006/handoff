@@ -79,14 +79,15 @@ quota_worker() { # <name> <adapter file> <out file>
   local name="$1" file="$2" out="$3"
   local entry="" raw="" rc=0 at="" epoch="" source="" note="" local_raw=""
 
-  # --cached asks the cache to age without limit: the entry still carries its own
+  # --cached shows any cached entry, whatever its ttl: the entry still carries its own
   # observed_at, so an old reading is shown as old rather than hidden.
   local cache_ttl="$QuotaTtl"
   [[ "$QuotaCachedOnly" -eq 1 ]] && cache_ttl=9999999999
   if [[ "$QuotaRefresh" -eq 0 && -f "$QuotaCache" ]]; then
     entry="$(jq -c --arg w "$name" --argjson now "$QuotaNow" --argjson ttl "$cache_ttl" \
+      --argjson any "$QuotaCachedOnly" \
       '.workers[$w] // empty
-       | select(((.observed_epoch // 0) +
+       | select($any == 1 or ((.observed_epoch // 0) +
                  (.cache_ttl_s // (if ((.windows // []) | length) > 0 then $ttl else 15 end))
                  > $now)
                 or ((.retry_after_epoch // 0) > $now))' "$QuotaCache" 2>/dev/null || true)"
@@ -174,6 +175,20 @@ quota_worker() { # <name> <adapter file> <out file>
     if [[ -n "$kept" ]]; then
       entry="$(printf '%s' "$kept" | jq -c --arg n "$note" \
         '. + {reason: ("live probe failed: " + $n + "; showing the last reading")}')"
+    fi
+  fi
+
+  # Not asked to probe, and the disk has nothing: the last live reading is still
+  # the best answer, shown with its own age. Without this a local refresh would
+  # blank every live bar as soon as that reading left its ttl.
+  if [[ "$QuotaLive" -eq 0 && -f "$QuotaCache" ]] &&
+    [[ "$(printf '%s' "$entry" | jq -r '(.windows // []) | length' 2>/dev/null || printf 0)" -eq 0 ]]; then
+    local last
+    last="$(jq -c --arg w "$name" \
+      '.workers[$w] // empty | select(((.windows // []) | length) > 0)' \
+      "$QuotaCache" 2>/dev/null | head -1 || true)"
+    if [[ -n "$last" ]]; then
+      entry="$(printf '%s' "$last" | jq -c '. + {reason: "last live reading; handoff quota --live refreshes it"}')"
     fi
   fi
 
@@ -438,17 +453,22 @@ cmd_quota() {
   # Remember what was read: a repaint inside the ttl costs nothing, and a dead
   # endpoint is not hammered. Failures are cached too, with their reason.
   if mkdir -p "$(dirname "$QuotaCache")" 2>/dev/null; then
-    local base=""
-    [[ -f "$QuotaCache" ]] && base="$(cat "$QuotaCache" 2>/dev/null || true)"
+    local base="" ctmp
+    # Only the first JSON document is kept: an older racing writer could leave
+    # a torn tail, which --argjson would refuse on every later run.
+    [[ -f "$QuotaCache" ]] && base="$(jq -c 'select(type == "object")' "$QuotaCache" 2>/dev/null | head -1 || true)"
     [[ -n "$base" ]] || base='{"version":1,"workers":{}}'
-    if printf '%s' "$entries" | jq -c --argjson base "$base" '
+    # Concurrent runs (the TUI timer, status, a manual call) each get their own
+    # temp file; mv is atomic, so the last writer wins whole.
+    ctmp="$(mktemp "$QuotaCache.XXXXXX" 2>/dev/null)" || ctmp=""
+    if [[ -n "$ctmp" ]] && printf '%s' "$entries" | jq -c --argjson base "$base" '
         (map(select(.cached != true))
          | map({key: .name, value: (del(.cached))}) | from_entries) as $add
         | $base | .version = 1 | .workers = ((.workers // {}) + $add)' \
-      >"$QuotaCache.tmp" 2>/dev/null; then
-      mv "$QuotaCache.tmp" "$QuotaCache" 2>/dev/null || rm -f "$QuotaCache.tmp"
+      >"$ctmp" 2>/dev/null; then
+      mv "$ctmp" "$QuotaCache" 2>/dev/null || rm -f "$ctmp"
     else
-      rm -f "$QuotaCache.tmp"
+      [[ -n "$ctmp" ]] && rm -f "$ctmp"
     fi
   fi
 

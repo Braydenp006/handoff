@@ -58,7 +58,9 @@ class Screen:
         self.state["loading"] = False
         self.state["doc"], self.state["error"] = status()
         self.state["quota"] = (self.state["doc"] or {}).get("quota") or self.state.get("quota")
-        self.state["quota_at"] = time.time()
+        # Boot shows the cached readings, then refreshes on the first tick
+        # rather than 30s later.
+        self.state["quota_at"] = 0.0
         # The shipped briefs are read once, here, for the same reason: the Run
         # tab must not open on an empty `default briefs` for two frames.
         load_defaults(self.state)
