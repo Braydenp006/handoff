@@ -25,7 +25,15 @@ for name in agy claude codex copilot opencode vibe; do
       SHARE_DIR="$ROOT/share"
     ARGS=()
     adapter_args "do the task" "" || exit 1
-    [[ "${ARGS[0]}" == "fakecli" ]] || exit 1
+    # Leading NAME=value entries are environment for the CLI: the core runs
+    # ARGS behind `env` (opencode passes its inline config that way).
+    first=""
+    for a in "${ARGS[@]}"; do
+      [[ "$a" =~ ^[A-Z_][A-Z0-9_]*= ]] && continue
+      first="$a"
+      break
+    done
+    [[ "$first" == "fakecli" ]] || exit 1
   ) >"$out" 2>&1; then
     printf 'ok   %s\n' "adapter contract: $name"
     PASS=$((PASS + 1))
