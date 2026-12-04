@@ -209,7 +209,7 @@ cmd_doctor() {
     local path val
     for path in .timeouts.worker .timeouts.accept .continue.rounds .continue.budget \
       .warnings.files .warnings.cache_read_tokens .preflight.max_lines \
-      .preflight.max_read_only .workers.vibe.max_turns; do
+      .preflight.max_read_only .workers.vibe.max_turns .workers.vibe.max_tokens; do
       val="$(jq -r "$path // empty" "$cfg_read")"
       [[ -z "$val" || "$val" =~ ^[0-9]+$ ]] || bad+=" $path=$val"
     done
@@ -219,6 +219,17 @@ cmd_doctor() {
       record ok "numeric settings" "timeouts, continue, warnings, preflight"
     else
       record fail "numeric settings" "not a whole number:$bad"
+    fi
+
+    # Slim hands vibe four tools and a short prompt per step, which is the
+    # cheap way to run it; the default passes Vibe's own long prompt and every
+    # tool, so say once what to set.
+    if [[ -n "$(jq -r '.workers.vibe // empty' "$cfg_read")" ]]; then
+      if [[ "$(jq -r '.workers.vibe.slim // false' "$cfg_read")" == "true" ]]; then
+        record ok "vibe slim" "on: four tools and a short prompt per step"
+      else
+        record warn "vibe slim" "off; recommended: handoff config --user set workers.vibe.slim true"
+      fi
     fi
 
     aenv="$(jq -r '.allow_refuse_env // "HANDOFF_ALLOW_NOTES"' "$cfgfile")"
