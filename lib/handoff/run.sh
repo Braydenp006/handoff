@@ -920,7 +920,17 @@ write_report() {
 
   if [[ "$CHANGED_COUNT" -gt 0 ]]; then
     printf 'changed:\n'
-    printf '%s\n' "$CHANGED" | sed -n '1,25p' | sed 's/^/  /'
+    # Each file with its line counts, files outside Scope first, then by size.
+    CHANGED_LINES="$(printf '%s' "$FILES_JSON" | jq -r '
+      sort_by([(if .in_scope then 1 else 0 end), -(.added + .deleted)])
+      | .[]
+      | "\(.path)  +\(.added) -\(.deleted)"
+        + (if .in_scope then "" else "   outside Scope" end)')"
+    if [[ -n "$CHANGED_LINES" ]]; then
+      printf '%s\n' "$CHANGED_LINES" | sed -n '1,25p' | sed 's/^/  /'
+    else
+      printf '%s\n' "$CHANGED" | sed -n '1,25p' | sed 's/^/  /'
+    fi
     if [[ "$CHANGED_COUNT" -gt 25 ]]; then printf '  … %s more\n' "$((CHANGED_COUNT - 25))"; fi
   fi
   if [[ "$UNTRACKED_COUNT" -gt 0 ]]; then
