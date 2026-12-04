@@ -209,7 +209,16 @@ rate, median tokens, cache reads, median time, cost and cost per run — with th
 picks those numbers support above it: most reliable, fastest that passes,
 fewest tokens, cheapest per run, and any to avoid. A pick needs 3 runs of the
 same pair (one preset run) and "passes" means 80% or more; rows with fewer runs
-are shown dim and never picked. Configured models with no runs are listed
+are shown dim and never picked. **Best per category** splits the same numbers
+by the brief's `Category:` line (recorded per run in `usage.csv`; a brief
+without one is `general`): the pick for each category needs 3+ runs there and
+is ordered by pass rate, then cost per passed run, then median time. `j`/`k`
+walk the categories and models; on a category `s` writes
+`routing.<category> = <pick>` through `handoff config`, and `x` clears it. A
+run of a brief in that category then uses that worker and model unless
+`--worker` says otherwise (the plan shows `(routing.ui -> vibe:…)`). Nothing is
+routed until you press `s`. On a model, the detail shows its record week by
+week and per category. Configured models with no runs are listed
 underneath, then the newest stored sweep (or the one picked in Run), read
 through `handoff benchmark show --json`. It is the same table the CLI prints —
 pass rate, median time, median tokens, cost (`-` when the worker

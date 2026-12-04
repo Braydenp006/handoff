@@ -912,6 +912,45 @@ def review_default(doc):
     return next((r.get("branch") for r in recent if r.get("branch")), "")
 
 
+def models_order(groups):
+    """The MODELS table's order: the pairs that pass most, then the busiest."""
+    return sorted(groups or [], key=lambda x: (-int(x.get("pass_rate") or 0),
+                                               -int(x.get("runs") or 0)))
+
+
+def models_rows(doc):
+    """The Models tab's rows, in the order one cursor walks them.
+
+    The categories come first, then the models in the MODELS table's own order,
+    so the view can draw both tables from this list and the key loop can move
+    over exactly what was drawn.
+    """
+    usage = (doc or {}).get("usage") or {}
+    picked = {pick.get("category") or "": pick.get("model") or ""
+              for pick in usage.get("picks") or []}
+    categories = sorted({entry.get("category") or ""
+                         for entry in usage.get("categories") or []})
+    rows = [{"kind": "category", "category": category, "pick": picked.get(category, "")}
+            for category in categories]
+    rows += [{"kind": "model", "model": group.get("model") or ""}
+             for group in models_order(usage.get("groups") or [])]
+    return rows
+
+
+def model_history_lines(usage, model, g):
+    """One line per week `model` was measured: its record as a ten-cell bar."""
+    lines = []
+    for week in usage.get("history") or []:
+        if (week.get("model") or "") != model:
+            continue
+        runs = int(week.get("runs") or 0)
+        passed = int(week.get("passed") or 0)
+        full = round(10 * passed / runs) if runs else 0
+        bar = g["full"] * full + g["empty"] * (10 - full)
+        lines.append(f"    {week.get('week') or '-'}  {bar}  {passed}/{runs} passed")
+    return lines
+
+
 def view_models(doc, state=None, width=100):
     """Every worker:model the ledger has measured, and what the numbers point to."""
     usage = doc.get("usage") or {}
@@ -929,25 +968,92 @@ def view_models(doc, state=None, width=100):
         lines.append((S_BAD if label == "avoid" else S_OK)
                      + f"    {label:<20} {clip(group.get('model') or '?', 40):<40} {why}")
 
+    # One cursor walks the categories and then the models, so the two tables
+    # below are drawn from the same list the key loop moves over.
+    rows = models_rows(doc)
+    cursor = 0
+    if rows:
+        cursor = max(0, min(int(((state or {}).get("models") or {}).get("row") or 0),
+                            len(rows) - 1))
+    by_category, by_model, best_for = {}, {}, {}
+    for entry in usage.get("categories") or []:
+        by_category.setdefault(entry.get("category") or "", []).append(entry)
+        by_model.setdefault(entry.get("model") or "", []).append(entry)
+    picked = {}
+    for pick in usage.get("picks") or []:
+        picked[pick.get("category") or ""] = pick
+        best_for.setdefault(pick.get("model") or "", []).append(pick.get("category") or "")
+    routing = (doc.get("config") or {}).get("routing") or {}
+
+    lines += ["", section("best per category", width),
+              S_DIM + f"    a pick needs {MIN_RUNS}+ runs in the category · j/k move · "
+                      "s routes it · x clears · PgUp/PgDn scroll"]
+    cat_rows, at = [], 0
+    for category in sorted(by_category):
+        pick = picked.get(category) or {}
+        entries = by_category[category] or []
+        runs = max((int(entry.get("runs") or 0) for entry in entries), default=0)
+        here = bool(rows) and cursor == at and rows[at]["kind"] == "category"
+        cat_rows.append((S_STRONG if here else "", [
+            g["tri"] if here else " ", category,
+            pick.get("model") or "not enough runs",
+            pick.get("reason") or f"{runs} of {MIN_RUNS} runs",
+            routing.get(category) or "-",
+        ]))
+        at += 1
+    lines += table(["", "category", "pick", "why", "routed"], cat_rows,
+                   aligns="lllll", width=width)
+
     lines += ["", section("models", width)]
-    rows = []
-    for group in sorted(groups, key=lambda x: (-int(x.get("pass_rate") or 0),
-                                               -int(x.get("runs") or 0))):
+    model_rows_ = []
+    for group in models_order(groups):
         worker, _sep, model = (group.get("model") or "").partition(":")
         runs = int(group.get("runs") or 0)
         known = group.get("cost_known")
-        rows.append(("" if runs >= MIN_RUNS else S_DIM, [
+        here = bool(rows) and cursor == at and rows[at]["kind"] == "model"
+        model_rows_.append((S_STRONG if here else ("" if runs >= MIN_RUNS else S_DIM), [
+            g["tri"] if here else " ",
             worker or "-", clip(model or "-", 34), str(runs),
             f"{group.get('passed', 0)}", f"{group.get('pass_rate', 0)}%",
             human(group.get("median_tokens")), human(group.get("cache_read")),
             seconds(group.get("median_s")),
             money(group.get("cost"), known),
             money((group.get("cost") or 0) / runs if runs else None, known),
+            ", ".join(best_for.get(group.get("model") or "") or []) or "-",
         ]))
-    lines += table(["worker", "model", "runs", "ok", "pass", "median tok", "cache",
-                    "took", "cost", "per run"], rows, aligns="llrrrrrrrr", width=width)
+        at += 1
+    lines += table(["", "worker", "model", "runs", "ok", "pass", "median tok", "cache",
+                    "took", "cost", "per run", "best for"], model_rows_,
+                   aligns="lllrrrrrrrrl", width=width)
     lines.append(S_DIM + f"    dim rows have fewer than {MIN_RUNS} runs: shown, "
                          "never recommended")
+
+    if rows:
+        row = rows[cursor]
+        if row["kind"] == "category":
+            category = row["category"]
+            pick = picked.get(category) or {}
+            lines += ["", section_exact(category, width)]
+            lines += table(["model", "runs", "pass", "median tok", "took", "cost"], [
+                [clip(entry.get("model") or "-", 34), str(int(entry.get("runs") or 0)),
+                 f"{entry.get('pass_rate', 0)}%", human(entry.get("median_tokens")),
+                 seconds(entry.get("median_s")),
+                 money(entry.get("cost"), entry.get("cost_known"))]
+                for entry in by_category.get(category) or []],
+                aligns="lrrrrr", width=width)
+            hint = (f"s routes {category} to {pick['model']} · "
+                    if pick.get("model") else "")
+            lines.append(S_DIM + "    " + hint + "x clears its route")
+        else:
+            model = row["model"]
+            lines += ["", section_exact(model, width)]
+            lines.append(f"    best for     "
+                         f"{', '.join(best_for.get(model) or []) or '-'}")
+            lines += model_history_lines(usage, model, g)
+            lines += table(["category", "runs", "pass"], [
+                [clip(entry.get("category") or "-", 34),
+                 str(int(entry.get("runs") or 0)), f"{entry.get('pass_rate', 0)}%"]
+                for entry in by_model.get(model) or []], aligns="lrr", width=width)
 
     measured = {group.get("model") for group in groups}
     unmeasured = []

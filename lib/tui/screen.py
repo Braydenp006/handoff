@@ -13,7 +13,7 @@ from .run import (bench_runs, busy_label, default_command, load_defaults,
                   new_defaults, new_run, run_brief, run_is_busy, run_rows, start_core)
 from .bench import BENCH_REFRESH_S, bench_fetch, group_rows, model_rows, models_doc, new_bench, pair_key, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers
 from .setup import Setup
-from .views import VIEWS, render, review_default, session_banner
+from .views import VIEWS, models_rows, render, review_default, session_banner
 
 # The setup form is drawn as one centred column of this width at most: wide
 # enough for a model id and its instructions, narrow enough to read as a form.
@@ -580,6 +580,35 @@ class Screen:
             self.state["worker_pick"] = None
             return True
         return True
+
+    def models_keys(self, key):
+        """The Models tab's one cursor: the categories, then the models.
+
+        `s` routes a category to the model its numbers point to and `x` clears
+        that route: both are machine settings, written by the core.
+        """
+        rows = models_rows(self.state.get("doc") or {})
+        if not rows:
+            return False
+        models = self.state.setdefault("models", {})
+        index = max(0, min(int(models.get("row") or 0), len(rows) - 1))
+        if key in (curses.KEY_DOWN, ord("j")):
+            models["row"] = min(len(rows) - 1, index + 1)
+            return True
+        if key in (curses.KEY_UP, ord("k")):
+            models["row"] = max(0, index - 1)
+            return True
+        row = rows[index]
+        if row.get("kind") != "category":
+            return False
+        category = row.get("category") or ""
+        if key == ord("s") and row.get("pick"):
+            self.config_action("set", f"routing.{category}", row["pick"])
+            return True
+        if key == ord("x"):
+            self.config_action("set", f"routing.{category}", "")
+            return True
+        return False
 
     def worker_keys(self, key):
         if self.state.get("worker_pick"):
@@ -1195,9 +1224,17 @@ class Screen:
                 continue
             if view == "History" and self.history_keys(key):
                 continue
+            if view == "Models" and self.models_keys(key):
+                continue
             if self.other_keys(key):
                 continue
-            if key in (curses.KEY_DOWN, ord("j")):
+            # A page at a time, in every view: where j/k move a cursor, this
+            # is what still reaches the bottom of a long body.
+            if key == curses.KEY_NPAGE:
+                self.state["offset"] += 10
+            elif key == curses.KEY_PPAGE:
+                self.state["offset"] = max(0, self.state["offset"] - 10)
+            elif key in (curses.KEY_DOWN, ord("j")):
                 self.state["offset"] += 1
             elif key in (curses.KEY_UP, ord("k")):
                 self.state["offset"] = max(0, self.state["offset"] - 1)

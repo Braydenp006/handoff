@@ -18,7 +18,7 @@
 # the keys below may travel that way: a stray "forbidden" in a user file must
 # never silently protect every repository on the machine.
 USER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/handoff/config.json"
-USER_KEYS='["default_worker","workers","timeouts","continue","warnings","preflight","quota","credits","models"]'
+USER_KEYS='["default_worker","workers","routing","timeouts","continue","warnings","preflight","quota","credits","models"]'
 
 # The repo file with the machine file underneath it. Prints the repo file alone
 # when there is no user file, and never fails a run because one is malformed:
@@ -304,6 +304,27 @@ cmd_config() {
           '.credits = ((.credits // {}) + {($k): ((.credits[$k] // {}) + {($f): $v})})'
       fi
       ;;
+    routing.*)
+      # Which worker (and model) a brief of one category runs on. A repo may
+      # route its own categories, so this key travels either way.
+      local rcat="${key#routing.}"
+      [[ "$rcat" =~ ^[a-z0-9_-]+$ ]] || {
+        echo "error: invalid category: ${rcat:-<empty>}" >&2
+        exit 3
+      }
+      if [[ -z "$value" ]]; then
+        write_cfg --arg c "$rcat" 'del(.routing[$c])'
+      else
+        # worker or worker:model; an opencode id carries a "/", so the model
+        # half is wider than a worker name.
+        [[ "$value" =~ ^[a-z0-9_-]+(:[A-Za-z0-9._:/@+-]+)?$ ]] || {
+          echo "error: routing takes worker or worker:model, got: $value" >&2
+          exit 3
+        }
+        write_cfg --arg c "$rcat" --arg v "$value" \
+          '.routing = ((.routing // {}) + {($c): $v})'
+      fi
+      ;;
     setup.completed_at)
       # The one mark the wizard leaves: this machine has been through it once,
       # so the first run of `handoff` opens the interface instead of the wizard.
@@ -581,6 +602,7 @@ cmd_config() {
       echo "             credits.<worker|provider>.{monthly_usd,used_usd,reset_day,note}" >&2
       echo "             workers.<name>.models (ids, comma separated)" >&2
       echo "             workers.<name>.default (model, also accepted as .model)," >&2
+      echo "             routing.<category> (worker or worker:model)," >&2
       echo "             workers.<name>.{command,provider,effort,max_turns,max_price,enabled,slim}" >&2
       exit 3
       ;;

@@ -59,9 +59,23 @@ cap_reason() {
 resolve_worker() {
 CATEGORY="$(grep -m1 -i -E '^[[:space:]]*Category:' "$TASK_FILE" | sed -E 's/^[^:]*:[[:space:]]*//; s/[[:space:]]+$//' | tr '[:upper:]' '[:lower:]' || true)"
 [[ -n "$CATEGORY" ]] || CATEGORY="general"
+# A category may name its own worker (and model) in the config, so the brief's
+# "Category: ui" line picks the adapter instead of only labelling the run.
+# --worker wins over routing; a routed worker keeps a --model the user passed.
+ROUTE=""
+if [[ "$WORKER_SET" -eq 0 ]]; then
+  ROUTE="$(jq -r --arg c "$CATEGORY" '.routing[$c] // empty' "$CONFIG_READ")"
+fi
+if [[ -n "$ROUTE" ]]; then
+  WORKER="${ROUTE%%:*}"
+  if [[ "$ROUTE" == *:* && "$MODEL_SET" -eq 0 ]]; then
+    MODEL="${ROUTE#*:}"
+    MODEL_SET=1
+  fi
+fi
 DEFAULT_WORKER="$(cfg '.default_worker')"
 DEFAULT_WORKER="${DEFAULT_WORKER:-agy}"
-if [[ "$WORKER_SET" -eq 0 ]]; then
+if [[ "$WORKER_SET" -eq 0 && -z "$ROUTE" ]]; then
   WORKER="$DEFAULT_WORKER"
 fi
 # The worker is whichever adapter file matches the name, so a new CLI is a new
@@ -411,7 +425,8 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
       --arg current_branch "${CURRENT_BRANCH:-}" --arg base "$BASE_SHA" \
       --arg worktree "${WT_PATH#"$REPO_ROOT"/}" --argjson revision "$REVISION" \
       --argjson commit "$COMMIT" \
-      --arg worker "$WORKER" --arg model "${MODEL:-default}" --arg category "$CATEGORY" --arg effort "$EFFORT" \
+      --arg worker "$WORKER" --arg model "${MODEL:-default}" --arg category "$CATEGORY" \
+      --arg route "${ROUTE:-}" --arg effort "$EFFORT" \
       --argjson slim "$SLIM" \
       --argjson worker_timeout "$TIMEOUT" --argjson accept_timeout "$ACCEPT_TIMEOUT" \
       --argjson max_turns "$MAX_TURNS" --argjson max_price "$MAX_PRICE" \
@@ -422,7 +437,8 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
       '{dry_run: true, repo: $repo, config: $config, task: $task,
         branch: $branch, branch_exists: ($branch_exists == 1), current_branch: $current_branch,
         base: $base, worktree: $worktree, revision: ($revision == 1), commit: ($commit == 1),
-        worker: $worker, model: $model, category: $category, effort: $effort, slim: $slim,
+        worker: $worker, model: $model, category: $category,
+        route: (if $route == "" then null else $route end), effort: $effort, slim: $slim,
         limits: {worker_s: $worker_timeout, accept_s: $accept_timeout,
                  max_turns: $max_turns, max_price: $max_price},
         continue: {rounds: $continue_rounds, budget_s: $continue_budget},
@@ -441,7 +457,7 @@ handoff plan
   worktree:     ${WT_PATH#"$REPO_ROOT"/}
   commit:       $COMMIT
   worker:       $WORKER (${MODEL:-default model})${EFFORT:+   effort: $EFFORT}$SLIM_SUFFIX
-  category:     $CATEGORY
+  category:     $CATEGORY${ROUTE:+   (routing.$CATEGORY -> $ROUTE)}
   limits:       ${TIMEOUT}s worker, ${ACCEPT_TIMEOUT}s acceptance$([[ "$WORKER" == "vibe" ]] && printf ', %s turns, $%.2f' "$MAX_TURNS" "$MAX_PRICE")
   forbidden:    ${#FORBIDDEN[@]} path(s)
   preflight:    ${#PREFLIGHT_WARNINGS[@]} warning(s)
