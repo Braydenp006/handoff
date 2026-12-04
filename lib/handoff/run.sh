@@ -392,6 +392,13 @@ BASE_FILE="$RUN_DIR/base"
 
 # dry_run_plan: print the resolved plan and stop, for --dry-run
 dry_run_plan() {
+# Slim is one worker and one opt-in: vibe, with workers.vibe.slim on.
+SLIM=false
+SLIM_SUFFIX=""
+if [[ "$WORKER" == "vibe" && "$VIBE_SLIM" == "true" ]]; then
+  SLIM=true
+  SLIM_SUFFIX="   slim: on"
+fi
 if [[ "$DRY_RUN" -eq 1 ]]; then
   if [[ "$JSON_MODE" -eq 1 ]]; then
     PREFLIGHT_JSON="$(json_lines "${PREFLIGHT_WARNINGS[@]}")"
@@ -402,6 +409,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
       --arg worktree "${WT_PATH#"$REPO_ROOT"/}" --argjson revision "$REVISION" \
       --argjson commit "$COMMIT" \
       --arg worker "$WORKER" --arg model "${MODEL:-default}" --arg effort "$EFFORT" \
+      --argjson slim "$SLIM" \
       --argjson worker_timeout "$TIMEOUT" --argjson accept_timeout "$ACCEPT_TIMEOUT" \
       --argjson max_turns "$MAX_TURNS" --argjson max_price "$MAX_PRICE" \
       --argjson continue_rounds "$CONTINUE_ROUNDS" --argjson continue_budget "$CONTINUE_BUDGET" \
@@ -411,7 +419,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
       '{dry_run: true, repo: $repo, config: $config, task: $task,
         branch: $branch, branch_exists: ($branch_exists == 1), current_branch: $current_branch,
         base: $base, worktree: $worktree, revision: ($revision == 1), commit: ($commit == 1),
-        worker: $worker, model: $model, effort: $effort,
+        worker: $worker, model: $model, effort: $effort, slim: $slim,
         limits: {worker_s: $worker_timeout, accept_s: $accept_timeout,
                  max_turns: $max_turns, max_price: $max_price},
         continue: {rounds: $continue_rounds, budget_s: $continue_budget},
@@ -429,7 +437,7 @@ handoff plan
   base:         $BASE_SHA
   worktree:     ${WT_PATH#"$REPO_ROOT"/}
   commit:       $COMMIT
-  worker:       $WORKER (${MODEL:-default model})${EFFORT:+   effort: $EFFORT}
+  worker:       $WORKER (${MODEL:-default model})${EFFORT:+   effort: $EFFORT}$SLIM_SUFFIX
   limits:       ${TIMEOUT}s worker, ${ACCEPT_TIMEOUT}s acceptance$([[ "$WORKER" == "vibe" ]] && printf ', %s turns, $%.2f' "$MAX_TURNS" "$MAX_PRICE")
   forbidden:    ${#FORBIDDEN[@]} path(s)
   preflight:    ${#PREFLIGHT_WARNINGS[@]} warning(s)
