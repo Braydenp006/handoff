@@ -10,7 +10,9 @@ if command -v script >/dev/null 2>&1; then
     | .workers.codex = {"enabled": false}
     | .workers.copilot = {"enabled": false}
     | .workers.opencode = {"enabled": false}'
-  out="$( (printf '5s'; sleep 2; printf '\r'; sleep 3; printf 'nq') | \
+  # `s` opens the model picker now, so enter twice: pick the pair, then plan it.
+  out="$( (printf '5s'; sleep 3; printf '\r'; sleep 2; printf '\r'; sleep 3
+    printf 'nq') | \
     PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 60 \
     script -qec "cd '$suite_repo' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
     | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"

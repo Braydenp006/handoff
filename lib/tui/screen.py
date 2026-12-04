@@ -10,7 +10,7 @@ from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_ON, S_OVER, S_PICK, S_ST
 from .core import brief_candidates, handoff, handoff_live, plan, status
 from .quota import QUOTA_REFRESH_S
 from .run import busy_label, new_run, run_brief, run_is_busy, start_core
-from .bench import BENCH_REFRESH_S, bench_fetch, new_bench, suite_argv, suite_list, suite_plan, suite_rows, sweep_argv, sweep_plan, sweep_workers
+from .bench import BENCH_REFRESH_S, bench_fetch, model_rows, models_doc, new_bench, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers, tab_rows
 from .setup import Setup
 from .views import VIEWS, render
 
@@ -140,9 +140,9 @@ class Screen:
             return
 
         def work():
-            items, doc, chosen, err = bench_fetch(bench.get("selected") or "")
-            bench.update(list=items, doc=doc, selected=chosen, error=err or "",
-                         at=time.time())
+            loaded = bench_fetch(bench.get("selected") or "")
+            loaded["at"] = time.time()
+            bench.update(**loaded)
 
         bench["thread"] = threading.Thread(target=work, daemon=True)
         bench["thread"].start()
@@ -684,6 +684,26 @@ class Screen:
             return True
         return False
 
+    def open_picker(self, bench, preset):
+        """The model picker for one preset: who runs it, and with which model.
+
+        The status object supplies every worker row (fast, always current); the
+        model listing only adds ids, so a slow listing delays nothing but the
+        extras and its failure is not worth an error line.
+        """
+        models = bench.get("models") or {}
+        if not models:
+            # Short timeout: the listing asks every installed CLI at once, and a
+            # picker that waits on a slow one is worse than one with fewer ids.
+            models, _ = models_doc(timeout=15)
+            bench["models"] = models
+        bench.update(stage="picker", preset=preset, pair_index=0,
+                     pairs=model_rows(self.state["doc"] or {}, models,
+                                      sweep_workers(self.state["doc"])),
+                     suite=preset, suite_models=[], suite_dry=None,
+                     suite_error="")
+        self.state["offset"] = 0
+
     def bench_keys(self, key):
         """The Benchmarks view: pick a sweep, or plan one through the core."""
         bench = self.state["bench"]
@@ -732,26 +752,30 @@ class Screen:
                 return True
             return False
 
-        if stage == "suites":
-            rows = suite_rows(bench.get("suites"))
-            index = max(0, min(bench.get("suite_index") or 0, max(0, len(rows) - 1)))
-            if key in (curses.KEY_DOWN, ord("j")) and rows:
-                bench["suite_index"] = min(len(rows) - 1, index + 1)
+        if stage == "picker":
+            pairs = bench.get("pairs") or []
+            index = max(0, min(bench.get("pair_index") or 0, max(0, len(pairs) - 1)))
+            if key in (curses.KEY_DOWN, ord("j")) and pairs:
+                bench["pair_index"] = min(len(pairs) - 1, index + 1)
                 return True
-            if key in (curses.KEY_UP, ord("k")) and rows:
-                bench["suite_index"] = max(0, index - 1)
+            if key in (curses.KEY_UP, ord("k")) and pairs:
+                bench["pair_index"] = max(0, index - 1)
                 return True
-            if key in (10, 13, curses.KEY_ENTER) and rows:
-                suite = rows[index][0]
-                dry, err = suite_plan(suite, bench.get("workers") or [])
-                bench.update(suite=suite, suite_dry=dry, suite_error=err or "")
+            if key in (10, 13, curses.KEY_ENTER) and pairs:
+                pair = pairs[index]
+                suite = bench.get("preset") or "all"
+                workers = [pair.get("worker") or ""]
+                models = [pair.get("model") or ""]
+                dry, err = suite_plan(suite, workers, models, 3)
+                bench.update(suite=suite, workers=workers, suite_models=models,
+                             suite_dry=dry, suite_error=err or "")
                 if dry is not None:
                     bench["stage"] = "suite_confirm"
                     self.state["offset"] = 0
                 else:
                     self.state["message"] = f"plan failed: {err}"[:110]
                 return True
-            if key in (27, ord("s")):
+            if key in (27, ord("n")):
                 bench["stage"] = "browse"
                 self.state["message"] = "cancelled — nothing ran"
                 return True
@@ -760,7 +784,8 @@ class Screen:
         if stage == "suite_confirm":
             if key == ord("y"):
                 argv = suite_argv(bench.get("suite") or "all",
-                                  bench.get("workers") or [])
+                                  bench.get("workers") or [],
+                                  bench.get("suite_models") or [], 3)
                 bench["run"] = new_run()
                 start_core(self.state, bench["run"], argv, " ".join(argv))
                 bench["stage"] = "running"
@@ -794,7 +819,7 @@ class Screen:
                     self.state["message"] = "press x again to terminate the sweep"
                 return True
             if stage == "done":
-                if key in (10, 13, curses.KEY_ENTER):
+                if key in (10, 13, curses.KEY_ENTER, 27):
                     bench.update(stage="browse", run=None, plan=None, at=0.0)
                     self.state["offset"] = 0
                     return True
@@ -805,20 +830,22 @@ class Screen:
                     return True
             return False
 
-        # browse: the cursor is the sweep whose detail is shown
-        ids = [item.get("id") or "" for item in items]
-        if key in (curses.KEY_DOWN, ord("j")) and items:
-            current = bench.get("selected") or ids[0]
-            here = ids.index(current) if current in ids else 0
-            bench["selected"] = ids[min(len(ids) - 1, here + 1)]
-            bench["at"] = 0.0
+        # browse: the presets first, then the sweeps; the cursor is one of them
+        rows = tab_rows(items, bench.get("suites"))
+        here = max(0, min(bench.get("row") or 0, max(0, len(rows) - 1)))
+
+        def move(row_index):
+            """Follow the cursor; the sweep detail follows a sweep row."""
+            bench["row"] = row_index
+            if rows[row_index].get("kind") == "sweep":
+                bench["selected"] = rows[row_index].get("id") or ""
+                bench["at"] = 0.0
             return True
-        if key in (curses.KEY_UP, ord("k")) and items:
-            current = bench.get("selected") or ids[0]
-            here = ids.index(current) if current in ids else 0
-            bench["selected"] = ids[max(0, here - 1)]
-            bench["at"] = 0.0
-            return True
+
+        if key in (curses.KEY_DOWN, ord("j")) and rows:
+            return move(min(len(rows) - 1, here + 1))
+        if key in (curses.KEY_UP, ord("k")) and rows:
+            return move(max(0, here - 1))
         if key == ord("b"):
             bench.update(stage="choose", briefs=brief_candidates(), index=0,
                          workers=sweep_workers(self.state["doc"]), plan=None,
@@ -826,10 +853,12 @@ class Screen:
             self.state["offset"] = 0
             return True
         if key == ord("s"):
-            bench.update(stage="suites", suites=suite_list(), suite_index=0,
-                         workers=sweep_workers(self.state["doc"]),
-                         suite="all", suite_dry=None, suite_error="")
-            self.state["offset"] = 0
+            self.open_picker(bench, "all")
+            return True
+        if key in (10, 13, curses.KEY_ENTER) and rows:
+            row = rows[here]
+            if row.get("kind") == "preset":
+                self.open_picker(bench, row.get("name") or "all")
             return True
         if key == ord("r"):
             # Let the global r reload status too; this only forces the sweeps.
@@ -879,7 +908,7 @@ class Screen:
                 bench_run["reloaded"] = True
                 self.state["bench"].update(at=0.0, selected="")
                 self.state["message"] = (f"sweep exited {bench_run['code']} — "
-                                    "enter lists the sweeps")
+                                    "the results are under the list")
             self.frame()
             key = screen.getch()
             if key == -1:
