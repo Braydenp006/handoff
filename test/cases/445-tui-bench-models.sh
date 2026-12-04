@@ -67,11 +67,19 @@ SHIM
   # would otherwise leave a suite behind and fail this one.
   model_state="$(mktemp -d)"
   TMPDIRS+=("$model_state")
+  # Its own config home with the pinned presets off (`models.presets` set to an
+  # empty list replaces the shipped one): this case is about the worker rows and
+  # the fold, and four preset rows above them would push them out of the window.
+  model_conf="$(mktemp -d)"
+  TMPDIRS+=("$model_conf")
+  mkdir -p "$model_conf/handoff"
+  printf '{"models": {"presets": []}}\n' >"$model_conf/handoff/config.json"
   frames="$(mktemp)"
   (printf '5'; sleep 4; printf '\r'; sleep 2
     printf '\n__FOLDED__\n' >>"$frames"; printf 'l'; sleep 2
     printf '\033'; sleep 1; printf 'q') | \
     PATH="$shim:$FAKE_BIN:$PATH" XDG_STATE_HOME="$model_state" \
+    XDG_CONFIG_HOME="$model_conf" \
     TERM=xterm-256color timeout 60 \
     script -qec "cd '$model_repo' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
     >>"$frames"

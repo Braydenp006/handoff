@@ -702,10 +702,12 @@ class Screen:
             models, err = models_doc(timeout=15)
             bench["models"] = models
             models_error = "" if models else (err or "no ids listed")
+        free_only = bool((models or {}).get("free_only"))
         bench.update(stage="picker", preset=preset, pair_index=0, opened=[],
-                     models_error=models_error,
+                     models_error=models_error, free_only=free_only,
                      pairs=model_rows(self.state["doc"] or {}, models,
-                                      sweep_workers(self.state["doc"])),
+                                      sweep_workers(self.state["doc"]),
+                                      free_only),
                      suite=preset, suite_models=[], suite_dry=None,
                      suite_error="", marks=[], multi=[])
         self.state["offset"] = 0
@@ -783,6 +785,18 @@ class Screen:
                     bench["pair_index"] = next(
                         (i for i, row in enumerate(after)
                          if row.get("head") and row.get("worker") == worker), index)
+                return True
+            if key == ord("f"):
+                # The flag is a config fact, so it is written by `handoff config`
+                # and the rows come back from `handoff models`: this screen never
+                # decides which plan a model is on.
+                want = "false" if bench.get("free_only") else "true"
+                self.config_action("--user", "set", "models.free_only", want)
+                bench["models"] = {}
+                bench["models_error"] = ""
+                self.open_picker(bench, bench.get("preset") or "all")
+                self.state["message"] = ("free only: on" if want == "true"
+                                         else "free only: off")
                 return True
             if key == ord("u"):
                 # Ask the CLIs again: a listing that timed out once is worth a

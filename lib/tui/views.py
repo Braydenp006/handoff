@@ -171,11 +171,14 @@ def view_benchmarks(doc, state=None, width=100):
         if bench.get("models_error"):
             lines.append(S_WARN + "    ids not listed: "
                          + clip(bench.get("models_error"), max(10, width - 26)) + " · u retries")
+        if bench.get("free_only"):
+            lines.append(S_DIM + "    free only: on · f shows every model")
         if marks:
             lines.append(S_DIM + f"    {len(marks)} marked: enter plans each one "
                                  "as its own sweep")
         lines += ["", S_DIM + "    → or l opens a worker, ← or h folds it · "
                               "space marks a pair (3 at most) · "
+                              "f only free models · "
                               "enter shows the plan · esc cancels"]
         return lines
 

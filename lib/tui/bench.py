@@ -73,6 +73,7 @@ def new_bench(initial=""):
         "suites": [], "row": 0, "preset": "all", "pairs": [], "pair_index": 0,
         "models": {}, "suite": "all", "suite_models": [],
         "suite_dry": None, "suite_error": "", "marks": [], "multi": [],
+        "free_only": False,
     }
 
 
@@ -136,7 +137,31 @@ def models_doc(timeout=120):
         return {}, f"models is not JSON: {exc}"
 
 
-def model_rows(status_doc, models_doc, enabled_names):
+def pinned_rows(status_doc, models_doc):
+    """The presets a machine keeps to hand, one row each, above the workers.
+
+    They come from `share/model-presets.json` — or from `models.presets` in the
+    config, which replaces it — so the list is edited by hand in one place and
+    the tab never guesses at one. A pinned row is an ordinary pair otherwise:
+    it marks, plans and runs exactly like a worker row.
+    """
+    providers = {}
+    for worker in (status_doc or {}).get("workers") or []:
+        providers[worker.get("name") or ""] = worker.get("provider") or "-"
+    rows = []
+    for preset in (models_doc or {}).get("presets") or []:
+        worker = (preset or {}).get("worker") or ""
+        model = (preset or {}).get("model") or ""
+        if not worker:
+            continue
+        label = (preset or {}).get("label") or f"{worker}:{model or 'default'}"
+        rows.append({"label": f"{label} · {worker}:{model or 'default'}",
+                     "worker": worker, "model": model,
+                     "provider": providers.get(worker, "-"), "pinned": True})
+    return rows
+
+
+def model_rows(status_doc, models_doc, enabled_names, free_only=False):
     """One row per enabled worker and model: its own first, then what it lists.
 
     The rows come from the status object, which is fast and always current; the
@@ -149,7 +174,7 @@ def model_rows(status_doc, models_doc, enabled_names):
     listed = {}
     for worker in (models_doc or {}).get("workers") or []:
         listed[worker.get("name") or ""] = (worker.get("models") or [])
-    rows = []
+    rows = pinned_rows(status_doc, models_doc)
     for worker in (status_doc or {}).get("workers") or []:
         name = worker.get("name") or ""
         if not name or name not in names or name == "claude":
@@ -166,6 +191,10 @@ def model_rows(status_doc, models_doc, enabled_names):
         for entry in listed.get(name) or []:
             model = (entry or {}).get("id") or ""
             if not model or model == default:
+                continue
+            # `f` hides a catalogue of paid ids without ever hiding the model a
+            # worker is configured with: the flag is about browsing, not running.
+            if free_only and not (entry or {}).get("free"):
                 continue
             rows.append({"label": f"{name}:{model}", "worker": name,
                          "model": model, "provider": provider})
