@@ -18,7 +18,7 @@
 # the keys below may travel that way: a stray "forbidden" in a user file must
 # never silently protect every repository on the machine.
 USER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/handoff/config.json"
-USER_KEYS='["default_worker","workers","timeouts","continue","warnings","preflight","quota","credits"]'
+USER_KEYS='["default_worker","workers","timeouts","continue","warnings","preflight","quota","credits","models"]'
 
 # The repo file with the machine file underneath it. Prints the repo file alone
 # when there is no user file, and never fails a run because one is malformed:
@@ -401,6 +401,55 @@ cmd_config() {
     quota.ttl)
       write_cfg --argjson v "$(number "$value" quota.ttl)" '.quota.ttl = $v'
       ;;
+    models.free_only)
+      # Whether the picker offers only the free models. A machine setting: it
+      # travels in the user file, and reads the same with or without --user.
+      case "$value" in
+      true | 1 | on) write_cfg '.models = ((.models // {}) + {free_only: true})' ;;
+      false | 0 | off) write_cfg '.models = ((.models // {}) + {free_only: false})' ;;
+      *)
+        echo "error: models.free_only takes true or false, got: $value" >&2
+        exit 3
+        ;;
+      esac
+      ;;
+    models.presets)
+      # The pinned list the picker shows: comma-separated, each entry a bare
+      # worker (its configured model) or worker:model. An empty value deletes
+      # the key, so the shipped list returns.
+      if [[ -z "$value" ]]; then
+        write_cfg 'del(.models.presets)'
+      else
+        local -a parts=() objs=()
+        local one bad="" pworker pmodel
+        IFS=, read -r -a parts <<<"$value"
+        for one in ${parts[@]+"${parts[@]}"}; do
+          one="${one#"${one%%[![:space:]]*}"}"
+          one="${one%"${one##*[![:space:]]}"}"
+          if [[ "$one" == *:* ]]; then
+            pworker="${one%%:*}"
+            pmodel="${one#*:}"
+            [[ "$pworker" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] &&
+              [[ "$pmodel" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]] || bad="${one:-<empty>}"
+          else
+            pworker="$one"
+            pmodel=""
+            [[ "$pworker" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || bad="${one:-<empty>}"
+          fi
+          [[ -n "$bad" ]] && break
+          objs+=("$(jq -nc --arg l "$one" --arg w "$pworker" --arg m "$pmodel" \
+            '{label: $l, worker: $w, model: $m}')")
+        done
+        [[ -z "$bad" ]] || {
+          echo "error: not a preset: $bad" >&2
+          echo "       an entry is a worker, or worker:model; separate several with commas" >&2
+          exit 3
+        }
+        write_cfg --argjson v \
+          "$(printf '%s\n' ${objs[@]+"${objs[@]}"} | jq -s .)" \
+          '.models = ((.models // {}) + {presets: $v})'
+      fi
+      ;;
     workers.*.models | workers.*.default | workers.*.model | workers.*.command | \
       workers.*.provider | workers.*.effort | \
       workers.*.max_turns | workers.*.max_price | workers.*.max_tokens | \
@@ -508,6 +557,8 @@ cmd_config() {
       echo "             continue.rounds, continue.budget, warnings.files," >&2
       echo "             warnings.cache_read_tokens, preflight.max_lines," >&2
       echo "             preflight.max_read_only, quota.mode, quota.ttl," >&2
+      echo "             models.free_only (true or false), models.presets" >&2
+      echo "               (worker or worker:model, comma separated)," >&2
       echo "             setup.completed_at (--user)," >&2
       echo "             prices.<model>.{in,out,cache_read} (--user, usd per Mtok)," >&2
       echo "             currency.code, currency.per_usd (--user)," >&2

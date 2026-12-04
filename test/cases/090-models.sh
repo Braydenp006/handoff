@@ -38,14 +38,17 @@ else
 fi
 
 # The four that cannot be asked answer with the way to do it instead. That is an
-# answer, not an error: exit 0, the instructions, and no invented id.
+# answer, not an error: exit 0, the instructions, and no invented id. The prose
+# is written to a file, not piped into `grep -q`: the presets block prints after
+# the worker list, so grep exits on its match, handoff takes SIGPIPE, and
+# `pipefail` reports the pipeline as failed even though the line was there.
 if env $(mod_env) "$HANDOFF" models --json --worker vibe >"$mod_home/vibe.json" 2>&1 &&
   jq -e '.workers[0].source == "instructions"
     and (.workers[0].models | length) == 0
     and (.workers[0].instructions | test("workers.vibe.default"))' \
     "$mod_home/vibe.json" >/dev/null 2>&1 &&
-  env $(mod_env) "$HANDOFF" models --worker vibe |
-  grep -qF 'cannot be listed'; then
+  env $(mod_env) "$HANDOFF" models --worker vibe >"$mod_home/vibe.txt" 2>&1 &&
+  grep -qF 'cannot be listed' "$mod_home/vibe.txt"; then
   printf 'ok   %s\n' "a CLI with no listing command says how instead"
   PASS=$((PASS + 1))
 else
