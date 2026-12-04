@@ -1,0 +1,7 @@
+{
+  "category": "performance",
+  "name": "query-count",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "The fixture is an N+1 query. check.sh counts real sqlite statements with set_trace_callback and also asserts order, duplicates and missing ids."
+}

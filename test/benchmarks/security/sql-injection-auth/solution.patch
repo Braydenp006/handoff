@@ -1,0 +1,40 @@
+diff --git a/auth.py b/auth.py
+index 54d923e..38785f5 100644
+--- a/auth.py
++++ b/auth.py
+@@ -1,6 +1,7 @@
+ """Login and user search for a small sqlite-backed service."""
+ 
+ import hashlib
++import hmac
+ 
+ 
+ def hash_password(password):
+@@ -9,14 +10,23 @@ def hash_password(password):
+ 
+ def login(conn, username, password):
+     row = conn.execute(
+-        "SELECT id FROM users WHERE name = '%s' AND password_hash = '%s'"
+-        % (username, hash_password(password))
++        "SELECT id, password_hash FROM users WHERE name = ?", (username,)
+     ).fetchone()
+-    return row[0] if row else None
++    if row is None:
++        return None
++    if not hmac.compare_digest(row[1], hash_password(password)):
++        return None
++    return row[0]
+ 
+ 
+ def search_users(conn, term):
++    escaped = (
++        term.replace("\\", "\\\\")
++        .replace("%", "\\%")
++        .replace("_", "\\_")
++    )
+     rows = conn.execute(
+-        "SELECT id, name FROM users WHERE name LIKE '%%%s%%' ORDER BY name" % term
++        "SELECT id, name FROM users WHERE name LIKE ? ESCAPE '\\' ORDER BY name",
++        ("%" + escaped + "%",),
+     ).fetchall()
+     return [{"id": row[0], "name": row[1]} for row in rows]

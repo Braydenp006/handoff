@@ -1,0 +1,7 @@
+{
+  "category": "database",
+  "name": "migration-backfill",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "A one-time sqlite migration: add a column, backfill it from order items with a floor at zero, add a composite index and record the version. check.sh seeds a temp database, validates the values and schema, then re-runs for idempotency."
+}

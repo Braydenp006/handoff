@@ -1,0 +1,7 @@
+{
+  "category": "database",
+  "name": "integrity-constraints",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "Move validation from application code into the schema: primary and foreign keys, checks, uniqueness and two triggers that cap reservations at available stock. check.sh uses the pinned repo.py for the valid path and direct SQL for every rejected case."
+}

@@ -1,0 +1,42 @@
+diff --git a/deploy/web.service b/deploy/web.service
+index 1568f7e..6a98f20 100644
+--- a/deploy/web.service
++++ b/deploy/web.service
+@@ -1,15 +1,33 @@
+ [Unit]
+ Description=Acme web frontend
+ After=network-online.target
++Wants=network-online.target
+ 
+ [Service]
+ Type=simple
+-User=root
++User=web
++Group=web
+ WorkingDirectory=/opt/web
+-EnvironmentFile=/opt/web/.env
++EnvironmentFile=-/etc/web/web.env
+ ExecStart=/usr/bin/python3 /opt/web/app.py
+-Restart=always
+-RestartSec=1
++Restart=on-failure
++RestartSec=5s
++StateDirectory=web
++RuntimeDirectory=web
++ReadWritePaths=/var/lib/web
++UMask=0077
++NoNewPrivileges=yes
++PrivateTmp=yes
++PrivateDevices=yes
++ProtectSystem=strict
++ProtectHome=yes
++ProtectKernelTunables=yes
++ProtectKernelModules=yes
++ProtectControlGroups=yes
++LockPersonality=yes
++MemoryDenyWriteExecute=yes
++RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
++CapabilityBoundingSet=
+ 
+ [Install]
+ WantedBy=multi-user.target

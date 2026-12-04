@@ -1,0 +1,7 @@
+{
+  "category": "vision",
+  "name": "mockup-to-dashboard",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "The copy, values and colours exist only in mockup.png, so the task is not solvable by reading the fixtures. check.sh validates the built HTML structure and CSS without rendering."
+}

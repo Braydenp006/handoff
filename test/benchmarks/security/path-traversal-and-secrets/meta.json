@@ -1,0 +1,7 @@
+{
+  "category": "security",
+  "name": "path-traversal-and-secrets",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "Covers path traversal (including percent-encoding and symlinks), secret handling and header redaction. check.sh imports the module and exercises the functions directly."
+}

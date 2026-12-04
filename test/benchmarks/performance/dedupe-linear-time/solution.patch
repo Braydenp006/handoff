@@ -1,0 +1,25 @@
+diff --git a/dedupe.py b/dedupe.py
+index eb2a392..416f66e 100644
+--- a/dedupe.py
++++ b/dedupe.py
+@@ -2,11 +2,14 @@
+ 
+ 
+ def duplicates(values):
++    seen = set()
++    reported = set()
+     out = []
+-    for i, value in enumerate(values):
+-        for earlier in values[:i]:
+-            if earlier == value:
+-                if value not in out:
+-                    out.append(value)
+-                break
++    for value in values:
++        if value in seen:
++            if value not in reported:
++                reported.add(value)
++                out.append(value)
++        else:
++            seen.add(value)
+     return out

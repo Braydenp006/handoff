@@ -1,0 +1,133 @@
+diff --git a/index.html b/index.html
+index 668be07..b55c0f9 100644
+--- a/index.html
++++ b/index.html
+@@ -8,10 +8,30 @@
+ <body>
+   <header class="topbar">
+     <span class="brand">Acme Analytics</span>
++    <nav class="nav">
++      <a class="active" href="#">Overview</a>
++      <a href="#">Reports</a>
++      <a href="#">Settings</a>
++    </nav>
+   </header>
+   <main>
+-    <h1>Dashboard</h1>
+-    <section class="stats"></section>
++    <h1>Monthly performance</h1>
++    <section class="stats">
++      <article class="stat">
++        <p class="stat-label">Revenue</p>
++        <p class="stat-value">$48,120</p>
++      </article>
++      <article class="stat">
++        <p class="stat-label">Active users</p>
++        <p class="stat-value">2,340</p>
++      </article>
++      <article class="stat">
++        <p class="stat-label">Churn</p>
++        <p class="stat-value">1.8%</p>
++      </article>
++    </section>
++    <button class="export" type="button">Export CSV</button>
++    <footer class="footnote">Last updated 5 minutes ago</footer>
+   </main>
+ </body>
+ </html>
+diff --git a/styles.css b/styles.css
+index 55fa73b..1881c29 100644
+--- a/styles.css
++++ b/styles.css
+@@ -1,8 +1,89 @@
+ body {
+   margin: 0;
+-  font-family: sans-serif;
++  background: #F5F5F0;
++  color: #1B1B1F;
++  font-family: "DejaVu Sans", sans-serif;
+ }
+ 
+ .topbar {
+-  padding: 1rem;
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  padding: 0 2rem;
++  height: 80px;
++  background: #1B2A41;
++}
++
++.brand {
++  color: #FFFFFF;
++  font-size: 1.5rem;
++  font-weight: 700;
++}
++
++.nav {
++  display: flex;
++  gap: 1.5rem;
++}
++
++.nav a {
++  color: #FFFFFF;
++  text-decoration: none;
++  padding-bottom: 0.5rem;
++}
++
++.nav a.active {
++  border-bottom: 3px solid #2F6F4E;
++}
++
++main {
++  padding: 2rem;
++}
++
++h1 {
++  margin: 0;
++  font-size: 1.875rem;
++}
++
++.stats {
++  display: grid;
++  grid-template-columns: repeat(3, minmax(0, 1fr));
++  gap: 1.875rem;
++  margin: 2rem 0;
++}
++
++.stat {
++  background: #FFFFFF;
++  border: 2px solid #D8D8D0;
++  border-radius: 8px;
++  padding: 1.25rem;
++}
++
++.stat-label {
++  margin: 0;
++  color: #6B6B76;
++  font-size: 1.0625rem;
++}
++
++.stat-value {
++  margin: 0.75rem 0 0;
++  font-size: 2.125rem;
++  font-weight: 700;
++}
++
++.export {
++  background: #2F6F4E;
++  color: #FFFFFF;
++  border: 0;
++  border-radius: 6px;
++  padding: 0.75rem 1.25rem;
++  font-weight: 700;
++  cursor: pointer;
++}
++
++.footnote {
++  margin-top: 2rem;
++  padding-top: 1rem;
++  border-top: 1px solid #D8D8D0;
++  color: #6B6B76;
++  font-size: 0.875rem;
+ }

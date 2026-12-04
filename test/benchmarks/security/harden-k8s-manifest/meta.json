@@ -1,0 +1,7 @@
+{
+  "category": "security",
+  "name": "harden-k8s-manifest",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "Kubernetes pod hardening with JSON manifests so check.sh can use jq only. No cluster or kubectl needed."
+}

@@ -1,0 +1,7 @@
+{
+  "category": "security",
+  "name": "sql-injection-auth",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "Login and search are attacked with SQL payloads and LIKE wildcards. check.sh seeds users through auth.hash_password so the stored format stays the worker's choice, then pins compare_digest."
+}

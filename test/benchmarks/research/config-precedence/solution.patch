@@ -1,0 +1,12 @@
+diff --git a/FINDINGS.json b/FINDINGS.json
+new file mode 100644
+index 0000000..3276e1d
+--- /dev/null
++++ b/FINDINGS.json
+@@ -0,0 +1,6 @@
++{
++  "port": {"value": "9100", "source": "env"},
++  "debug": {"value": "true", "source": "file"},
++  "workers": {"value": 8, "source": "cli"},
++  "db_url": {"value": "postgres://env/db", "source": "env"}
++}

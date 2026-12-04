@@ -1,0 +1,59 @@
+diff --git a/PLAN.json b/PLAN.json
+new file mode 100644
+index 0000000..ea2d2b5
+--- /dev/null
++++ b/PLAN.json
+@@ -0,0 +1,53 @@
++{
++  "feature": "csv-export",
++  "steps": [
++    {
++      "id": "1",
++      "summary": "Add the exports table with a schema migration in db.py: id, status, requested_by, created_at and csv_path, plus an index on status.",
++      "files": ["db.py"],
++      "depends_on": []
++    },
++    {
++      "id": "2",
++      "summary": "Add exports.py with CSV rendering for the monthly report and a pure job-payload builder that can be unit tested.",
++      "files": ["exports.py"],
++      "depends_on": ["1"]
++    },
++    {
++      "id": "3",
++      "summary": "Wire POST /exports and GET /exports/<id> into app.py, reusing require_admin for authorization and returning 202 with the job id.",
++      "files": ["app.py"],
++      "depends_on": ["2"]
++    },
++    {
++      "id": "4",
++      "summary": "Run the export job in the background, persist status transitions from pending to running to done, and expose the download URL for polling.",
++      "files": ["exports.py"],
++      "depends_on": ["3"]
++    },
++    {
++      "id": "5",
++      "summary": "Add tests for CSV escaping, idempotent job creation, authorization failures and the pending-to-done status flow.",
++      "files": ["tests/test_export.py"],
++      "depends_on": ["4"]
++    },
++    {
++      "id": "6",
++      "summary": "Roll out behind an EXPORT_ENABLED setting and document rollback by disabling the flag; the schema change is additive and safe to leave in place.",
++      "files": ["app.py"],
++      "depends_on": ["3"]
++    }
++  ],
++  "files_to_change": ["app.py", "db.py", "exports.py", "tests/test_export.py"],
++  "files_to_leave": ["auth.py", "report.py", "tests/test_report.py"],
++  "risks": [
++    "A worker crash can leave jobs stuck in running; a periodic requeue is needed.",
++    "Unbounded exports table growth; add retention or a cleanup job later.",
++    "Repeated POSTs create duplicate jobs; use an idempotency key or deduplicate by month."
++  ],
++  "test_plan": [
++    "Unit-test the CSV header and quoting for commas, quotes and newlines.",
++    "Test that non-admin callers get 403 and that unknown job ids get 404.",
++    "Run the migration on a copy of an existing database and assert report.py still passes its contract tests."
++  ]
++}

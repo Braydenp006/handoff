@@ -1,0 +1,7 @@
+{
+  "category": "research",
+  "name": "tenant-cache-leak",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "The visible tests pass because they clear the cache and use one tenant each. check.sh validates ROOTCAUSE.json, runs the visible tests, then a hidden cross-tenant sequence with query counts."
+}

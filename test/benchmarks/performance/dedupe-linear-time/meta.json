@@ -1,0 +1,7 @@
+{
+  "category": "performance",
+  "name": "dedupe-linear-time",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "The fixture is correct but quadratic. check.sh compares against a reference and runs 150k values under a timeout, so only a linear implementation finishes."
+}

@@ -1,0 +1,7 @@
+{
+  "category": "vision",
+  "name": "architecture-diagram",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "Transcribe a topology diagram into JSON: service names, ports and dependency edges. check.sh compares the normalized JSON exactly and pins the image."
+}

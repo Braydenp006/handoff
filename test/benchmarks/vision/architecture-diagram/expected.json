@@ -1,0 +1,9 @@
+{
+  "services": [
+    {"name": "api", "port": 3000, "depends_on": ["db", "redis"]},
+    {"name": "db", "port": 5432, "depends_on": []},
+    {"name": "redis", "port": 6379, "depends_on": []},
+    {"name": "web", "port": 8080, "depends_on": ["api"]},
+    {"name": "worker", "port": null, "depends_on": ["db", "redis"]}
+  ]
+}

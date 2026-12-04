@@ -1,0 +1,7 @@
+{
+  "category": "architecture",
+  "name": "plan-the-export",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "Plan-only task. check.sh validates the PLAN.json schema, dependency graph, required files, forbidden files and source hashes; it does not judge prose beyond required concerns."
+}

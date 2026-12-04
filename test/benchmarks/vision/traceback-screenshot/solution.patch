@@ -1,0 +1,10 @@
+diff --git a/shipping.py b/shipping.py
+index f9b20e2..6f05123 100644
+--- a/shipping.py
++++ b/shipping.py
+@@ -7,4 +7,4 @@ HEAVY_RATE = 12.0
+ def quote(grams):
+     if grams <= 1000:
+         return BASE_RATE
+-    return 12.0
++    return round(HEAVY_RATE * grams / 1000, 2)

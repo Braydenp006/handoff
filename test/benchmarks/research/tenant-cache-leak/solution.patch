@@ -1,0 +1,37 @@
+diff --git a/ROOTCAUSE.json b/ROOTCAUSE.json
+new file mode 100644
+index 0000000..ec4f31e
+--- /dev/null
++++ b/ROOTCAUSE.json
+@@ -0,0 +1,6 @@
++{
++  "file": "cache.py",
++  "line": 15,
++  "function": "get_user",
++  "explanation": "The module-level cache is keyed by user_id alone. User ids are only unique inside a tenant, so once alpha caches id 1, a beta request for id 1 gets alpha's user back without touching beta's database. Key the cache by the connection's tenant and the user id."
++}
+diff --git a/cache.py b/cache.py
+index b7c8efc..0b5cedc 100644
+--- a/cache.py
++++ b/cache.py
+@@ -4,15 +4,17 @@ _CACHE = {}
+ 
+ 
+ def get_user(conn, user_id):
+-    if user_id in _CACHE:
+-        return _CACHE[user_id]
++    tenant = getattr(conn, "tenant", None)
++    key = (tenant, user_id)
++    if key in _CACHE:
++        return _CACHE[key]
+     row = conn.execute(
+         "SELECT id, name FROM users WHERE id = ?", (user_id,)
+     ).fetchone()
+     if row is None:
+         return None
+     user = {"id": row[0], "name": row[1]}
+-    _CACHE[user_id] = user
++    _CACHE[key] = user
+     return user
+ 
+ 

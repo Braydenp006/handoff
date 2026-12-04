@@ -1,0 +1,52 @@
+diff --git a/report.py b/report.py
+index 51ffd44..8f8275a 100644
+--- a/report.py
++++ b/report.py
+@@ -2,21 +2,39 @@
+ 
+ 
+ def summarize(conn, order_ids):
++    if not order_ids:
++        return []
++
++    unique_ids = list(dict.fromkeys(order_ids))
++    placeholders = ",".join("?" for _ in unique_ids)
++    order_rows = conn.execute(
++        "SELECT id, customer_id, total_cents FROM orders WHERE id IN (%s)"
++        % placeholders,
++        unique_ids,
++    ).fetchall()
++    orders = {row[0]: (row[1], row[2]) for row in order_rows}
++
++    customer_ids = sorted({customer_id for customer_id, _ in orders.values()})
++    names = {}
++    if customer_ids:
++        placeholders = ",".join("?" for _ in customer_ids)
++        customer_rows = conn.execute(
++            "SELECT id, name FROM customers WHERE id IN (%s)" % placeholders,
++            customer_ids,
++        ).fetchall()
++        names = {row[0]: row[1] for row in customer_rows}
++
+     rows = []
+     for oid in order_ids:
+-        order = conn.execute(
+-            "SELECT customer_id, total_cents FROM orders WHERE id = ?", (oid,)
+-        ).fetchone()
++        order = orders.get(oid)
+         if order is None:
+             continue
+-        customer = conn.execute(
+-            "SELECT name FROM customers WHERE id = ?", (order[0],)
+-        ).fetchone()
++        customer_id, total_cents = order
+         rows.append(
+             {
+                 "order_id": oid,
+-                "customer": customer[0],
+-                "total_cents": order[1],
++                "customer": names[customer_id],
++                "total_cents": total_cents,
+             }
+         )
+     return rows

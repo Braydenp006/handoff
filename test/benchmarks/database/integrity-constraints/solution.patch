@@ -1,0 +1,73 @@
+diff --git a/schema.sql b/schema.sql
+index 5a54056..574a005 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -1,24 +1,56 @@
+ CREATE TABLE products (
+-  sku TEXT,
+-  name TEXT,
+-  price_cents INTEGER
++  sku TEXT PRIMARY KEY,
++  name TEXT NOT NULL CHECK (length(trim(name)) > 0),
++  price_cents INTEGER NOT NULL CHECK (price_cents > 0)
+ );
+ 
+ CREATE TABLE warehouses (
+-  id INTEGER,
+-  code TEXT
++  id INTEGER PRIMARY KEY,
++  code TEXT NOT NULL UNIQUE CHECK (length(trim(code)) > 0)
+ );
+ 
+ CREATE TABLE stock (
+-  product_sku TEXT,
+-  warehouse_id INTEGER,
+-  quantity INTEGER
++  product_sku TEXT NOT NULL,
++  warehouse_id INTEGER NOT NULL,
++  quantity INTEGER NOT NULL CHECK (quantity >= 0),
++  PRIMARY KEY (product_sku, warehouse_id),
++  FOREIGN KEY (product_sku) REFERENCES products(sku)
++    ON UPDATE CASCADE ON DELETE RESTRICT,
++  FOREIGN KEY (warehouse_id) REFERENCES warehouses(id)
++    ON UPDATE CASCADE ON DELETE RESTRICT
+ );
+ 
+ CREATE TABLE reservations (
+   id INTEGER PRIMARY KEY,
+-  product_sku TEXT,
+-  warehouse_id INTEGER,
+-  quantity INTEGER,
+-  expires_at INTEGER
++  product_sku TEXT NOT NULL,
++  warehouse_id INTEGER NOT NULL,
++  quantity INTEGER NOT NULL CHECK (quantity > 0),
++  expires_at INTEGER NOT NULL CHECK (expires_at > 0),
++  FOREIGN KEY (product_sku, warehouse_id)
++    REFERENCES stock(product_sku, warehouse_id)
++    ON UPDATE CASCADE ON DELETE CASCADE
+ );
++
++CREATE TRIGGER reservations_stock_cap_insert
++BEFORE INSERT ON reservations
++BEGIN
++  SELECT RAISE(ABORT, 'reservation exceeds stock')
++  WHERE NEW.quantity > COALESCE(
++    (SELECT quantity FROM stock
++      WHERE product_sku = NEW.product_sku
++        AND warehouse_id = NEW.warehouse_id),
++    0
++  );
++END;
++
++CREATE TRIGGER reservations_stock_cap_update
++BEFORE UPDATE OF quantity, product_sku, warehouse_id ON reservations
++BEGIN
++  SELECT RAISE(ABORT, 'reservation exceeds stock')
++  WHERE NEW.quantity > COALESCE(
++    (SELECT quantity FROM stock
++      WHERE product_sku = NEW.product_sku
++        AND warehouse_id = NEW.warehouse_id),
++    0
++  );
++END;

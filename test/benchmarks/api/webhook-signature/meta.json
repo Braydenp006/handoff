@@ -1,0 +1,7 @@
+{
+  "category": "api",
+  "name": "webhook-signature",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "Stripe-style webhook verification: signed timestamp, skew window, multiple v1 signatures and malformed headers. check.sh uses known HMAC vectors."
+}

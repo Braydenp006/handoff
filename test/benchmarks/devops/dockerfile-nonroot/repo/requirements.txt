@@ -1,0 +1,2 @@
+# The service only uses the Python standard library. Keep this file so the
+# Dockerfile has a dependency layer to cache.

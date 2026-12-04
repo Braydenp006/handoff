@@ -1,0 +1,64 @@
+diff --git a/deploy/deployment.json b/deploy/deployment.json
+index b2a38e6..e31a9f5 100644
+--- a/deploy/deployment.json
++++ b/deploy/deployment.json
+@@ -8,33 +8,49 @@
+   },
+   "spec": {
+     "replicas": 2,
++    "revisionHistoryLimit": 3,
+     "selector": {"matchLabels": {"app": "web"}},
+     "template": {
+       "metadata": {"labels": {"app": "web"}},
+       "spec": {
++        "automountServiceAccountToken": false,
++        "securityContext": {
++          "runAsNonRoot": true,
++          "runAsUser": 10001,
++          "runAsGroup": 10001,
++          "fsGroup": 10001,
++          "seccompProfile": {"type": "RuntimeDefault"}
++        },
+         "containers": [
+           {
+             "name": "web",
+-            "image": "ghcr.io/acme/web:latest",
++            "image": "ghcr.io/acme/web:1.8.3",
+             "ports": [{"containerPort": 8080, "name": "http"}],
+             "securityContext": {
+-              "privileged": true,
+-              "runAsUser": 0
++              "allowPrivilegeEscalation": false,
++              "readOnlyRootFilesystem": true,
++              "capabilities": {"drop": ["ALL"]}
+             },
+             "env": [
+               {
+                 "name": "DATABASE_URL",
+-                "value": "postgres://app:hunter2@db:5432/app"
++                "valueFrom": {
++                  "secretKeyRef": {"name": "web-db", "key": "url"}
++                }
+               },
+               {"name": "MODE", "value": "production"}
+             ],
+-            "volumeMounts": [
+-              {"name": "docker", "mountPath": "/var/run/docker.sock"}
+-            ]
++            "resources": {
++              "requests": {"cpu": "100m", "memory": "128Mi"},
++              "limits": {"cpu": "500m", "memory": "256Mi"}
++            },
++            "readinessProbe": {
++              "httpGet": {"path": "/health", "port": 8080}
++            },
++            "livenessProbe": {
++              "httpGet": {"path": "/health", "port": 8080}
++            }
+           }
+-        ],
+-        "volumes": [
+-          {"name": "docker", "hostPath": {"path": "/var/run/docker.sock"}}
+         ]
+       }
+     }

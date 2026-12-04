@@ -1,0 +1,68 @@
+diff --git a/migrate.py b/migrate.py
+index 76f98dc..82c8079 100644
+--- a/migrate.py
++++ b/migrate.py
+@@ -3,16 +3,57 @@
+ import sqlite3
+ import sys
+ 
++VERSION = "001_add_order_totals"
++
++
++def _column_exists(conn, table, column):
++    return any(row[1] == column for row in conn.execute("PRAGMA table_info(%s)" % table))
++
+ 
+ def main(path):
+     conn = sqlite3.connect(path)
+-    conn.execute(
+-        "ALTER TABLE orders ADD COLUMN total_cents INTEGER NOT NULL DEFAULT 0"
+-    )
+-    conn.commit()
+-    conn.close()
+-    print("migrated", path)
++    try:
++        with conn:
++            conn.execute(
++                "CREATE TABLE IF NOT EXISTS schema_migrations ("
++                "version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
++            )
++            applied = conn.execute(
++                "SELECT 1 FROM schema_migrations WHERE version = ?", (VERSION,)
++            ).fetchone()
++            if applied is not None:
++                return
++            if not _column_exists(conn, "orders", "total_cents"):
++                conn.execute(
++                    "ALTER TABLE orders ADD COLUMN total_cents INTEGER NOT NULL DEFAULT 0"
++                )
++            conn.execute(
++                """
++                UPDATE orders
++                   SET total_cents = max(
++                       0,
++                       COALESCE(
++                           (SELECT SUM(quantity * unit_cents)
++                              FROM order_items
++                             WHERE order_id = orders.id),
++                           0
++                       ) - discount_cents
++                   )
++                """
++            )
++            conn.execute(
++                "CREATE INDEX IF NOT EXISTS idx_orders_customer_total "
++                "ON orders (customer_id, total_cents)"
++            )
++            conn.execute(
++                "INSERT INTO schema_migrations (version, applied_at) "
++                "VALUES (?, datetime('now'))",
++                (VERSION,),
++            )
++    finally:
++        conn.close()
+ 
+ 
+ if __name__ == "__main__":
+     main(sys.argv[1] if len(sys.argv) > 1 else "shop.db")
++    print("ok")

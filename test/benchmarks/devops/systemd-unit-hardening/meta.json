@@ -1,0 +1,7 @@
+{
+  "category": "devops",
+  "name": "systemd-unit-hardening",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "Linux service hardening. check.sh parses the unit as INI with the Python standard library, so it needs neither systemd nor the service's dependencies."
+}

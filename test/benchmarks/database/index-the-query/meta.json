@@ -1,0 +1,7 @@
+{
+  "category": "database",
+  "name": "index-the-query",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "Tune two hot read queries by adding indexes only in tune.sql. check.sh seeds 40k orders and 120k items, runs ANALYZE, verifies both result sets and asserts the query plans use the required indexes."
+}

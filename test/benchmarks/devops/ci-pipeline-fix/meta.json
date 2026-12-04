@@ -1,0 +1,7 @@
+{
+  "category": "devops",
+  "name": "ci-pipeline-fix",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "GitHub Actions review. check.sh parses the workflow with PyYAML when available and falls back to structural assertions; it never runs a runner."
+}

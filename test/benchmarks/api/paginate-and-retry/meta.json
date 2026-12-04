@@ -1,0 +1,7 @@
+{
+  "category": "api",
+  "name": "paginate-and-retry",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "A stdlib-only integration exercise. check.sh runs three local HTTP servers: normal retries and pagination, a non-retryable 404, and a server that always returns 500 to assert the four-attempt cap."
+}

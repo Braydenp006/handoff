@@ -1,0 +1,29 @@
+diff --git a/exporters/csv_exporter.py b/exporters/csv_exporter.py
+new file mode 100644
+index 0000000..217ed2c
+--- /dev/null
++++ b/exporters/csv_exporter.py
+@@ -0,0 +1,23 @@
++"""CSV exporter."""
++
++from . import register
++
++
++def _cell(value):
++    if value is None:
++        return ""
++    text = str(value)
++    if any(character in text for character in ',"\r\n'):
++        return '"' + text.replace('"', '""') + '"'
++    return text
++
++
++@register("csv")
++def export_csv(rows):
++    if not rows:
++        return ""
++    columns = sorted(rows[0])
++    lines = [",".join(columns)]
++    for row in rows:
++        lines.append(",".join(_cell(row.get(column)) for column in columns))
++    return "\n".join(lines) + "\n"

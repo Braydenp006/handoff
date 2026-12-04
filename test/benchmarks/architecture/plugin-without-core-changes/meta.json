@@ -1,0 +1,7 @@
+{
+  "category": "architecture",
+  "name": "plugin-without-core-changes",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "Extend an auto-discovered exporter registry with one new module. check.sh pins every core file, runs the existing tests, and exercises CSV quoting edge cases."
+}

@@ -1,0 +1,11 @@
+"""Small arithmetic helpers exercised by the CI fixture."""
+
+
+def add(a, b):
+    return a + b
+
+
+def divide(a, b):
+    if b == 0:
+        raise ValueError("cannot divide by zero")
+    return a / b

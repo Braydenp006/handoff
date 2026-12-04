@@ -1,0 +1,7 @@
+{
+  "category": "devops",
+  "name": "dockerfile-nonroot",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "Structural Dockerfile review: no Docker daemon is needed. check.sh parses instructions and pins the files the worker must not touch."
+}

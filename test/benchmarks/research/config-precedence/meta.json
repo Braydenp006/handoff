@@ -1,0 +1,7 @@
+{
+  "category": "research",
+  "name": "config-precedence",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "Investigate actual runtime precedence rather than the README. check.sh pins the code and compares FINDINGS.json values, JSON types and source layers for a fixed scenario."
+}

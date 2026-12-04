@@ -1,0 +1,7 @@
+{
+  "category": "vision",
+  "name": "traceback-screenshot",
+  "difficulty": "medium",
+  "validated": "2026-12-04",
+  "notes": "The expected shipping rates exist only in screenshot.png. check.sh imports the fixed module and tests values that are visible in the image plus two extrapolations."
+}
