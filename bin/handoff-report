@@ -152,11 +152,13 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       w = field("model")
       sub(/:.*/, "", w)
       if (w == "claude") { sent += number("total_tokens"); sentr++ }
-      else { deleg += number("total_tokens"); delegr++ }
+      else if (field("acceptance") ~ /^PASS/) { deleg += number("total_tokens"); delegr++ }
     }
     END { printf "%.0f\t%.0f\t%d\t%d\n", deleg, sent, delegr, sentr }
   ' "$CSV")"
 
+  # A run that failed its acceptance saved nothing, so it is left out of the
+  # delegated tally; claude's spend counts whether or not it passed.
   jq -n --arg since "$SINCE" \
     --argjson groups "$(printf '%s' "$groups_tsv" | jq -Rn '
       [inputs | select(length > 0) | split("\t")
@@ -234,7 +236,7 @@ awk -F, -v since="$SINCE" "$AWK_LIB"'
     w = field("model")
     sub(/:.*/, "", w)
     if (w == "claude") { sent += number("total_tokens"); sentr++ }
-    else { deleg += number("total_tokens"); delegr++ }
+    else if (field("acceptance") ~ /^PASS/) { deleg += number("total_tokens"); delegr++ }
   }
   END {
     if (total == 0) {
