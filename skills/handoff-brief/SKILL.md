@@ -38,6 +38,7 @@ command that proves it worked. Do it yourself when:
 ```markdown
 # Task: <one line>
 Scope: <files>
+Category: <kind of work: ui, tests, refactor, docs, bugfix, data, …>
 Read only: <whole files the worker may open, small ones only>
 Where to look: <function names and line ranges, in prose>
 Requires: <commands it needs>        (optional)
@@ -81,7 +82,14 @@ Report: files changed, tests run, uncertainties. Do not commit.
    A suite that cannot pass there will eat the whole turn budget.
 7. **Check the plan too:** `handoff <brief> --dry-run` costs nothing, and its
    preflight line must say `0 warning(s)`.
-8. **Write briefs with a quoted heredoc** (`<<'EOF'`) or the Write tool. An
+8. **Always write `Category:`.** Use one of the shipped benchmark
+   categories (`handoff benchmark suites` lists them: api, architecture,
+   bugfix, data, database, devops, docs, performance, refactor, research,
+   review, security, shell, tests, ui, vision). Each run is recorded under its
+   category, which is how the Models tab learns which model is good at which
+   kind of work, and how `routing.<category>` picks a worker. A brief without
+   one counts as `general` and teaches nothing.
+9. **Write briefs with a quoted heredoc** (`<<'EOF'`) or the Write tool. An
    unquoted heredoc silently runs everything in backticks, which deletes the
    Acceptance command.
 

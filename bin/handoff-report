@@ -196,14 +196,108 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       }
     }' "$CSV" | sort)"
 
+  # Same numbers as groups, split by category as well as model. Rows without a
+  # category (older ones, empty ones) count as `general`.
+  categories_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
+    since != "" && substr(field("timestamp"), 1, 10) < since { next }
+    {
+      c = field("category"); if (c == "") c = "general"
+      m = field("model"); if (m == "") m = "unknown"
+      k = c SUBSEP m
+      group[k] = 1; cat[k] = c; mdl[k] = m; runs[k]++
+      if (field("acceptance") ~ /^PASS/) pass[k]++
+      cost[k] += number("cost_usd")
+      tok[k, ++ntok[k]] = number("total_tokens")
+      dur[k, ++ndur[k]] = number("duration_s")
+    }
+    END {
+      for (k in group) {
+        c = cat[k]; gsub(/\t/, " ", c)
+        m = mdl[k]; gsub(/\t/, " ", m)
+        printf "%s\t%s\t%d\t%d\t%.0f\t%.1f\t%.4f\n", c, m, runs[k], pass[k],
+          median(k, ntok[k], 1), median(k, ndur[k], 2), cost[k]
+      }
+    }' "$CSV")"
+
+  # One pick per category, from the entries with enough runs to mean something.
+  # It carries the numbers the ordering needs; jq does the ordering and the
+  # `reason` string.
+  picks_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
+    since != "" && substr(field("timestamp"), 1, 10) < since { next }
+    {
+      c = field("category"); if (c == "") c = "general"
+      m = field("model"); if (m == "") m = "unknown"
+      k = c SUBSEP m
+      group[k] = 1; cat[k] = c; mdl[k] = m; runs[k]++
+      if (field("acceptance") ~ /^PASS/) pass[k]++
+      cost[k] += number("cost_usd")
+      dur[k, ++ndur[k]] = number("duration_s")
+    }
+    END {
+      for (k in group) {
+        if (runs[k] < 3) continue
+        c = cat[k]; gsub(/\t/, " ", c)
+        m = mdl[k]; gsub(/\t/, " ", m)
+        printf "%s\t%s\t%d\t%d\t%.4f\t%.1f\n", c, m, runs[k], pass[k],
+          cost[k], median(k, ndur[k], 2)
+      }
+    }' "$CSV")"
+
+  # Runs per model per ISO week, dated by that week's Monday. The weekday comes
+  # from days since the epoch (1970-01-01 was a Thursday), so no date(1) or
+  # gawk-only time functions are involved.
+  history_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
+    function days_from_civil(y, m, d,   era, yoe, doy, doe) {
+      y -= (m <= 2)
+      era = int(y / 400)
+      yoe = y - era * 400
+      doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+      doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+      return era * 146097 + doe - 719468
+    }
+    function civil_from_days(z,   era, doe, yoe, y, doy, mp, d, m) {
+      z += 719468
+      era = int(z / 146097)
+      doe = z - era * 146097
+      yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
+      y = yoe + era * 400
+      doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
+      mp = int((5 * doy + 2) / 153)
+      d = doy - int((153 * mp + 2) / 5) + 1
+      m = mp + (mp < 10 ? 3 : -9)
+      y += (m <= 2)
+      return sprintf("%04d-%02d-%02d", y, m, d)
+    }
+    function monday(ts,   d, wd) {
+      d = days_from_civil(substr(ts, 1, 4) + 0, substr(ts, 6, 2) + 0,
+        substr(ts, 9, 2) + 0)
+      wd = ((d + 3) % 7 + 7) % 7
+      return civil_from_days(d - wd)
+    }
+    since != "" && substr(field("timestamp"), 1, 10) < since { next }
+    {
+      m = field("model"); if (m == "") m = "unknown"
+      ts = field("timestamp")
+      w = (ts == "" ? "" : monday(ts))
+      k = m SUBSEP w
+      group[k] = 1; mdl[k] = m; wk[k] = w; runs[k]++
+      if (field("acceptance") ~ /^PASS/) pass[k]++
+    }
+    END {
+      for (k in group) {
+        m = mdl[k]; gsub(/\t/, " ", m)
+        printf "%s\t%s\t%d\t%d\n", m, wk[k], runs[k], pass[k]
+      }
+    }' "$CSV")"
+
   recent_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
     {
-      printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\n",
+      printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\t%s\n",
         field("timestamp"), field("branch"), field("model"), field("worker_status"),
         field("agy_status"), field("acceptance"), number("total_tokens"),
         field("cost_usd"), field("duration_s"), number("files_changed"),
-        field("rounds"), field("model_used")
+        field("rounds"), field("model_used"), field("category")
     }' "$CSV" | tail -n 50 | tac 2>/dev/null || true)"
 
   # Tokens claude never saw because a run went to another worker: a fact, not
@@ -232,6 +326,33 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
           median_tokens: (.[3] | tonumber), cache_read: (.[4] | tonumber),
           median_s: (.[5] | tonumber), cost: (.[6] | tonumber),
           cost_known: ((.[6] | tonumber) > 0)}]')" \
+    --argjson categories "$(printf '%s' "$categories_tsv" | jq -Rn '
+      [inputs | select(length > 0) | split("\t")
+       | {category: .[0], model: .[1], runs: (.[2] | tonumber),
+          passed: (.[3] | tonumber),
+          pass_rate: (if (.[2] | tonumber) > 0 then (((.[3] | tonumber) * 100 / (.[2] | tonumber)) | floor) else 0 end),
+          median_tokens: (.[4] | tonumber), median_s: (.[5] | tonumber),
+          cost: (.[6] | tonumber), cost_known: ((.[6] | tonumber) > 0)}]
+      | sort_by(.category, -.runs)')" \
+    --argjson picks "$(printf '%s' "$picks_tsv" | jq -Rn '
+      [inputs | select(length > 0) | split("\t")
+       | {category: .[0], model: .[1], runs: (.[2] | tonumber),
+          passed: (.[3] | tonumber), cost: (.[4] | tonumber),
+          median_s: (.[5] | tonumber)}]
+      | map(. + {pass_rate: ((.passed * 100 / .runs) | floor),
+                 cost_per_pass: (if .cost <= 0 or .passed == 0 then null
+                                 else (.cost / .passed) end)})
+      | sort_by(.category, -.pass_rate,
+                (if .cost_per_pass == null then 1 else 0 end), .cost_per_pass,
+                .median_s)
+      | group_by(.category)
+      | map(.[0] | {category, model, runs, pass_rate, cost_per_pass, median_s,
+                    reason: "\(.pass_rate)% of \(.runs) runs"})')" \
+    --argjson history "$(printf '%s' "$history_tsv" | jq -Rn '
+      [inputs | select(length > 0) | split("\t")
+       | {model: .[0], week: .[1], runs: (.[2] | tonumber),
+          passed: (.[3] | tonumber)}]
+      | sort_by(.model, .week)')" \
     --argjson recent "$(printf '%s' "$recent_tsv" | jq -Rn '
       # Old rows predate some columns, so every number degrades to 0.
       def num: (tonumber? // 0);
@@ -240,13 +361,17 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
           run_status: .[4], acceptance: .[5], total_tokens: (.[6] | num),
           cost: (.[7] | num), duration_s: (.[8] | num),
           files_changed: (.[9] | num), rounds: ((.[10] | num) // 1),
-          model_used: (.[11] // "")}]')" \
+          model_used: (.[11] // ""),
+          category: ((.[12] // "") | if . == "" then "general" else . end)}]')" \
     --argjson savings "$(printf '%s' "$savings_tsv" | jq -Rn '
       inputs | split("\t")
       | {delegated: (.[0] | tonumber), sent_to_claude: (.[1] | tonumber),
          delegated_runs: (.[2] | tonumber), claude_runs: (.[3] | tonumber)}')" \
     '{since: (if $since == "" then null else $since end),
       groups: ($groups | sort_by(-.runs)),
+      categories: $categories,
+      picks: $picks,
+      history: $history,
       totals: (($groups | map(.runs) | add // 0) as $r
                | ($groups | map(.passed) | add // 0) as $p
                | {runs: $r, passed: $p, failed: ($r - $p),

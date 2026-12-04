@@ -36,11 +36,12 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# usage.csv carries the four new columns, in order, with the values above.
+# usage.csv carries the four cost columns, in order, with the values above
+# (then category, the column after them).
 header="$(head -1 "$dir/.handoff/usage.csv")"
 row="$(tail -1 "$dir/.handoff/usage.csv")"
-costcols="$(printf '%s' "$row" | awk -F, '{print $(NF-3) ", " $(NF-2) ", " $(NF-1) ", " $NF}')"
-if [[ "$header" == *,provider,model_requested,model_used,cost_usd ]] &&
+costcols="$(printf '%s' "$row" | awk -F, '{print $(NF-4) ", " $(NF-3) ", " $(NF-2) ", " $(NF-1)}')"
+if [[ "$header" == *,provider,model_requested,model_used,cost_usd,category ]] &&
   [[ "$costcols" == "zai, glm-5, glm-5-3, 0.42" ]]; then
   printf 'ok   %s\n' "usage csv cost columns"
   PASS=$((PASS + 1))

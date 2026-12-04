@@ -57,6 +57,8 @@ cap_reason() {
 # --- the run, in the order a run happens -------------------------------------
 # resolve_worker: which adapter this run uses, and whether it may run
 resolve_worker() {
+CATEGORY="$(grep -m1 -i -E '^[[:space:]]*Category:' "$TASK_FILE" | sed -E 's/^[^:]*:[[:space:]]*//; s/[[:space:]]+$//' | tr '[:upper:]' '[:lower:]' || true)"
+[[ -n "$CATEGORY" ]] || CATEGORY="general"
 DEFAULT_WORKER="$(cfg '.default_worker')"
 DEFAULT_WORKER="${DEFAULT_WORKER:-agy}"
 if [[ "$WORKER_SET" -eq 0 ]]; then
@@ -409,7 +411,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
       --arg current_branch "${CURRENT_BRANCH:-}" --arg base "$BASE_SHA" \
       --arg worktree "${WT_PATH#"$REPO_ROOT"/}" --argjson revision "$REVISION" \
       --argjson commit "$COMMIT" \
-      --arg worker "$WORKER" --arg model "${MODEL:-default}" --arg effort "$EFFORT" \
+      --arg worker "$WORKER" --arg model "${MODEL:-default}" --arg category "$CATEGORY" --arg effort "$EFFORT" \
       --argjson slim "$SLIM" \
       --argjson worker_timeout "$TIMEOUT" --argjson accept_timeout "$ACCEPT_TIMEOUT" \
       --argjson max_turns "$MAX_TURNS" --argjson max_price "$MAX_PRICE" \
@@ -420,7 +422,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
       '{dry_run: true, repo: $repo, config: $config, task: $task,
         branch: $branch, branch_exists: ($branch_exists == 1), current_branch: $current_branch,
         base: $base, worktree: $worktree, revision: ($revision == 1), commit: ($commit == 1),
-        worker: $worker, model: $model, effort: $effort, slim: $slim,
+        worker: $worker, model: $model, category: $category, effort: $effort, slim: $slim,
         limits: {worker_s: $worker_timeout, accept_s: $accept_timeout,
                  max_turns: $max_turns, max_price: $max_price},
         continue: {rounds: $continue_rounds, budget_s: $continue_budget},
@@ -439,6 +441,7 @@ handoff plan
   worktree:     ${WT_PATH#"$REPO_ROOT"/}
   commit:       $COMMIT
   worker:       $WORKER (${MODEL:-default model})${EFFORT:+   effort: $EFFORT}$SLIM_SUFFIX
+  category:     $CATEGORY
   limits:       ${TIMEOUT}s worker, ${ACCEPT_TIMEOUT}s acceptance$([[ "$WORKER" == "vibe" ]] && printf ', %s turns, $%.2f' "$MAX_TURNS" "$MAX_PRICE")
   forbidden:    ${#FORBIDDEN[@]} path(s)
   preflight:    ${#PREFLIGHT_WARNINGS[@]} warning(s)
@@ -845,19 +848,20 @@ fi
 # New columns are appended at the end on purpose: old rows keep their fields and
 # simply have no value for them, and handoff-report looks columns up by name.
 if [[ ! -f .handoff/usage.csv ]]; then
-  printf 'timestamp,branch,model,agy_status,worker_status,duration_s,input_tokens,output_tokens,thinking_tokens,total_tokens,files_changed,acceptance,cache_read_tokens,steps,rounds,provider,model_requested,model_used,cost_usd\n' >.handoff/usage.csv
+  printf 'timestamp,branch,model,agy_status,worker_status,duration_s,input_tokens,output_tokens,thinking_tokens,total_tokens,files_changed,acceptance,cache_read_tokens,steps,rounds,provider,model_requested,model_used,cost_usd,category\n' >.handoff/usage.csv
 else
-  for col in cache_read_tokens steps rounds provider model_requested model_used cost_usd; do
+  for col in cache_read_tokens steps rounds provider model_requested model_used cost_usd category; do
     head -1 .handoff/usage.csv | grep -q "$col" || sed -i "1s/$/,$col/" .handoff/usage.csv
   done
 fi
 RUN_COST="$(printf '%s' "${COST_USD:-0}" | awk -F. 'NF > 1 { s = $2; sub(/0+$/, "", s); print (s == "" ? $1 : $1 "." s); next } { print }')"
-printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+RUN_CATEGORY="${CATEGORY//,/-}"
+printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$BRANCH" "${WORKER}:${MODEL:-default}" "${RUN_STATUS:-UNKNOWN}" "${WORKER_STATUS:-}" \
   "${DURATION:-0}" "${IN_TOKENS:-0}" "${OUT_TOKENS:-0}" "${THINK_TOKENS:-0}" "${TOTAL_TOKENS:-0}" \
   "$((CHANGED_COUNT + UNTRACKED_COUNT))" "$ACCEPT_RESULT" "${CACHE_TOKENS:-0}" "${STEPS:-}" "${ROUNDS_DONE:-1}" \
   "${PROVIDER_NAME:-unknown}" "${MODEL_REQUESTED:-default}" "${MODEL_USED:-${MODEL_REQUESTED:-default}}" \
-  "$RUN_COST" >>.handoff/usage.csv
+  "$RUN_COST" "$RUN_CATEGORY" >>.handoff/usage.csv
 
 # The same row goes to the machine ledger, which is what a monthly allowance is
 # summed from. A repo's usage.csv stays the record of that repo's runs.
