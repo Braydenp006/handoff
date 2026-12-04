@@ -1,0 +1,43 @@
+.card {
+  background: #FAFAF7;
+  border: 1px solid #d8d8d0;
+  color: #1B1B1F;
+}
+
+.card__title {
+  color: #1b1b1f;
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.card__note {
+  color: #6B6B76;
+  margin-top: 0.5rem;
+}
+
+.button {
+  background: #2F6F4E;
+  color: #FAFAF7;
+  padding: 0.5rem 1rem;
+}
+
+.button--ghost {
+  border: 1px solid #2f6f4e;
+  color: #2F6F4E;
+  background: none;
+}
+
+.alert {
+  background: #B3261E;
+  color: #fafaf7;
+}
+
+.tag {
+  border: 1px solid #D8D8D0;
+  color: #6b6b76;
+}
+
+.footer {
+  border-top: 1px solid #d8d8d0;
+  color: #6B6B76;
+}
