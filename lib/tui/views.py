@@ -7,7 +7,7 @@ from .core import handoff, plan, plan_lines
 from .fmt import branch_short, delta_money, facts, human, money, seconds, section, section_exact, table, when
 from .quota import doctor_summary, quota_of, quota_section, worker_quota, worker_state, worker_stats
 from .run import new_run, run_log_lines
-from .bench import baseline_fact, suite_argv, suite_rows, sweep_argv
+from .bench import baseline_fact, suite_argv, sweep_argv, tab_rows
 from .setup import STAGES, Setup
 
 
@@ -28,8 +28,27 @@ def model_cell(worker):
     return f"{clip(text, 24)} +{extra}" if extra else clip(text, 24)
 
 
+def bench_results(run, state, width):
+    """A finished run, printed under the list it was started from: nothing lost."""
+    g = glyphs()
+    code = run.get("code")
+    elapsed = seconds((run.get("ended") or time.time())
+                      - (run.get("started") or time.time()))
+    passed = code == 0
+    lines = ["", section("results", width),
+             (S_OK if passed else S_BAD)
+             + f"    exited {code} after {elapsed} {g['dot']} "
+             + ("every sample passed" if passed
+                else "some samples did not: the log says which"),
+             ""]
+    lines += run_log_lines(run, state)
+    lines += ["", S_DIM + "    esc clears this and lists the presets again · "
+                          "b plans a sweep"]
+    return lines
+
+
 def view_benchmarks(doc, state=None, width=100):
-    """The list of sweeps, then the selected one: pass rate, time, cost, ledger."""
+    """The presets and the sweeps, then the selected one: pass, time, cost, ledger."""
     state = state or {}
     bench = state.get("bench") or {}
     stage = bench.get("stage") or "browse"
@@ -64,34 +83,30 @@ def view_benchmarks(doc, state=None, width=100):
                               "esc cancels"]
         return lines
 
-    if stage == "suites":
-        lines = ["", section("run a baseline suite", width),
-                 S_DIM + "    shipped, validated benchmarks, 3 samples per worker "
-                         "each: the core plans it before anything spends", ""]
-        rows = suite_rows(bench.get("suites"))
-        if not rows:
-            lines += [S_WARN + "    no suite found. handoff benchmark suites "
-                               "lists what shipped."]
+    if stage == "picker":
+        preset = bench.get("preset") or "all"
+        pairs = bench.get("pairs") or []
+        lines = ["", section(f"pick a model for {preset}", width),
+                 S_DIM + "    the preset runs 3 samples for the model you pick: "
+                         "the core plans it before anything spends", ""]
+        if not pairs:
+            lines += [S_WARN + "    no worker is installed, ready and enabled; "
+                               "tab 2 fixes that"]
         else:
-            index = max(0, min(bench.get("suite_index") or 0, len(rows) - 1))
-            lines.append("    suite:")
-            for i, (name, count) in enumerate(rows):
+            index = max(0, min(bench.get("pair_index") or 0, len(pairs) - 1))
+            lines.append("    worker:model")
+            for i, pair in enumerate(pairs):
                 mark = g["tri"] if i == index else " "
-                lines.append(f"     {mark} {name} ({count} benchmark(s))")
-        workers = bench.get("workers") or []
-        if workers:
-            lines += ["", f"    workers: {', '.join(workers)} {g['dot']} each one's "
-                          "configured model"]
-        else:
-            lines += ["", S_WARN + "    no worker is installed, ready and enabled; "
-                                   "tab 2 fixes that"]
+                lines.append(f"     {mark} {clip(pair.get('label') or '?', 34)} "
+                             f"{g['dot']} {pair.get('provider') or '-'}")
         lines += ["", S_DIM + "    enter shows the plan (nothing is spent) · "
                               "esc cancels"]
         return lines
 
     if stage == "suite_confirm":
         argv_text = "handoff " + " ".join(suite_argv(bench.get("suite") or "all",
-                                                     bench.get("workers") or []))
+                                                     bench.get("workers") or [],
+                                                     bench.get("suite_models") or [], 3))
         lines = ["", section("confirm", width), f"    {clip(argv_text, width - 8)}", "",
                  S_WARN + "    every sample is a real run: this spends each worker's "
                           "quota"]
@@ -124,62 +139,65 @@ def view_benchmarks(doc, state=None, width=100):
                   "    n or esc cancels — nothing has run yet"]
         return lines
 
-    if stage in ("running", "done") and run:
+    if stage == "running" and run:
         argv_text = "handoff " + " ".join(run.get("argv") or [])
-        if stage == "running":
-            elapsed = seconds(time.time() - (run.get("started") or time.time()))
-            lines = ["", section("sweeping", width),
-                     f"    {clip(argv_text, max(20, width - 22))} {g['dot']} "
-                     f"{elapsed} elapsed"]
-            if run.get("abort_armed"):
-                lines += [S_WARN + "    press x again to terminate the sweep"]
-            else:
-                lines += [S_DIM + "    one sample per combination, in order · "
-                                  "↑/↓ scrolls · x terminates · q quits (it keeps going)"]
-            return lines + [""] + run_log_lines(run, state)
-        code = run.get("code")
-        elapsed = seconds((run.get("ended") or time.time())
-                          - (run.get("started") or time.time()))
-        passed = code == 0
-        lines = ["", section("finished", width),
-                 (S_OK if passed else S_BAD)
-                 + f"    exited {code} after {elapsed} {g['dot']} "
-                 + ("every sample passed" if passed
-                    else "some samples did not: the table says which"),
-                 ""]
-        lines += run_log_lines(run, state)
-        lines += ["", S_DIM + "    enter lists the sweeps again · b plans another"]
-        return lines
+        elapsed = seconds(time.time() - (run.get("started") or time.time()))
+        lines = ["", section("sweeping", width),
+                 f"    {clip(argv_text, max(20, width - 22))} {g['dot']} "
+                 f"{elapsed} elapsed"]
+        if run.get("abort_armed"):
+            lines += [S_WARN + "    press x again to terminate the sweep"]
+        else:
+            lines += [S_DIM + "    one sample per combination, in order · "
+                              "↑/↓ scrolls · x terminates · q quits (it keeps going)"]
+        return lines + [""] + run_log_lines(run, state)
 
-    # browse
+    # browse: the shipped presets first, then this repo's sweeps
+    tail = bench_results(run, state, width) if stage == "done" and run else []
     lines = ["", section("benchmarks", width),
              S_DIM + "    one brief across workers and models, read through the "
                      "core: handoff benchmark show --json"]
     if error:
         lines += [S_BAD + "    " + clip(error, width - 6)]
-    if not items:
+    rows = tab_rows(items, bench.get("suites"))
+    if not rows:
         if not bench.get("at"):
-            return lines + ["", S_DIM + "    reading…"]
+            return lines + ["", S_DIM + "    reading…"] + tail
         return lines + ["", S_WARN + "    no sweeps yet — press b to plan one",
                         S_DIM + "    the CLI does it too: handoff benchmark "
-                                "<brief> --workers a,b"]
+                                "<brief> --workers a,b"] + tail
 
-    chosen = selected or (items[0].get("id") or "")
-    rows = []
-    for item in items[:12]:
-        here = item.get("id") == chosen
-        cells = [
-            (g["tri"] if here else " ") + " " + clip(item.get("id") or "?", 30),
+    chosen = selected or ""
+    here = max(0, min(bench.get("row") or 0, len(rows) - 1))
+    if any(row.get("kind") == "preset" for row in rows):
+        lines.append("    presets:")
+        for i, row in enumerate(rows):
+            if row.get("kind") != "preset":
+                continue
+            mark = g["tri"] if i == here else " "
+            lines.append(f"     {mark} {row.get('name') or '?'} "
+                         f"({row.get('count') or 0} benchmark(s))")
+
+    sweeps = []
+    for i, row in enumerate(rows):
+        if row.get("kind") != "sweep":
+            continue
+        item = row.get("item") or {}
+        focus = i == here
+        sweeps.append((S_STRONG if focus else S_DIM, [
+            (g["tri"] if focus else " ") + " " + clip(item.get("id") or "?", 30),
             when(item.get("started_at")),
             f"{item.get('passed') or 0}/{item.get('runs') or 0}",
             ",".join(item.get("workers") or []),
-        ]
-        rows.append((S_STRONG if here else S_DIM, cells))
-    lines += [""] + table(["benchmark", "when", "pass", "workers"],
-                          rows, aligns="llrl", width=width)
+        ]))
+        if len(sweeps) == 12:
+            break
+    if sweeps:
+        lines += [""] + table(["benchmark", "when", "pass", "workers"],
+                              sweeps, aligns="llrl", width=width)
 
     if detail is None or detail.get("id") != chosen:
-        return lines + ["", S_DIM + "    reading the selected sweep…"]
+        return lines + ["", S_DIM + "    reading the selected sweep…"] + tail
 
     totals = detail.get("totals") or {}
     cost = totals.get("cost") or {}
@@ -254,9 +272,9 @@ def view_benchmarks(doc, state=None, width=100):
         if notes:
             lines.append(S_WARN + f"    {notes} combination(s) disagree with usage.csv: "
                                   "read the run log, not this table")
-    lines += ["", S_DIM + "    b plans a sweep · s runs a suite · ↑/↓ picks one · r reloads · "
-                          "git -C .handoff/worktrees/<branch> diff shows the work"]
-    return lines
+    lines += ["", S_DIM + "    enter picks a model and runs a preset (asks first) · "
+                          "b plans a sweep · r reloads · q quits"]
+    return lines + tail
 
 
 def view_overview(doc, state=None, width=100):

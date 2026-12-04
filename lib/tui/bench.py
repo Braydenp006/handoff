@@ -34,18 +34,22 @@ def benchmark_show(bench_id=""):
 
 
 def bench_fetch(selected=""):
-    """The list plus the selected sweep's aggregation: (items, doc, id, error).
+    """The tab in one load: the sweeps, the selected one, and the presets.
 
-    One call for both, because the detail panel must never show a different
-    sweep than the highlighted row.
+    One call for all of it, because the list must never show a preset count
+    that disagrees with what the core would run, or a detail panel for a
+    different sweep than the highlighted row. The model listing is *not* here:
+    it asks every installed CLI what it can run, which takes seconds on a
+    machine with all of them, and the tab must not wait to draw. The picker
+    asks for it when it opens.
     """
     items, err = benchmark_list()
-    if not items:
-        return [], None, "", err
+    suites = suite_list()
     ids = [item.get("id") or "" for item in items]
-    chosen = selected if selected in ids else ids[0]
-    doc, derr = benchmark_show(chosen)
-    return items, doc, chosen, (err or derr)
+    chosen = selected if selected in ids else (ids[0] if ids else "")
+    doc, derr = (None, None) if not chosen else benchmark_show(chosen)
+    return {"list": items, "doc": doc, "selected": chosen,
+            "error": err or derr or "", "suites": suites}
 
 
 def new_bench(initial=""):
@@ -54,7 +58,8 @@ def new_bench(initial=""):
         "thread": None, "stage": "browse", "briefs": brief_candidates(initial),
         "index": 0, "brief": "", "plan": None, "plan_error": "",
         "workers": [], "run": None,
-        "suites": [], "suite_index": 0, "suite": "all",
+        "suites": [], "row": 0, "preset": "all", "pairs": [], "pair_index": 0,
+        "models": {}, "suite": "all", "suite_models": [],
         "suite_dry": None, "suite_error": "",
     }
 
@@ -99,17 +104,74 @@ def suite_rows(suites):
     return [("all", len(suites or []))] + list(counts.items())
 
 
-def suite_argv(suite, workers):
+def tab_rows(items, suites):
+    """The tab's list: the shipped presets first, then this repo's sweeps."""
+    rows = [{"kind": "preset", "id": "suite:" + name, "name": name, "count": count}
+            for name, count in suite_rows(suites)]
+    rows += [{"kind": "sweep", "id": item.get("id") or "", "item": item}
+             for item in items or []]
+    return rows
+
+
+def models_doc(timeout=120):
+    """`handoff models --json`: which workers and ids a picker can offer."""
+    code, out, err = handoff("models", "--json", timeout=timeout)
+    if code != 0 or not out.strip():
+        return {}, (err.strip() or f"handoff models exited {code}")
+    try:
+        return json.loads(out), None
+    except json.JSONDecodeError as exc:
+        return {}, f"models is not JSON: {exc}"
+
+
+def model_rows(status_doc, models_doc, enabled_names):
+    """One row per enabled worker and model: its own first, then what it lists.
+
+    The rows come from the status object, which is fast and always current; the
+    model listing only *adds* ids, so a slow or absent listing still leaves a
+    picker with every worker and the model it is configured with. claude is
+    skipped on purpose: it has no listing command, so its ids are not knowable
+    from here and a picker full of guesses is worse than none.
+    """
+    names = set(enabled_names or [])
+    listed = {}
+    for worker in (models_doc or {}).get("workers") or []:
+        listed[worker.get("name") or ""] = (worker.get("models") or [])
+    rows = []
+    for worker in (status_doc or {}).get("workers") or []:
+        name = worker.get("name") or ""
+        if not name or name not in names or name == "claude":
+            continue
+        if not worker.get("installed") or not worker.get("ready", True):
+            continue
+        provider = worker.get("provider") or "-"
+        default = worker.get("model") or ""
+        rows.append({"label": f"{name}:{default or 'default'}", "worker": name,
+                     "model": default, "provider": provider})
+        for entry in (listed.get(name) or [])[:8]:
+            model = (entry or {}).get("id") or ""
+            if not model or model == default:
+                continue
+            rows.append({"label": f"{name}:{model}", "worker": name,
+                         "model": model, "provider": provider})
+    return rows
+
+
+def suite_argv(suite, workers, models, jobs):
     """The command the suite confirmation shows, and the one that runs."""
     argv = ["benchmark", "--suite", suite]
     if workers:
         argv += ["--workers", ",".join(workers)]
-    return argv
+    picked = [model for model in models or [] if model]
+    if picked:
+        argv += ["--models", ",".join(picked)]
+    return argv + ["--jobs", str(jobs)]
 
 
-def suite_plan(suite, workers):
+def suite_plan(suite, workers, models, jobs):
     """The core's own dry run, kept as its output lines: a typo costs nothing."""
-    code, out, err = handoff(*suite_argv(suite, workers), "--dry-run", timeout=120)
+    code, out, err = handoff(*suite_argv(suite, workers, models, jobs),
+                             "--dry-run", timeout=120)
     if code != 0:
         return None, (err.strip() or out.strip() or f"handoff exited {code}")
     return out.splitlines(), None
