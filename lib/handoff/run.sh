@@ -807,7 +807,8 @@ printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
 # The same row goes to the machine ledger, which is what a monthly allowance is
 # summed from. A repo's usage.csv stays the record of that repo's runs.
 spend_record "$REPO_ROOT" "$WORKER" "${PROVIDER_NAME:-unknown}" "${MODEL_USED:-${MODEL_REQUESTED:-default}}" \
-  "$RUN_COST" "${TOTAL_TOKENS:-0}" "${ACCEPT_RESULT%% *}"
+  "$RUN_COST" "${TOTAL_TOKENS:-0}" "${ACCEPT_RESULT%% *}" \
+  "${IN_TOKENS:-0}" "${OUT_TOKENS:-0}" "${CACHE_TOKENS:-0}"
 }
 
 # accept_summary: the lines of an acceptance log worth reading. When one of
