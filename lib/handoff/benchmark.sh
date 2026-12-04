@@ -550,11 +550,197 @@ bench_invoke() { # <repo> <worker> <model or ""> <branch> [extra args...]
   ( cd "$repo" && "$BIN_DIR/handoff" "${args[@]}" )
 }
 
+# Where the shipped benchmark fixtures live: one dir per category, one per
+# benchmark, each with brief.md, repo/, check.sh and meta.json.
+bench_suites_dir() {
+  printf '%s' "${HANDOFF_SUITES_DIR:-$SHARE_DIR/../test/benchmarks}"
+}
+
+# suites: the index of the shipped benchmarks, from their meta.json files only.
+bench_suites_list() { # <json>
+  local json="$1" suites f entries=""
+  suites="$(bench_suites_dir)"
+  local f
+  for f in "$suites"/*/*/meta.json; do
+    [[ -f "$f" ]] || continue
+    entries+="$(jq -c 'if .category and .name
+        then {category: .category, name: .name, difficulty: (.difficulty // null)}
+        else empty end' "$f" 2>/dev/null)"$'\n'
+  done
+  if [[ "$json" -eq 1 ]]; then
+    printf '%s' "$entries" | jq -s 'sort_by([.category, .name])'
+    return 0
+  fi
+  if [[ -z "${entries//[[:space:]]/}" ]]; then
+    printf 'no benchmark suites in %s\n' "$suites"
+    return 0
+  fi
+  printf '%s' "$entries" | jq -sr 'sort_by([.category, .name])
+    | .[] | "\(.category)/\(.name)\t\(.difficulty // "")"' \
+    | awk -F'\t' '{ printf "%-24s %s\n", $1, $2 }'
+  return 0
+}
+
+# --suite: run every benchmark of one category (or all of them), each in its own
+# throwaway repo under XDG_STATE_HOME. The samples themselves are ordinary
+# benchmark sweeps in those repos, so the whole engine below applies unchanged.
+bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <json>
+  local want="$1" workers_arg="$2" models_arg="$3" repeat="$4" dry="$5" json="$6"
+  local suites f cats="" entry
+  suites="$(bench_suites_dir)"
+  if [[ -d "$suites" ]]; then
+    for f in "$suites"/*/; do
+      [[ -d "$f" ]] || continue
+      cats+="$(basename "$f")"$'\n'
+    done
+  fi
+  local -a matches=()
+  if [[ "$want" == "all" ]]; then
+    for f in "$suites"/*/*/meta.json; do
+      [[ -f "$f" ]] || continue
+      matches+=("$(dirname "$f")")
+    done
+  else
+    if [[ ! -d "$suites/$want" ]]; then
+      printf 'error: unknown suite category: %s\n' "$want" >&2
+      printf 'try:   handoff benchmark suites\n' >&2
+      printf '       categories: %s\n' \
+        "$(printf '%s' "$cats" | sed '/^$/d' | paste -sd' ')" >&2
+      return 3
+    fi
+    for f in "$suites/$want"/*/meta.json; do
+      [[ -f "$f" ]] || continue
+      matches+=("$(dirname "$f")")
+    done
+  fi
+  if [[ ${#matches[@]} -eq 0 ]]; then
+    printf 'no benchmark suites in %s\n' "$suites"
+    return 0
+  fi
+
+  local -a names=()
+  for f in "${matches[@]}"; do
+    names+=("$(jq -r '"\(.category)/\(.name)"' "$f/meta.json" 2>/dev/null \
+      || basename "$(dirname "$f")")")
+  done
+
+  # How many runs a real sweep would make, for --dry-run only.
+  local nw=1 nm=1 w m list
+  if [[ -n "$workers_arg" ]]; then
+    nw=0
+    IFS=, read -r -a list <<<"$workers_arg"
+    for w in "${list[@]}"; do
+      [[ -n "${w//[[:space:]]/}" ]] && nw=$((nw + 1))
+    done
+  fi
+  if [[ -n "$models_arg" ]]; then
+    nm=0
+    IFS=, read -r -a list <<<"$models_arg"
+    for m in "${list[@]}"; do
+      [[ -n "${m//[[:space:]]/}" ]] && nm=$((nm + 1))
+    done
+  fi
+
+  if [[ "$dry" -eq 1 ]]; then
+    local doc
+    doc="$(jq -cn --arg suite "$want" --argjson benchmarks \
+      "$(printf '%s\n' "${names[@]}" | jq -Rn '[inputs]')" \
+      --argjson runs "$(( ${#matches[@]} * nw * nm * repeat ))" \
+      --argjson repeat "$repeat" \
+      '{dry_run: true, suite: $suite, benchmarks: $benchmarks,
+        repeat: $repeat, runs: $runs}')"
+    if [[ "$json" -eq 1 ]]; then
+      printf '%s\n' "$doc"
+    else
+      printf '%s' "$doc" | jq -r '
+        "suite \(.suite)   (dry run: nothing is spent)",
+        ("  \(.benchmarks | length) benchmark(s), \(.runs) run(s), repeat: \(.repeat)"),
+        "",
+        (.benchmarks[] | "  \(.))")'
+    fi
+    return 0
+  fi
+
+  command -v jq >/dev/null || {
+    printf 'error: jq is required\n' >&2
+    return 3
+  }
+
+  local id base started root dest cat name abs rc worst=0 line
+  id="suite-$(date -u +%Y%m%dT%H%M%SZ)"
+  base="${XDG_STATE_HOME:-$HOME/.local/state}/handoff/suites/$id"
+  mkdir -p "$base" || return 3
+  started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # The handoff config the throwaway repos inherit: the repo the command runs
+  # from, when there is one.
+  root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+
+  local -a inner=() done_names=()
+  for f in "${matches[@]}"; do
+    cat="$(jq -r '.category // ""' "$f/meta.json" 2>/dev/null)"
+    name="$(jq -r '.name // ""' "$f/meta.json" 2>/dev/null)"
+    dest="$base/$cat-$name"
+    if [[ ! -d "$f/repo" || ! -f "$f/brief.md" ]]; then
+      printf 'error: %s has no repo/ or brief.md\n' "$f" >&2
+      worst=3
+      continue
+    fi
+    mkdir -p "$dest"
+    cp -R "$f/repo/." "$dest/"
+    printf '.handoff/\n' >>"$dest/.gitignore"
+    git -C "$dest" init -q
+    git -C "$dest" add -A
+    git -C "$dest" -c user.name=handoff -c user.email=handoff@localhost \
+      commit -qm "benchmark $cat/$name"
+    if [[ -n "$root" && -f "$root/.handoff.json" ]]; then
+      jq '{forbidden: [".handoff.json"], timeouts: .timeouts, workers: .workers}' \
+        "$root/.handoff.json" >"$dest/.handoff.json"
+    else
+      jq -cn '{forbidden: [".handoff.json"]}' >"$dest/.handoff.json"
+    fi
+    mkdir -p "$dest/.handoff"
+    abs="$(cd "$f" && pwd)"
+    while IFS= read -r line; do
+      printf '%s\n' "${line//\{\{BENCH\}\}/$abs}"
+    done <"$f/brief.md" >"$dest/.handoff/brief.md"
+
+    printf '%s/%s\n' "$cat" "$name"
+    inner=("$BIN_DIR/handoff" benchmark .handoff/brief.md --repeat "$repeat")
+    if [[ -n "$workers_arg" ]]; then inner+=(--workers "$workers_arg"); fi
+    if [[ -n "$models_arg" ]]; then inner+=(--models "$models_arg"); fi
+    set +e
+    ( cd "$dest" && "${inner[@]}" )
+    rc=$?
+    set -e
+    [[ "$rc" -eq 0 ]] || { [[ "$worst" -eq 0 ]] && worst="$rc"; }
+    ( cd "$dest" && "$BIN_DIR/handoff" benchmark show ) || true
+    done_names+=("$cat/$name")
+  done
+
+  jq -n --arg id "$id" --arg suite "$want" \
+    --argjson benchmarks "$(printf '%s\n' "${done_names[@]}" | jq -Rn '[inputs]')" \
+    --argjson workers "$(if [[ -n "$workers_arg" ]]; then
+      printf '%s\n' "$workers_arg" | tr ',' '\n' | jq -Rn '[inputs | select(length > 0)]'
+    else printf '[]'; fi)" \
+    --argjson models "$(if [[ -n "$models_arg" ]]; then
+      printf '%s\n' "$models_arg" | tr ',' '\n' | jq -Rn '[inputs | select(length > 0)]'
+    else printf 'null'; fi)" \
+    --argjson repeat "$repeat" --arg started "$started" \
+    --arg finished "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{id: $id, suite: $suite, benchmarks: $benchmarks, workers: $workers,
+      models: $models, repeat: $repeat, started_at: $started,
+      finished_at: $finished}' >"$base/suite.json"
+  return "$worst"
+}
+
 # benchmark: one brief across several workers and models.
 #
 #   handoff benchmark <brief> [--workers a,b] [--models x,y] [--repeat N]
 #   handoff benchmark list [--json]
 #   handoff benchmark show [<id>] [--json]
+#   handoff benchmark suites [--json]
+#   handoff benchmark --suite <category|all> [--workers a,b] [--models x,y]
+#       [--repeat N] [--dry-run]
 #
 # Nothing here decides whether a sample passed: the core's own verdict is the
 # answer, and its exit code is what the sweep reports. A sweep exits 0 when every
@@ -563,10 +749,10 @@ bench_invoke() { # <repo> <worker> <model or ""> <branch> [extra args...]
 # same precedence a single run uses.
 cmd_benchmark() {
   local action="run" json=0 dry=0 workers_arg="" models_arg="" repeat=1
-  local brief="" id=""
+  local brief="" id="" suite="" repeat_given=0
 
   case "${1:-}" in
-  list | show)
+  list | show | suites)
     action="$1"
     shift
     ;;
@@ -596,6 +782,11 @@ cmd_benchmark() {
       ;;
     --repeat)
       repeat="${2:?--repeat needs a number}"
+      repeat_given=1
+      shift 2
+      ;;
+    --suite)
+      suite="${2:?--suite needs a category or all}"
       shift 2
       ;;
     --accept)
@@ -641,6 +832,19 @@ cmd_benchmark() {
     printf 'error: --accept-timeout must be a whole number of seconds\n' >&2
     return 3
   }
+
+  # The shipped suites: neither the index nor a suite sweep needs a brief or a
+  # repo of the caller's own; every sample runs in a throwaway repo instead.
+  if [[ "$action" == "suites" ]]; then
+    bench_suites_list "$json"
+    return $?
+  fi
+  if [[ -n "$suite" ]]; then
+    # A suite repeats by default: one sample of a fixture proves little.
+    if [[ "$repeat_given" -eq 0 ]]; then repeat=3; fi
+    bench_suite_run "$suite" "$workers_arg" "$models_arg" "$repeat" "$dry" "$json"
+    return $?
+  fi
 
   local repo art
   repo="$(git rev-parse --show-toplevel 2>/dev/null)" || {
