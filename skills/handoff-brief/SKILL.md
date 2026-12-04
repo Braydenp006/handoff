@@ -99,7 +99,13 @@ Report: files changed, tests run, uncertainties. Do not commit.
 - **Pick the model for the work.**
   - Vibe `deepseek-v4-1-flash-1017` (the default): strong one-shot, weaker
     over long sessions. Use it for short, fully specified briefs.
-  - `--model zai-glm-5-3`: logic-heavy work.
+  - `--model zai-glm-5-3`: logic-heavy work, but it explores more. On
+    2026-12-04 it hit the 20-turn cap on 2 of its 3 large multi-file briefs
+    (397K and 375K tokens), while deepseek finished all six of its own,
+    including a 333-line jq feature in 16 steps, plus all three of its next
+    batch (6, 18 and 19 steps: a review fixture, two benchmark fixtures, and
+    a TUI action touching two views). Prefer deepseek with a tighter brief.
+    Use glm for one hard function, not for a multi-file feature.
   - Mistral-hosted models cost $0 in money, so Vibe's `--max-price` never
     fires. Turns and time are the only brakes, and the quota is what you
     actually spend.

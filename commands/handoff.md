@@ -130,8 +130,13 @@ unless the matching `allow_refuse_env` variable is set for sample data only.
 
 ## 3. Review before accepting
 
-Do not trust the summary; the diff and the tests are the truth. The edits are
-uncommitted in the run's own worktree, so review there:
+Do not trust the summary; the diff and the tests are the truth. Start from the
+report's digest instead of the whole diff: the `changed:` list gives each file
+as `path +added -deleted`, with files outside Scope listed first and flagged,
+and `--json` has the same data in `files` and `diffstat`, plus `warnings` and
+the failing lines in `acceptance.summary`. Open in full only the files that
+are outside Scope, larger than the brief implies, or central to the task. The
+edits are uncommitted in the run's own worktree, so review there:
 
 ```bash
 git -C .handoff/worktrees/handoff_<slug> diff
