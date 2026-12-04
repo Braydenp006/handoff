@@ -1,0 +1,9 @@
+diff --git a/REVIEW.json b/REVIEW.json
+new file mode 100644
+--- /dev/null
++++ b/REVIEW.json
+@@ -0,0 +1,4 @@
++[
++  {"file": "inventory.py", "line": 26, "claim": "remove_item subtracts qty with no check against the stock on hand: removing more than an item holds silently drives qty negative instead of raising ValueError, so the ledger keeps impossible stock."},
++  {"file": "inventory.py", "line": 31, "claim": "total_value adds qty + price instead of multiplying them; each line is worth qty * price, so the total is wrong for every item whose qty and price differ from 1."}
++]
