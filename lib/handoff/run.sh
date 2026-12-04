@@ -876,11 +876,17 @@ case "$ACCEPT_RESULT" in
 PASS) RUN_STOP="passed" ;;
 FAIL*) RUN_STOP="failed_check" ;;
 *)
-  case "$CAP" in
-  "turn limit") RUN_STOP="turn_limit" ;;
-  timeout | "time limit") RUN_STOP="timeout" ;;
-  *) RUN_STOP="error" ;;
-  esac
+  # A provider refusing on quota is not an unknown error: it is its own stop,
+  # and the retry would hit the same wall.
+  if [[ "${OUTCOME:-}" == "quota_limit" ]]; then
+    RUN_STOP="quota_limit"
+  else
+    case "$CAP" in
+    "turn limit") RUN_STOP="turn_limit" ;;
+    timeout | "time limit") RUN_STOP="timeout" ;;
+    *) RUN_STOP="error" ;;
+    esac
+  fi
   ;;
 esac
 printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \

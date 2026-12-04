@@ -955,10 +955,12 @@ def model_history_lines(usage, model, g):
 
 STOP_WORDS = [
     ("turn_limit", "turn limit"), ("timeout", "timeout"),
+    ("quota_limit", "free quota"),
     ("failed_check", "check"), ("error", "error"), ("unknown", "unknown"),
 ]
 STOP_PHRASES = [
     ("turn_limit", "hit the turn limit"), ("timeout", "timed out"),
+    ("quota_limit", "hit the free quota"),
     ("failed_check", "failed its check"),
     ("error", "stopped with an error"),
     ("unknown", "stopped for an unknown reason"),

@@ -202,6 +202,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       else if (st == "turn_limit") stt[m]++
       else if (st == "timeout") sto[m]++
       else if (st == "error") ste[m]++
+      else if (st == "quota_limit") stq[m]++
       else stu[m]++
     }
     END {
@@ -219,12 +220,13 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       }
       for (m in group) {
         gsub(/\t/, " ", m)
-        printf "%s\t%d\t%d\t%.0f\t%.0f\t%.1f\t%.4f\t%d\t%d\t%d\t%d\t%d\t%d\t%.0f\t%.0f\t%d\t%d\t%d\n", \
+        printf "%s\t%d\t%d\t%.0f\t%.0f\t%.1f\t%.4f\t%d\t%d\t%d\t%d\t%d\t%d\t%.0f\t%.0f\t%d\t%d\t%d\t%d\n", \
           m, runs[m], pass[m], \
           median(m, ntok[m], 1), cache[m], median(m, ndur[m], 2), cost[m], \
           stp[m] + 0, stf[m] + 0, stt[m] + 0, sto[m] + 0, ste[m] + 0, stu[m] + 0, \
           toksum[m] + 0, dursum[m] + 0, \
-          mk[m, "clean"] + 0, mk[m, "fixed"] + 0, mk[m, "rejected"] + 0
+          mk[m, "clean"] + 0, mk[m, "fixed"] + 0, mk[m, "rejected"] + 0, \
+          stq[m] + 0
       }
     }' "$CSV" | sort)"
 
@@ -360,7 +362,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
           cost_known: ((.[6] | tonumber) > 0),
           stops: {passed: (.[7] | tonumber), failed_check: (.[8] | tonumber),
                   turn_limit: (.[9] | tonumber), timeout: (.[10] | tonumber),
-                  error: (.[11] | tonumber), unknown: (.[12] | tonumber)},
+                  error: (.[11] | tonumber), unknown: (.[12] | tonumber),
+                  quota_limit: (.[18] | tonumber)},
           toksum: (.[13] | tonumber), dursum: (.[14] | tonumber),
           marks: {clean: (.[15] | tonumber), fixed: (.[16] | tonumber),
                   rejected: (.[17] | tonumber)}}]

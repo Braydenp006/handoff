@@ -64,9 +64,13 @@ adapter_parse() {
     def num(x): if (x | type) == "number" then x else 0 end;
     ([.[] | select(.type == "text") | (.part.text // empty)] | join("\n")) as $text
     | ([.[] | select(.type == "step_finish") | .part]) as $fin
+    # A provider refusal is an event of its own; the CLI still exits 0 for it.
+    | ([.[] | select(.type == "error")] | last) as $err
     | {
-        status: $st,
-        response: $text,
+        status: (if $err == null then $st else "ERROR" end),
+        response: (if ($text | length) > 0 then $text
+                   elif $err != null then (($err.error // {}) | .message // "")
+                   else "" end),
         usage: {
           input_tokens: ([$fin[] | num(.tokens.input)] | add // 0),
           cache_read_tokens: ([$fin[] | num(.tokens.cache.read)] | add // 0),
@@ -83,7 +87,12 @@ adapter_parse() {
         provider: (([.[] | (.part.providerID // empty)] | last)
                    // (if ($mreq | contains("/")) then ($mreq | split("/")[0]) else "" end)
                    // ""),
-        outcome: ""
+        outcome: (if $err == null then ""
+                  elif (($err.error // {}) as $e
+                        | ($e.type == "provider.free-limit"
+                           or (($e.status // "") | tostring) == "429"))
+                  then "quota_limit"
+                  else "error" end)
       }' "$f" >"$f.out" 2>/dev/null || : >"$f.out"
   if [[ -s "$f.out" ]]; then mv "$f.out" "$RUN_DIR/last-run.json"; else
     jq -n --arg st "$ok" '{status: $st, response: ""}' >"$RUN_DIR/last-run.json"
@@ -93,10 +102,129 @@ adapter_parse() {
 
 # --- quota -------------------------------------------------------------------
 # OpenCode has no plan windows of its own: the worker is whatever provider the
-# model names. OpenRouter is the one that publishes a documented credit endpoint,
-# so that is the only allowance this adapter can report, and only when its key is
-# in opencode's own auth store. Nothing here guesses at OpenAI or Google billing.
-adapter_quota_probe() {
+# model names. Two allowances are visible from this machine. OpenRouter publishes
+# a documented credit endpoint, but only when its key is in opencode's auth store.
+# Every `opencode/*` model shares one free daily limit, which opencode writes down
+# in its own SQLite database as the turns it ran and the hits it took. Nothing
+# here guesses at OpenAI or Google billing.
+
+# The shared free-model allowance, estimated from what this device ran. Only the
+# provider id, the error kind and the times are read: never message content.
+opencode_free_window() {
+  local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db"
+  if [[ ! -f "$db" ]]; then
+    echo "no opencode db at $db" >&2
+    return 1
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "python3 is not on PATH" >&2
+    return 1
+  fi
+  python3 - "$db" <<'PY'
+import json
+import sqlite3
+import sys
+from datetime import datetime, timedelta, timezone
+
+
+def fail(msg):
+    print(msg, file=sys.stderr)
+    raise SystemExit(1)
+
+
+def day_start(ms):
+    """The latest 00:15:00 UTC at or before this epoch-ms instant."""
+    d = datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
+    s = d.replace(hour=0, minute=15, second=0, microsecond=0)
+    if s > d:
+        s -= timedelta(days=1)
+    return s
+
+
+def iso(d):
+    return d.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+db = sys.argv[1]
+try:
+    con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+    turns = [r[0] for r in con.execute(
+        "SELECT time_created FROM session_message"
+        " WHERE type = 'assistant'"
+        " AND json_extract(data, '$.model.providerID') = 'opencode'")]
+    hits = [(r[0], r[1]) for r in con.execute(
+        "SELECT time_created, json_extract(data, '$.error.retryAfterMs')"
+        " FROM session_message"
+        " WHERE type = 'assistant'"
+        " AND json_extract(data, '$.error.type') = 'provider.free-limit'")]
+    con.close()
+except sqlite3.Error as exc:
+    fail("cannot read opencode db: %s" % exc)
+
+now = datetime.now(timezone.utc)
+start = day_start(now.timestamp() * 1000)
+start_ms = int(start.timestamp() * 1000)
+
+used = len([t for t in turns if t >= start_ms])
+
+# One cap per window: the turns that window allowed before it took its first hit.
+firsts = {}
+for ms, _ in hits:
+    window = int(day_start(ms).timestamp() * 1000)
+    if window not in firsts or ms < firsts[window]:
+        firsts[window] = ms
+caps = [len([t for t in turns if w <= t < hit]) for w, hit in firsts.items()]
+low = min(caps) if caps else None
+high = max(caps) if caps else None
+# The bar uses the median: one short day (a db that starts mid-window) must not
+# make every later day look nearly spent. The note still gives the whole range.
+mid = sorted(caps)[len(caps) // 2] if caps else None
+
+today = [h for h in hits if h[0] >= start_ms]
+limited = bool(today)
+resets = start + timedelta(days=1)
+if limited:
+    hit_ms, retry = max(today, key=lambda h: h[0])
+    try:
+        retry = int(retry)
+    except (TypeError, ValueError):
+        retry = 0
+    if hit_ms + retry > now.timestamp() * 1000:
+        resets = datetime.fromtimestamp((hit_ms + retry) / 1000, tz=timezone.utc)
+
+if limited:
+    percentage = 100
+    note = "free limit reached; all free models are blocked until the reset"
+elif caps:
+    percentage = min(100, round(used * 100 / mid)) if mid > 0 else None
+    note = ("estimate for this device: free models stopped after %d turns before"
+            % low if low == high else
+            "estimate for this device: free models stopped after %d–%d turns before"
+            % (low, high))
+    hours = (now - start).total_seconds() / 3600
+    if used > 0 and mid > used and hours > 0:
+        note += " · at today's pace about %sh left" % round(
+            (mid - used) / (used / hours), 1)
+else:
+    percentage = None
+    note = "no free limit hit seen yet on this device; all free models share one daily limit"
+
+print(json.dumps({
+    "kind": "daily",
+    "label": "free models (estimated)",
+    "window_s": 86400,
+    "used_percentage": percentage,
+    "resets_at": iso(resets),
+    "limit": mid,
+    "used": used,
+    "remaining": max(0, mid - used) if mid is not None else None,
+    "unit": "turns",
+    "note": note,
+}))
+PY
+}
+
+opencode_openrouter_window() {
   local auth="" key body
   local candidates=(
     "${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json"
@@ -130,12 +258,45 @@ adapter_quota_probe() {
   printf '%s' "$body" | jq -ce '
     if (.data.total_credits | type) != "number" then error("no credits in the payload")
     else
-      {source: "openrouter.ai/api/v1/credits", observed_at: null,
-       windows: [{kind: "prepaid", label: "credits", window_s: null,
-         used_percentage: null, resets_at: null,
-         limit: .data.total_credits, used: .data.total_usage,
-         remaining: ((.data.total_credits - (.data.total_usage // 0)) * 100 | round / 100),
-         unit: "usd", note: "prepaid credits; they have no reset window"}]}
+      {kind: "prepaid", label: "credits", window_s: null,
+       used_percentage: null, resets_at: null,
+       limit: .data.total_credits, used: .data.total_usage,
+       remaining: ((.data.total_credits - (.data.total_usage // 0)) * 100 | round / 100),
+       unit: "usd", note: "prepaid credits; they have no reset window"}
     end
   '
+}
+
+adapter_quota_probe() {
+  local source="opencode.db (this device only)" reasons=() windows=() w r
+  w="$(opencode_free_window 2>&1)" || {
+    reasons+=("$w")
+    w=""
+  }
+  [[ -n "$w" ]] && windows+=("$w")
+  w="$(opencode_openrouter_window 2>&1)" || {
+    reasons+=("$w")
+    w=""
+  }
+  if [[ -n "$w" ]]; then
+    windows+=("$w")
+    source+=" + openrouter.ai/api/v1/credits"
+  fi
+  if [[ "${#windows[@]}" -eq 0 ]]; then
+    local joined=""
+    for r in "${reasons[@]}"; do
+      joined="${joined:+$joined; }$r"
+    done
+    echo "${joined:-no quota source answered}" >&2
+    return 1
+  fi
+  printf '%s\n' "${windows[@]}" |
+    jq -sc --arg src "$source" '{source: $src, observed_at: null, windows: .}'
+}
+
+# The free-model estimate is local data, so it shows without a live probe too.
+adapter_quota() {
+  local w
+  w="$(opencode_free_window)" || return 1
+  jq -nc --argjson w "$w" '{source: "opencode.db (this device only)", observed_at: null, windows: [$w]}'
 }
