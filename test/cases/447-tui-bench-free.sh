@@ -70,7 +70,7 @@ fi
 exit 1
 SHIM
   chmod +x "$shim_home/opencode"
-  free_out="$( (printf '5'; sleep 4; printf '\r'; sleep 2; printf 'f'; sleep 3
+  free_out="$( (printf '4jj'; sleep 4; printf '\r'; sleep 2; printf 'f'; sleep 3
     printf '\033'; sleep 1; printf 'q') | \
     PATH="$shim_home:$FAKE_BIN:$PATH" XDG_CONFIG_HOME="$free_home/config" \
     XDG_STATE_HOME="$free_home/state" TERM=xterm-256color timeout 60 \

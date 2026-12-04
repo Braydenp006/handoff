@@ -221,7 +221,7 @@ fi
 
 # Every view renders without a terminal, which is how a TUI stays testable.
 bad=""
-for view in overview workers history run benchmarks planned; do
+for view in overview workers history run models planned; do
   out="$(cd "$dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump "$view" 2>&1)" || bad+=" $view"
   [[ -n "$out" ]] || bad+=" $view(empty)"
 done

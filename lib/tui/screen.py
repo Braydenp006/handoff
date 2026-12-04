@@ -10,10 +10,10 @@ from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_ON, S_OVER, S_PICK, S_ST
 from .core import brief_candidates, handoff, handoff_live, plan, status
 from .quota import QUOTA_REFRESH_S
 from .run import (bench_runs, busy_label, default_command, load_defaults,
-                  new_defaults, new_run, run_brief, run_is_busy, start_core)
-from .bench import BENCH_REFRESH_S, bench_fetch, group_rows, model_rows, models_doc, new_bench, pair_key, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers, tab_rows
+                  new_defaults, new_run, run_brief, run_is_busy, run_rows, start_core)
+from .bench import BENCH_REFRESH_S, bench_fetch, group_rows, model_rows, models_doc, new_bench, pair_key, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers
 from .setup import Setup
-from .views import VIEWS, render
+from .views import VIEWS, render, review_default, session_banner
 
 # The setup form is drawn as one centred column of this width at most: wide
 # enough for a model id and its instructions, narrow enough to read as a form.
@@ -131,11 +131,12 @@ class Screen:
         screen = self.stdscr
         """Load the sweep list and the selected sweep, beside the screen.
 
-        Only on the Benchmarks view, and only when something asked for it: a
+        Only on Run, whose right column lists the sweeps, and Models, which
+        shows the selected one; and only when something asked for it: a
         selection change, r, or a finished sweep. Two child processes per load,
         so it never runs on the frame that draws the cursor.
         """
-        if VIEWS[self.state["view"]] != "Benchmarks":
+        if VIEWS[self.state["view"]] not in ("Run", "Models"):
             return
         bench = self.state["bench"]
         stale = time.time() - bench.get("at", 0) >= BENCH_REFRESH_S
@@ -179,15 +180,20 @@ class Screen:
                      # orange, so there they fold onto yellow and red; a terminal
                      # that reports 256 gets the shades the bands are named after.
                      "tight": (6, curses.COLOR_YELLOW), "on": (7, curses.COLOR_YELLOW),
-                     "over": (8, curses.COLOR_RED), "worse": (9, curses.COLOR_RED)}
+                     "over": (8, curses.COLOR_RED), "worse": (9, curses.COLOR_RED),
+                     # The session banner: a solid bar, so it is a background.
+                     "banner_on": (10, curses.COLOR_BLACK, curses.COLOR_GREEN),
+                     "banner_off": (11, curses.COLOR_WHITE, curses.COLOR_RED)}
             if getattr(curses, "COLORS", 0) >= 256:
                 slots["tight"] = (6, 118)     # green-yellow
                 slots["on"] = (7, 226)        # yellow
                 slots["over"] = (8, 214)      # orange
                 slots["worse"] = (9, 196)     # red
-            for name, (slot, color) in slots.items():
+                slots["banner_on"] = (10, 16, 46)     # black on bright green
+                slots["banner_off"] = (11, 231, 196)  # white on bright red
+            for name, (slot, color, *bg) in slots.items():
                 try:
-                    curses.init_pair(slot, color, -1)
+                    curses.init_pair(slot, color, bg[0] if bg else -1)
                     style[name] = curses.color_pair(slot)
                 except curses.error:
                     pass
@@ -293,7 +299,7 @@ class Screen:
             self.put_raw(0, len(title) + 1, busy, curses.A_REVERSE)
 
         view = VIEWS[self.state["view"]].lower()
-        self.state["rows"] = max(4, height - 9)
+        self.state["rows"] = max(4, height - 10)
         setup = self.state.get("setup")
         if setup is not None:
             # The setup screen draws its own stages, list and hints; it is not a
@@ -321,9 +327,15 @@ class Screen:
             body = render(doc, view, cols, self.state)
             # Run scrolls its own log; every other view scrolls the whole body.
             offset = 0 if view == "run" else self.state["offset"]
-            for i, line in enumerate(body[offset: offset + max(1, height - 3)]):
+            # Row 1 is the session banner, on every view: whether Claude is
+            # told to plan and delegate must never be a thing to go and find.
+            on, text = session_banner(doc, cols - 1)
+            banner = style.get("banner_on" if on else "banner_off",
+                               curses.A_REVERSE)
+            self.put(1, 0, text, cols, banner | curses.A_BOLD)
+            for i, line in enumerate(body[offset: offset + max(1, height - 4)]):
                 mark = line[0] if line[:1] in MARKS else ""
-                self.put(1 + i, 0, plain(line), cols, attr_for(mark))
+                self.put(2 + i, 0, plain(line), cols, attr_for(mark))
 
         # Navigation: the active view inverted, the rest dim.
         x = 1
@@ -631,39 +643,80 @@ class Screen:
         run = self.state["run"]
         stage = run["stage"]
 
+        # A preset, a sweep or a review started from this tab owns the keys
+        # until it is dismissed, exactly as it did in its own tab.
+        if (self.state["bench"].get("stage") or "browse") != "browse":
+            return self.bench_keys(key)
+        if (self.state["review"].get("stage") or "browse") != "browse":
+            return self.history_keys(key)
+
         if stage == "select":
-            defaults = self.state.setdefault("defaults", new_defaults())
-            rows = defaults.get("rows") or []
-            if key in (ord("J"), ord("K")) and rows:
-                # Uppercase moves in the shipped list and gives it the cursor:
-                # lowercase keeps meaning this repo's .handoff/, so neither list
-                # can steal the other's enter.
-                run["focus"] = "defaults"
-                step = 1 if key == ord("J") else -1
-                defaults["row"] = (defaults["row"] + step) % len(rows)
+            col = run.get("col", 0)
+            rows = run_rows(self.state, col)
+            here = max(0, min(run["cursor"][col], max(0, len(rows) - 1)))
+            row = rows[here] if rows else {}
+            kind = row.get("kind")
+            enter = key in (10, 13, curses.KEY_ENTER)
+
+            def land(index):
+                run["cursor"][col] = index
                 run.update({"plan": None, "plan_error": ""})
+                landed = rows[index] if rows else {}
+                item = landed.get("item") or {}
+                if landed.get("kind") == "past" and item.get("branch"):
+                    run["review_branch"] = item["branch"]
+                if landed.get("kind") == "sweep":
+                    # The detail under the columns follows the cursor.
+                    self.state["bench"].update(selected=item.get("id") or "", at=0.0)
                 return True
-            if key in (curses.KEY_DOWN, ord("j")) and run["briefs"]:
-                run["focus"] = "briefs"
-                run["index"] = min(len(run["briefs"]) - 1, run["index"] + 1)
-                run.update({"plan": None, "plan_error": ""})
+
+            if key in (curses.KEY_DOWN, ord("j")) and rows:
+                return land(min(len(rows) - 1, here + 1))
+            if key in (curses.KEY_UP, ord("k")) and rows:
+                return land(max(0, here - 1))
+            if key in (ord("h"), ord("l")):
+                run["col"] = 0 if key == ord("h") else 1
                 return True
-            if key in (curses.KEY_UP, ord("k")) and run["briefs"]:
-                run["focus"] = "briefs"
-                run["index"] = max(0, run["index"] - 1)
-                run.update({"plan": None, "plan_error": ""})
+            if enter and kind == "suite":
+                # A category runs as a preset; space is what unfolds it.
+                self.open_picker(self.state["bench"], row["name"])
                 return True
-            if key == ord("v") and run.get("focus") == "defaults" and rows:
-                row = rows[defaults["row"]]
-                if row.get("kind") != "benchmark":
-                    self.state["message"] = (
-                        f"{row.get('id')} is a tool brief: {row.get('command')} "
-                        f"needs {row.get('needs')}")
-                    return True
-                run.update({"stage": "confirm_default",
-                            "default_action": {"kind": "validate", "row": row}})
+            if (enter or key == ord(" ")) and row.get("key"):
+                opened = run["opened"]
+                run["opened"] = ([k for k in opened if k != row["key"]]
+                                 if row["key"] in opened else opened + [row["key"]])
+                return True
+            if enter and kind == "brief":
+                run["index"] = run["briefs"].index(row["path"])
+                resolved, err = plan(row["path"])
+                run.update({"plan": resolved, "plan_error": err or ""})
+                if resolved is not None:
+                    run["stage"] = "confirm"
+                    self.state["offset"] = 0
+                else:
+                    self.state["message"] = f"plan failed: {err}"[:110]
+                return True
+            if key == ord("b") and kind == "brief":
+                bench = self.state["bench"]
+                bench.update(stage="choose", briefs=list(run["briefs"]),
+                             index=run["briefs"].index(row["path"]),
+                             workers=sweep_workers(self.state["doc"]), plan=None,
+                             plan_error="", brief="")
                 self.state["offset"] = 0
                 return True
+            if (enter or key == ord("v")) and kind == "bench":
+                run.update({"stage": "confirm_default",
+                            "default_action": {"kind": "validate" if key == ord("v")
+                                               else "try", "row": row["row"]}})
+                self.state["offset"] = 0
+                return True
+            if (enter or key == ord("v")) and kind in ("tool", "past"):
+                branch = ((row.get("item") or {}).get("branch") if kind == "past"
+                          else run.get("review_branch") or review_default(self.state["doc"]))
+                if not branch:
+                    self.state["message"] = "no branch to review: no run in usage.csv has one"
+                    return True
+                return self.start_review(branch)
             if key == ord("r"):
                 current = run["briefs"][run["index"]] if run["briefs"] else ""
                 found = brief_candidates()
@@ -671,6 +724,7 @@ class Screen:
                 run["index"] = found.index(current) if current in found else 0
                 run.update({"plan": None, "plan_error": ""})
                 load_defaults(self.state)  # the shipped list can change too
+                self.state["bench"]["at"] = 0.0  # and the sweeps
                 return False  # let the global r reload status too
             if key == ord("f"):
                 path = self.prompt("brief path: ")
@@ -678,33 +732,11 @@ class Screen:
                     if path not in run["briefs"]:
                         run["briefs"].insert(0, path)
                     run["index"] = run["briefs"].index(path)
-                    run.update({"plan": None, "plan_error": ""})
+                    if "briefs" not in run["opened"]:
+                        run["opened"].append("briefs")
+                    run.update({"plan": None, "plan_error": "", "col": 0})
+                    run["cursor"][0] = 1 + run["index"]
                 self.state["message"] = ""
-                return True
-            if key in (10, 13, curses.KEY_ENTER) and run.get("focus") == "defaults" and rows:
-                row = rows[defaults["row"]]
-                if row.get("kind") != "benchmark":
-                    # A tool brief cannot run from here: it needs a branch, and
-                    # the branch is chosen in History. Say the command instead of
-                    # starting something that would fail a second later.
-                    self.state["message"] = (
-                        f"{row.get('id')} is a tool brief: {row.get('command')} "
-                        f"needs {row.get('needs')}; v here validates a benchmark")
-                    return True
-                run.update({"stage": "confirm_default",
-                            "default_action": {"kind": "try", "row": row}})
-                self.state["offset"] = 0
-                return True
-            if key in (10, 13, curses.KEY_ENTER) and run["briefs"]:
-                run["focus"] = "briefs"
-                brief = run["briefs"][run["index"]]
-                resolved, err = plan(brief)
-                run.update({"plan": resolved, "plan_error": err or ""})
-                if resolved is not None:
-                    run["stage"] = "confirm"
-                    self.state["offset"] = 0
-                else:
-                    self.state["message"] = f"plan failed: {err}"[:110]
                 return True
             return False
 
@@ -713,7 +745,6 @@ class Screen:
             row = action.get("row") or {}
             if key == ord("y"):
                 argv = default_command(row, action.get("kind"))
-                run["focus"] = "defaults"
                 start_core(self.state, run, argv, "handoff " + " ".join(argv))
                 self.state["offset"] = 0
                 self.state["message"] = ("validating a fixture spends nothing"
@@ -762,7 +793,7 @@ class Screen:
         # done
         if key in (10, 13, curses.KEY_ENTER):
             run.update({"stage": "select", "plan": None, "plan_error": "",
-                        "log": [], "code": None})
+                        "log": [], "code": None, "default_action": None})
             self.state["offset"] = 0
             return True
         if key in (curses.KEY_DOWN, ord("j")):
@@ -818,16 +849,20 @@ class Screen:
             review["index"] = max(0, index - 1)
             return True
         if key == ord("v") and recent:
-            branch = recent[index].get("branch") or ""
-            code, out, err = handoff("review", branch, "--dry-run")
-            if code == 0:
-                review.update(branch=branch, dry=out.splitlines(), stage="confirm")
-                self.state["offset"] = 0
-            else:
-                first = (err.strip().splitlines() or [f"exited {code}"])[0]
-                self.state["message"] = f"review refused: {first}"[:110]
-            return True
+            return self.start_review(recent[index].get("branch") or "")
         return False
+
+    def start_review(self, branch):
+        """Ask the core for the review's dry run; y on the next screen spends."""
+        code, out, err = handoff("review", branch, "--dry-run")
+        if code == 0:
+            self.state["review"].update(branch=branch, dry=out.splitlines(),
+                                        stage="confirm")
+            self.state["offset"] = 0
+        else:
+            first = (err.strip().splitlines() or [f"exited {code}"])[0]
+            self.state["message"] = f"review refused: {first}"[:110]
+        return True
 
     def open_picker(self, bench, preset):
         """The model picker for one preset: who runs it, and with which model.
@@ -858,11 +893,10 @@ class Screen:
         self.state["offset"] = 0
 
     def bench_keys(self, key):
-        """The Benchmarks view: pick a sweep, or plan one through the core."""
+        """A preset or a sweep started from the Run tab: pick, confirm, run."""
         bench = self.state["bench"]
         stage = bench.get("stage") or "browse"
         run = bench.get("run") or {}
-        items = bench.get("list") or []
 
         if stage == "choose":
             briefs = bench.get("briefs") or []
@@ -1075,40 +1109,7 @@ class Screen:
                     return True
             return False
 
-        # browse: the presets first, then the sweeps; the cursor is one of them
-        rows = tab_rows(items, bench.get("suites"))
-        here = max(0, min(bench.get("row") or 0, max(0, len(rows) - 1)))
-
-        def move(row_index):
-            """Follow the cursor; the sweep detail follows a sweep row."""
-            bench["row"] = row_index
-            if rows[row_index].get("kind") == "sweep":
-                bench["selected"] = rows[row_index].get("id") or ""
-                bench["at"] = 0.0
-            return True
-
-        if key in (curses.KEY_DOWN, ord("j")) and rows:
-            return move(min(len(rows) - 1, here + 1))
-        if key in (curses.KEY_UP, ord("k")) and rows:
-            return move(max(0, here - 1))
-        if key == ord("b"):
-            bench.update(stage="choose", briefs=brief_candidates(), index=0,
-                         workers=sweep_workers(self.state["doc"]), plan=None,
-                         plan_error="", brief="")
-            self.state["offset"] = 0
-            return True
-        if key == ord("s"):
-            self.open_picker(bench, "all")
-            return True
-        if key in (10, 13, curses.KEY_ENTER) and rows:
-            row = rows[here]
-            if row.get("kind") == "preset":
-                self.open_picker(bench, row.get("name") or "all")
-            return True
-        if key == ord("r"):
-            # Let the global r reload status too; this only forces the sweeps.
-            bench["at"] = 0.0
-            return False
+        # browse: the Run tab's columns own the keys
         return False
 
     # --- the loop ------------------------------------------------------------
@@ -1178,11 +1179,19 @@ class Screen:
                     return
                 continue
             view = VIEWS[self.state["view"]]
+            if view == "Overview" and key == ord("h"):
+                # A machine setting, written by the core like every other one.
+                on = (self.state.get("doc") or {}).get("session_hint", True)
+                self.config_action("--user", "set", "session.hint",
+                                   "false" if on else "true")
+                self.state["message"] = ("handoff off: new Claude sessions are "
+                                         "not told to delegate" if on else
+                                         "handoff on: new Claude sessions plan "
+                                         "and delegate")
+                continue
             if view == "Workers" and self.worker_keys(key):
                 continue
             if view == "Run" and self.run_keys(key):
-                continue
-            if view == "Benchmarks" and self.bench_keys(key):
                 continue
             if view == "History" and self.history_keys(key):
                 continue

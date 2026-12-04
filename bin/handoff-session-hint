@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# handoff-session-hint — the plugin's SessionStart hook.
+#
+# Prints the working style handoff exists for, so every Claude Code session
+# plans and delegates by default instead of writing all the code itself.
+# Whatever this prints is added to the session's context. It must stay fast
+# and must never fail a session: no network, no `handoff status`, exit 0.
+#
+# Off per machine: handoff config --user set session.hint false
+# (or the h key on the TUI's Overview).
+
+user_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/handoff/config.json"
+if [[ -f "$user_cfg" ]] && jq -e '.session.hint == false' "$user_cfg" >/dev/null 2>&1; then
+  exit 0
+fi
+
+cat <<'TEXT'
+handoff is installed: this session plans and delegates by default.
+- For a coding request, first decide whether it is ready for briefs. If it is,
+  split it into handoff briefs (load the handoff-brief and handoff-tests
+  skills first), run them, review each diff and merge.
+- If the request is not planned or structured enough for briefs yet, say so
+  BEFORE writing any code, and plan it with the user until it is.
+- Write code directly only when the target code is critical (a worker's
+  mistake there would be costly), and say that this is why.
+TEXT
+
+# A repo without a config cannot take a handoff yet: say how to fix that,
+# but leave the decision to the user.
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+if [[ ! -f "$top/.handoff.json" ]]; then
+  cat <<TEXT
+- This repo ($top) has no .handoff.json, so no brief can run here yet.
+  Before the first brief, offer to run \`handoff init --yes\`, which writes a
+  starter config; run it only once the user agrees.
+TEXT
+fi
+exit 0

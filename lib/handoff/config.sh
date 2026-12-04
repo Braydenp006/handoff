@@ -413,6 +413,22 @@ cmd_config() {
         ;;
       esac
       ;;
+    session.hint)
+      # Whether the plugin's SessionStart hook tells Claude to plan and
+      # delegate through handoff. A machine setting: one answer per person.
+      [[ "$user" -eq 1 ]] || {
+        echo "error: session.hint is a setting for this machine; add --user" >&2
+        exit 3
+      }
+      case "$value" in
+      true | 1 | on) write_cfg '.session = ((.session // {}) + {hint: true})' ;;
+      false | 0 | off) write_cfg '.session = ((.session // {}) + {hint: false})' ;;
+      *)
+        echo "error: session.hint takes true or false, got: $value" >&2
+        exit 3
+        ;;
+      esac
+      ;;
     models.presets)
       # The pinned list the picker shows: comma-separated, each entry a bare
       # worker (its configured model) or worker:model. An empty value deletes
@@ -559,7 +575,7 @@ cmd_config() {
       echo "             preflight.max_read_only, quota.mode, quota.ttl," >&2
       echo "             models.free_only (true or false), models.presets" >&2
       echo "               (worker or worker:model, comma separated)," >&2
-      echo "             setup.completed_at (--user)," >&2
+      echo "             setup.completed_at (--user), session.hint (--user, true or false)," >&2
       echo "             prices.<model>.{in,out,cache_read} (--user, usd per Mtok)," >&2
       echo "             currency.code, currency.per_usd (--user)," >&2
       echo "             credits.<worker|provider>.{monthly_usd,used_usd,reset_day,note}" >&2

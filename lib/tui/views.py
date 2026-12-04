@@ -2,18 +2,18 @@
 
 import time
 
-from .style import MARKS, S_BAD, S_DIM, S_OK, S_STRONG, S_WARN, clip, glyphs, plain
+from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_STRONG, S_WARN, clip, glyphs, plain
 from .core import handoff, plan, plan_lines
 from .fmt import branch_short, delta_money, facts, human, money, seconds, section, section_exact, table, when
 from .quota import doctor_summary, quota_of, quota_section, worker_quota, worker_state, worker_stats
-from .run import default_command, new_run, run_log_lines
-from .bench import baseline_fact, group_rows, pair_key, sweep_argv, tab_rows
+from .run import default_command, new_run, run_log_lines, run_rows
+from .bench import MIN_RUNS, baseline_fact, group_rows, pair_key, recommend, sweep_argv
 from .setup import STAGES, Setup
 
 
 # Six views: what this machine reads (Execution, the settings that change
 # things, lives in the setup screen beside the wizard that writes them).
-VIEWS = ["Overview", "Workers", "History", "Run", "Benchmarks", "Planned"]
+VIEWS = ["Overview", "Workers", "History", "Run", "Models", "Planned"]
 
 
 def model_cell(worker):
@@ -42,7 +42,7 @@ def bench_results(run, state, width):
                 else "some samples did not: the log says which"),
              ""]
     lines += run_log_lines(run, state)
-    lines += ["", S_DIM + "    esc clears this and lists the presets again · "
+    lines += ["", S_DIM + "    esc goes back to the run list · "
                           "b plans a sweep"]
     return lines
 
@@ -89,20 +89,16 @@ def bench_multi_results(multi, state, width):
                      else "some samples did not: the log says which")]
         log = run.get("log") or []
         lines += ["    " + line for line in (log[-8:] if log else ["(no output yet)"])]
-    lines += ["", S_DIM + "    esc clears this and lists the presets again · "
+    lines += ["", S_DIM + "    esc goes back to the run list · "
                           "b plans a sweep"]
     return lines
 
 
-def view_benchmarks(doc, state=None, width=100):
-    """The presets and the sweeps, then the selected one: pass, time, cost, ledger."""
+def bench_flow(doc, state=None, width=100):
+    """A preset or a sweep the Run tab started: pick, confirm, run, results."""
     state = state or {}
     bench = state.get("bench") or {}
     stage = bench.get("stage") or "browse"
-    items = bench.get("list") or []
-    detail = bench.get("doc")
-    selected = bench.get("selected") or ""
-    error = bench.get("error") or ""
     run = bench.get("run") or {}
     multi = bench.get("multi") or []
     g = glyphs()
@@ -261,66 +257,17 @@ def view_benchmarks(doc, state=None, width=100):
                               "↑/↓ scrolls · x terminates · q quits (it keeps going)"]
         return lines + [""] + run_log_lines(run, state)
 
-    # browse: the shipped presets first, then this repo's sweeps
-    tail = []
-    if stage == "done":
-        tail = (bench_multi_results(multi, state, width) if multi
-                else bench_results(run, state, width))
-    lines = ["", section("benchmarks", width),
-             S_DIM + "    one brief across workers and models, read through the "
-                     "core: handoff benchmark show --json"]
-    if error:
-        lines += [S_BAD + "    " + clip(error, width - 6)]
-    rows = tab_rows(items, bench.get("suites"))
-    if not rows:
-        if not bench.get("at"):
-            return lines + ["", S_DIM + "    reading…"] + tail
-        return lines + ["", S_WARN + "    no sweeps yet — press b to plan one",
-                        S_DIM + "    the CLI does it too: handoff benchmark "
-                                "<brief> --workers a,b"] + tail
+    # done: the results of what ran, until esc goes back to the list
+    return (bench_multi_results(multi, state, width) if multi
+            else bench_results(run, state, width))
 
-    chosen = selected or ""
-    here = max(0, min(bench.get("row") or 0, len(rows) - 1))
-    if any(row.get("kind") == "preset" for row in rows):
-        lines.append("    presets:")
-        for i, row in enumerate(rows):
-            if row.get("kind") != "preset":
-                continue
-            mark = g["tri"] if i == here else " "
-            lines.append(f"     {mark} {row.get('name') or '?'} "
-                         f"({row.get('count') or 0} benchmark(s))")
 
-    sweeps = []
-    for i, row in enumerate(rows):
-        if row.get("kind") != "sweep":
-            continue
-        item = row.get("item") or {}
-        focus = i == here
-        sweeps.append((S_STRONG if focus else S_DIM, [
-            (g["tri"] if focus else " ") + " " + clip(item.get("id") or "?", 30),
-            when(item.get("started_at")),
-            f"{item.get('passed') or 0}/{item.get('runs') or 0}",
-            ",".join(item.get("workers") or []),
-        ]))
-        if len(sweeps) == 12:
-            break
-    if sweeps:
-        lines += [""] + table(["benchmark", "when", "pass", "workers"],
-                              sweeps, aligns="llrl", width=width)
-    else:
-        # The presets are rows whatever this repo has swept, so "nothing here
-        # yet" is now a line under them, not a screen that hides them.
-        lines += ["", S_WARN + "    no sweeps yet — press b to plan one",
-                  S_DIM + "    the CLI does it too: handoff benchmark "
-                          "<brief> --workers a,b"]
-        return lines + tail
-
-    if detail is None or detail.get("id") != chosen:
-        return lines + ["", S_DIM + "    reading the selected sweep…"] + tail
-
+def sweep_detail(detail, width):
+    """One stored sweep: its facts, then a row per worker:model combination."""
+    g = glyphs()
     totals = detail.get("totals") or {}
     cost = totals.get("cost") or {}
-    lines += ["", section_exact(clip(detail.get("id") or "", max(12, width - 12)), width)]
+    lines = ["", section_exact(clip(detail.get("id") or "", max(12, width - 12)), width)]
     failed = int(totals.get("acceptance_failed") or 0) + int(totals.get("errors") or 0)
     pairs = [
         ("brief", clip(detail.get("brief") or "-", max(20, width - 26))),
@@ -391,9 +338,7 @@ def view_benchmarks(doc, state=None, width=100):
         if notes:
             lines.append(S_WARN + f"    {notes} combination(s) disagree with usage.csv: "
                                   "read the run log, not this table")
-    lines += ["", S_DIM + "    enter picks a model and runs a preset (asks first) · "
-                          "b plans a sweep · r reloads · q quits"]
-    return lines + tail
+    return lines
 
 
 def view_overview(doc, state=None, width=100):
@@ -739,13 +684,14 @@ def view_planned(doc, state=None, width=100):
         "  Marketplace     discover and add workers. Today: drop a file in",
         "                  share/workers/, then `handoff config add-worker`.",
         "  Savings         built: the overview counts the tokens delegated to",
-        "                  other workers and those sent to claude, and tab 5's",
+        "                  other workers and those sent to claude, and a sweep's",
         "                  saved column estimates (~$) a side with no reported",
         "                  cost from the typed price table. Still to come: the",
         "                  running money tally. docs/savingsnext.md §2.",
-        "  Recommend       pick a worker for a task by what it has measured. The",
-        "                  benchmark data exists (tab 5); nothing reads it back into",
-        "                  default_worker yet, and one sweep is not evidence.",
+        "  Recommend       built as a read-out: tab 5 picks the most reliable,",
+        "                  fastest, leanest and cheapest worker:model from 3+ runs.",
+        "                  Still to come: per task category, and writing a pick",
+        "                  back into default_worker.",
         "",
         "  Quotas are built: see the quota section of tab 1 (and tab 2 for the",
         "  selected worker). It shows only what a CLI actually reports. vibe and",
@@ -755,7 +701,7 @@ def view_planned(doc, state=None, width=100):
         "  stated gap, and a typed credits.* figure covers it.",
         S_DIM + "    The layout is the design's; what is left of the content is",
         S_DIM + "    above. `handoff init` (or w, the setup screen) is the wizard, and",
-        S_DIM + "    tab 5 is the benchmark view.",
+        S_DIM + "    tab 5 is the per-model view (tab 4 runs the benchmarks).",
     ]
 
 
@@ -763,53 +709,29 @@ def view_run(doc, state=None, width=100):
     """The only view that acts. It shows the core's plan, then the core's output."""
     run = (state or {}).get("run") or new_run()
     stage = run["stage"]
+    # A preset, a sweep or a review started here draws its own screens until
+    # it is dismissed; the list comes back after.
+    if ((state or {}).get("bench") or {}).get("stage", "browse") != "browse":
+        return bench_flow(doc, state, width)
+    if ((state or {}).get("review") or {}).get("stage", "browse") != "browse":
+        return view_history(doc, state, width)
     briefs = run["briefs"]
     index = min(run["index"], len(briefs) - 1) if briefs else 0
     selected = briefs[index] if briefs else ""
     lines = []
 
     if stage == "select":
-        lines += ["", section("run a brief", width),
-                  S_DIM + "    one brief per run; nothing is spent until you confirm "
-                          "the plan on the next screen"]
-        lines += ["", S_DIM + "    the plan is the core's own `handoff <brief> "
-                              "--dry-run --json`, never a copy", ""]
-        if not briefs:
-            lines += [S_WARN + "    no brief found. Put one in .handoff/ "
-                               "(or press f for a path)."]
-        else:
-            lines.append("    briefs (newest first):")
-            for i, path in enumerate(briefs):
-                mark = glyphs()["tri"] if i == index else " "
-                lines.append(f"     {mark} {path}")
+        lines += ["", section("run", width),
+                  S_DIM + "    nothing is spent until you confirm the plan on the "
+                          "next screen", ""]
+        lines += run_columns(state or {}, width)
         if run.get("plan_error"):
             lines += ["", S_BAD + f"    plan failed: {run['plan_error']}"]
-
-        # The briefs that ship with handoff: fixtures with their own repo and
-        # their own check, plus the tool briefs, which answer with findings.
-        # Same core call as `handoff briefs`, so the two never disagree.
-        defaults = (state or {}).get("defaults") or {}
-        rows = defaults.get("rows") or []
-        focused = run.get("focus") == "defaults"
-        lines += ["", S_DIM + "    default briefs   shipped with this install · "
-                              "J/K moves here · j/k goes back to your briefs"]
-        if defaults.get("error"):
-            lines.append(S_BAD + f"    handoff briefs failed: {defaults['error']}"[:100])
-        elif not rows:
-            lines.append(S_DIM + "    (none: this install ships no fixtures)")
-        else:
-            for i, row in enumerate(rows):
-                mark = glyphs()["tri"] if (focused and i == defaults.get("row", 0)) else " "
-                if row.get("kind") == "benchmark":
-                    lines.append(f"     {mark} {row.get('id'):<28} "
-                                 f"{(row.get('difficulty') or ''):<8} benchmark")
-                else:
-                    lines.append(f"     {mark} {row.get('id'):<28} "
-                                 f"{'':<8} tool · {row.get('command')}"
-                                 f"  (needs {row.get('needs')})")
-        lines += ["", S_DIM + "    enter resolves the plan (a default asks first too) · "
-                              "v validates a benchmark's own check · f types a path · "
-                              "r rescans · 1-6 other views"]
+        lines += row_detail(doc, state or {}, width)
+        lines += [""] + [S_DIM + line for line in wrap_line(
+            "j/k moves · h/l switches column · space folds · enter runs the row "
+            "(asks before anything spends) · v validates a benchmark or reviews "
+            "a run · b sweeps a brief · f types a path · r rescans", width - 2)]
 
     elif stage == "confirm_default":
         action = run.get("default_action") or {}
@@ -865,6 +787,198 @@ def view_run(doc, state=None, width=100):
     return lines
 
 
+def row_text(row, width, g):
+    """One row of a Run column, without the cursor."""
+    kind = row.get("kind")
+    if kind == "head":
+        return ("- " if row.get("open") else "+ ") + row.get("label", "").upper()
+    if kind == "suite" and row.get("key"):
+        return ("- " if row.get("open") else "+ ") + row.get("label", "")
+    if kind == "past":
+        item = row.get("item") or {}
+        ok = (item.get("acceptance") or "").startswith("PASS")
+        return (f"{when(item.get('timestamp')):<9} {'PASS' if ok else 'FAIL'}  "
+                f"{clip(item.get('model') or '-', 24):<24}  "
+                f"{branch_short(item.get('branch'), max(10, width - 48))}")
+    if kind == "sweep":
+        item = row.get("item") or {}
+        return (f"{clip(item.get('id') or '?', 30):<30}  "
+                f"{item.get('passed') or 0}/{item.get('runs') or 0}  "
+                f"{when(item.get('started_at'))}")
+    return row.get("label") or ""
+
+
+def run_column(state, col, width, room):
+    """One column's lines: a window of rows that follows the cursor."""
+    g = glyphs()
+    run = state.get("run") or {}
+    rows = run_rows(state, col)
+    focused = run.get("col", 0) == col
+    here = max(0, min((run.get("cursor") or [0, 0])[col], len(rows) - 1))
+    start = max(0, min(here - room // 2, max(0, len(rows) - room)))
+    lines = []
+    for i in range(start, min(len(rows), start + room)):
+        row = rows[i]
+        on = focused and i == here
+        item = row.get("item") or {}
+        mark = (S_STRONG if on else S_HEAD if row["kind"] == "head"
+                else S_BAD if row["kind"] == "past"
+                and not (item.get("acceptance") or "").startswith("PASS") else "")
+        text = "  " * row.get("depth", 0) + row_text(row, width - 6, g)
+        lines.append(mark + "  " + (g["tri"] if on else " ") + " " + clip(text, width - 5))
+    if len(rows) > room:
+        lines.append(S_DIM + f"    {here + 1} of {len(rows)}")
+    return lines
+
+
+def run_columns(state, width):
+    """The two columns side by side, or one above the other when narrow."""
+    room = max(8, (state.get("rows") or 20) - 8)
+    if width < 100:
+        return run_column(state, 0, width, room) + [""] + run_column(state, 1, width, room)
+    left_w = width * 2 // 5
+    left = run_column(state, 0, left_w, room)
+    right = run_column(state, 1, width - left_w, room)
+    focus = (state.get("run") or {}).get("col", 0)
+    lines = []
+    for i in range(max(len(left), len(right))):
+        l = left[i] if i < len(left) else ""
+        r = right[i] if i < len(right) else ""
+        mark_l = l[0] if l[:1] in MARKS else ""
+        mark_r = r[0] if r[:1] in MARKS else ""
+        # One style per line: the focused column's, so the cursor row stands out.
+        mark = (mark_r or mark_l) if focus else (mark_l or mark_r)
+        lines.append(mark + clip(plain(l), left_w - 1).ljust(left_w) + plain(r))
+    return lines
+
+
+def row_detail(doc, state, width):
+    """What the highlighted row is, and what enter would do with it."""
+    g = glyphs()
+    run = state.get("run") or {}
+    col = run.get("col", 0)
+    rows = run_rows(state, col)
+    if not rows:
+        return []
+    row = rows[max(0, min((run.get("cursor") or [0, 0])[col], len(rows) - 1))]
+    kind = row.get("kind")
+    item = row.get("row") or row.get("item") or {}
+    if kind == "brief":
+        return ["", S_DIM + f"    enter plans handoff {row['path']} · "
+                            "b sweeps it across every ready worker"]
+    if kind == "suite":
+        return ["", S_DIM + f"    enter picks a worker:model and runs {row['name']}: "
+                            "3 samples, planned before anything spends"
+                + (" · space folds it" if row.get("key") else "")]
+    if kind == "bench":
+        return ["", section_exact(item.get("id") or "", width)] + facts([
+            ("difficulty", item.get("difficulty") or "-"),
+            ("command", item.get("command") or "-"),
+        ], width) + wrap_line(item.get("why") or "", width - 4) + [S_DIM + "    enter tries it once (asks first) · "
+                             "v validates its own check (spends nothing)"]
+    if kind == "tool":
+        branch = run.get("review_branch") or review_default(doc)
+        return ["", section_exact(item.get("id") or "", width)] + facts([
+            ("command", item.get("command") or "-"),
+            ("branch", branch or "none: no run in usage.csv has one"),
+        ], width) + wrap_line(item.get("why") or "", width - 4) + [S_DIM + "    enter reviews that branch (asks first) · "
+                             "pick another under previous runs"]
+    if kind == "past":
+        ok = (item.get("acceptance") or "").startswith("PASS")
+        return ["", section_exact(item.get("branch") or "-", width)] + facts([
+            ("when", f"{when(item.get('timestamp'))} {g['dot']} "
+                     f"{item.get('timestamp') or '-'}"),
+            ("worker", item.get("model") or "-"),
+            ("result", ("PASS" if ok else "FAIL") + f" {g['dot']} "
+                       f"{item.get('acceptance') or '-'}"),
+            ("took", f"{seconds(item.get('duration_s'))} {g['dot']} "
+                     f"{human(item.get('total_tokens'))} tokens {g['dot']} "
+                     f"{item.get('files_changed') or 0} file(s) {g['dot']} "
+                     f"{item.get('rounds') or 1} round(s)"),
+            ("cost", money(item.get("cost"), (item.get("cost") or 0) > 0)),
+        ], width) + [S_DIM + "    enter or v sends it for review (asks first) · "
+                             "git -C .handoff/worktrees/<branch> diff shows it"]
+    if kind == "sweep":
+        detail = (state.get("bench") or {}).get("doc")
+        if detail is None or detail.get("id") != item.get("id"):
+            return ["", S_DIM + "    reading the selected sweep…"]
+        return sweep_detail(detail, width)
+    return ["", S_DIM + "    enter or space folds this section"]
+
+
+def review_default(doc):
+    """The branch a review takes when none was picked: the newest run's."""
+    recent = ((doc or {}).get("usage") or {}).get("recent") or []
+    return next((r.get("branch") for r in recent if r.get("branch")), "")
+
+
+def view_models(doc, state=None, width=100):
+    """Every worker:model the ledger has measured, and what the numbers point to."""
+    usage = doc.get("usage") or {}
+    groups = usage.get("groups") or []
+    g = glyphs()
+    lines = ["", section("recommendations", width),
+             S_DIM + f"    read from usage.csv{' since ' + usage['since'] if usage.get('since') else ''}"
+                     f" {g['dot']} a pick needs {MIN_RUNS}+ runs of the same worker:model, "
+                     "and passing means 80%+"]
+    picks = recommend(groups)
+    if not picks:
+        lines.append(S_DIM + f"    nothing has {MIN_RUNS} runs yet: a preset in tab 4 "
+                             "runs 3 samples of one worker:model")
+    for label, group, why in picks:
+        lines.append((S_BAD if label == "avoid" else S_OK)
+                     + f"    {label:<20} {clip(group.get('model') or '?', 40):<40} {why}")
+
+    lines += ["", section("models", width)]
+    rows = []
+    for group in sorted(groups, key=lambda x: (-int(x.get("pass_rate") or 0),
+                                               -int(x.get("runs") or 0))):
+        worker, _sep, model = (group.get("model") or "").partition(":")
+        runs = int(group.get("runs") or 0)
+        known = group.get("cost_known")
+        rows.append(("" if runs >= MIN_RUNS else S_DIM, [
+            worker or "-", clip(model or "-", 34), str(runs),
+            f"{group.get('passed', 0)}", f"{group.get('pass_rate', 0)}%",
+            human(group.get("median_tokens")), human(group.get("cache_read")),
+            seconds(group.get("median_s")),
+            money(group.get("cost"), known),
+            money((group.get("cost") or 0) / runs if runs else None, known),
+        ]))
+    lines += table(["worker", "model", "runs", "ok", "pass", "median tok", "cache",
+                    "took", "cost", "per run"], rows, aligns="llrrrrrrrr", width=width)
+    lines.append(S_DIM + f"    dim rows have fewer than {MIN_RUNS} runs: shown, "
+                         "never recommended")
+
+    measured = {group.get("model") for group in groups}
+    unmeasured = []
+    for worker in doc.get("workers") or []:
+        name = worker.get("name") or ""
+        ids = [worker.get("default_model")] + list(worker.get("models") or [])
+        for model in dict.fromkeys(m for m in ids if m):
+            if f"{name}:{model}" not in measured:
+                unmeasured.append(f"{name}:{model}")
+    if unmeasured:
+        lines += ["", section("configured, not measured yet", width)]
+        lines += ["    " + line.strip() for line in
+                  wrap_line(", ".join(unmeasured), width - 4, indent="")]
+
+    # The stored sweeps measure the same pairs side by side, on one brief: the
+    # newest one, or the one picked under `sweeps found` in tab 4.
+    bench = (state or {}).get("bench") or {}
+    detail = bench.get("doc")
+    if bench.get("error"):
+        lines += ["", S_BAD + "    " + clip(bench["error"], width - 6)]
+    if detail:
+        lines += sweep_detail(detail, width)
+    elif not bench.get("list") and bench.get("at"):
+        lines += ["", S_WARN + "    no sweeps yet — b on a brief in tab 4 plans one",
+                  S_DIM + "    the CLI does it too: handoff benchmark "
+                          "<brief> --workers a,b"]
+    lines += ["", S_DIM + "    every number is the core's: usage.csv through handoff "
+                          "status --json, sweeps through handoff benchmark show --json"]
+    return lines
+
+
 def view_setup(doc, state=None, width=100):
     """One frame of the setup screen, for --dump and for the tests.
 
@@ -885,10 +999,26 @@ RENDER = {
     "workers": view_workers,
     "history": view_history,
     "run": view_run,
-    "benchmarks": view_benchmarks,
+    "models": view_models,
     "planned": view_planned,
     "setup": view_setup,
 }
+
+
+def session_banner(doc, width):
+    """The bar under the title: is Claude told to plan and delegate?
+
+    The plugin's SessionStart hook says so in every session unless the machine
+    turned it off, and that is easy to forget either way, so the screen says it
+    on every view: (on, text), the text padded to the full width.
+    """
+    on = (doc or {}).get("session_hint", True)
+    dot = glyphs()["dot"]
+    text = (f" ● HANDOFF ON {dot} Claude plans and delegates through handoff "
+            f"in every session {dot} 1 then h turns it off" if on else
+            f" ○ HANDOFF OFF {dot} Claude is NOT told to delegate: it writes the "
+            f"code itself {dot} 1 then h turns it on")
+    return on, clip(text, width).ljust(width)
 
 
 def render(doc, view, width=100, state=None):

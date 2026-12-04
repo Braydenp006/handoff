@@ -131,15 +131,15 @@ else
 fi
 
 # The tab shows the same column, and the baseline it was measured against.
-savings_view="$(cd "$savings_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump benchmarks 2>&1)"
+savings_view="$(cd "$savings_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump models 2>&1)"
 if grep -qE 'vibe +default +1 +1/1 .* +\$0\.02 +\+\$0\.48' <<<"$savings_view" &&
   grep -qE 'claude +default +1 +1/1 .* +\$0\.50 +base' <<<"$savings_view" &&
   grep -qF '$0.50/sample' <<<"$savings_view" &&
   grep -qF "saved" <<<"$savings_view"; then
-  printf 'ok   %s\n' "tui benchmarks view shows the saving"
+  printf 'ok   %s\n' "tui models view shows the saving"
   PASS=$((PASS + 1))
 else
-  printf 'FAIL tui benchmarks view shows the saving\n'
+  printf 'FAIL tui models view shows the saving\n'
   printf '%s\n' "$savings_view" | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi
@@ -159,7 +159,7 @@ if [[ "$rc" -eq 1 ]] &&
          | startswith("quality differs"))' <<<"$worse_json" >/dev/null 2>&1 &&
   grep -qF 'n/a because: quality differs: 1/1 passed here, 0/1 with claude' \
     "$savings_repo/worse.txt" &&
-  (cd "$savings_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump benchmarks 2>/dev/null) \
+  (cd "$savings_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump models 2>/dev/null) \
     | grep -qF 'quality differs'; then
   printf 'ok   %s\n' "benchmark claims no saving for cheaper work that failed"
   PASS=$((PASS + 1))
@@ -170,45 +170,45 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# The Benchmarks tab is a view over two core calls: the list, and the selected
+# The Models tab shows the newest sweep through two core calls: the list, and the selected
 # sweep's own aggregation. These dumps prove it renders those numbers instead of
 # recomputing them — including the ledger verdict and a cost nobody reported.
-bench_view_out="$(cd "$bench_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump benchmarks 2>&1)"
+bench_view_out="$(cd "$bench_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump models 2>&1)"
 if grep -qF "$bench_id" <<<"$bench_view_out" &&
   grep -qF "4/4" <<<"$bench_view_out" &&
   grep -qF "n/a because: no claude model is configured" <<<"$bench_view_out" &&
   grep -qE 'agy +m1 +1 +1/1 .* - +DIFFERS' <<<"$bench_view_out" &&
   grep -qE 'vibe +m1 +1 +1/1 .* \$0\.00 +- +DIFFERS' <<<"$bench_view_out" &&
   grep -qF "ledger is the usage.csv row for the same branch" <<<"$bench_view_out"; then
-  printf 'ok   %s\n' "tui benchmarks view renders the core's table"
+  printf 'ok   %s\n' "tui models view renders the core's table"
   PASS=$((PASS + 1))
 else
-  printf 'FAIL tui benchmarks view renders the core%s table\n' "'s"
+  printf 'FAIL tui models view renders the core%s table\n' "'s"
   printf '%s\n' "$bench_view_out" | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi
 
 # Nothing stored yet is a stated gap, not an empty table.
 empty_bench_repo="$(new_repo)"
-empty_view="$(cd "$empty_bench_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump benchmarks 2>&1)"
+empty_view="$(cd "$empty_bench_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump models 2>&1)"
 if grep -qF "no sweeps yet" <<<"$empty_view" &&
   grep -qF "handoff benchmark <brief> --workers a,b" <<<"$empty_view"; then
-  printf 'ok   %s\n' "tui benchmarks view says what is missing"
+  printf 'ok   %s\n' "tui models view says what is missing"
   PASS=$((PASS + 1))
 else
-  printf 'FAIL tui benchmarks view says what is missing\n'
+  printf 'FAIL tui models view says what is missing\n'
   printf '%s\n' "$empty_view" | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi
 
 # The matrix gives columns up rather than cutting a number, like every other view.
-narrow_view="$(cd "$bench_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump benchmarks --width 40 2>&1)"
+narrow_view="$(cd "$bench_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump models --width 40 2>&1)"
 if awk 'length > 40 {bad=1} END {exit bad}' <<<"$narrow_view" &&
   grep -q "…" <<<"$narrow_view" && grep -qF "worker" <<<"$narrow_view"; then
-  printf 'ok   %s\n' "tui benchmarks view fits a narrow terminal"
+  printf 'ok   %s\n' "tui models view fits a narrow terminal"
   PASS=$((PASS + 1))
 else
-  printf 'FAIL tui benchmarks view fits a narrow terminal\n'
+  printf 'FAIL tui models view fits a narrow terminal\n'
   printf '%s\n' "$narrow_view" | awk 'length > 40 {print "    long: " $0}'
   printf '%s\n' "$narrow_view" | head -12 | sed 's/^/    /'
   FAIL=$((FAIL + 1))

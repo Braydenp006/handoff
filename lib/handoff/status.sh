@@ -210,6 +210,13 @@ cmd_status() {
         worker: .[2], model: .[3], branch: .[4], stage: .[5],
         round: (.[6] | tonumber), elapsed_s: (.[7] | tonumber)}]')"
 
+  # Whether the plugin's SessionStart hook tells Claude to plan and delegate.
+  # A machine setting, on unless it was turned off.
+  local session_hint=true
+  if jq -e '.session.hint == false' "$USER_CONFIG" >/dev/null 2>&1; then
+    session_hint=false
+  fi
+
   local doc
   doc="$(jq -n \
     --arg version "$version" --arg repo "$repo" \
@@ -218,6 +225,7 @@ cmd_status() {
     --argjson quota "$quota" --argjson setup "$setup_json" \
     --argjson currency "$currency_json" --argjson prices "$prices_json" \
     --argjson running "$running" \
+    --argjson session_hint "$session_hint" \
     --argjson workers "$(printf '%s' "$workers_tsv" | jq -Rn '
       [inputs | select(length > 0) | split("\u001f")
        | {name: .[0], provider: (.[1] // ""), command: .[2], installed: (.[3] == "true"),
@@ -229,7 +237,8 @@ cmd_status() {
       repo: (if $repo == "" then null else $repo end),
       config: $config, workers: $workers, git: $git,
       usage: $usage, quota: $quota, diagnostics: $diagnostics, setup: $setup,
-      currency: $currency, prices: $prices, running: $running}')"
+      currency: $currency, prices: $prices, running: $running,
+      session_hint: $session_hint}')"
 
   if [[ "$json" -eq 1 ]]; then
     printf '%s\n' "$doc"

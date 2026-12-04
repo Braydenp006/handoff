@@ -21,12 +21,13 @@ if command -v script >/dev/null 2>&1; then
   # order off the dump instead of pressing `j` a fixed number of times — api,
   # architecture, database and research have all landed under `all` in a day.
   multi_dump="$( (cd "$multi_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" \
-    tui --dump benchmarks) 2>&1)"
+    tui --dump run) 2>&1)"
   multi_presets="$(grep -oE '^ +[^()]+ \([0-9]+ benchmark' <<<"$multi_dump" \
-    | sed -E 's/^ +//; s/ \([0-9]+ benchmark$//' || true)"
+    | sed -E 's/^ +([+-] )?//; s/ \([0-9]+ benchmark$//' || true)"
   multi_row="$(grep -nxF data <<<"$multi_presets" | cut -d: -f1 || true)"
-  multi_keys="$(printf '%*s' "$(( ${multi_row:-1} - 1 ))" '' | tr ' ' 'j')"
-  out="$( (printf '5'; sleep 4; printf '%s' "$multi_keys"; sleep 1; printf '\r'; sleep 2
+  # Row 0 is `your briefs`, row 1 `benchmarks`: the preset list starts at 2.
+  multi_keys="$(printf '%*s' "$(( ${multi_row:-1} + 1 ))" '' | tr ' ' 'j')"
+  out="$( (printf '4'; sleep 4; printf '%s' "$multi_keys"; sleep 1; printf '\r'; sleep 2
     printf ' '; printf 'j'; printf ' '; printf '\r'; sleep 2
     printf 'y'; sleep 30; printf '\033'; printf 'q') | \
     PATH="$FAKE_BIN:$PATH" XDG_STATE_HOME="$multi_state" TERM=xterm-256color \

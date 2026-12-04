@@ -1,26 +1,25 @@
 # shellcheck shell=bash
 # Sourced by test/run.sh after test/lib.sh; see share/tests.md.
 
-# --- the Benchmarks tab's presets: the shipped suites are the rows ----------
-# The tab lists the shipped presets (all, then one per category) above the
-# repo's own sweeps. enter on a preset picks a worker:model, then the core's
-# own --dry-run, then y. Nothing is spent before y, so n must leave no suite.
-# --dump benchmarks needs no terminal, and it is the one frame a test can read
-# without a pty. It also caught a real break: 2a added `suites` to bench_fetch's
-# dict and the dump still unpacked four names from it, so it raised ValueError
-# and took the whole suite down with it.
+# --- the Run tab's presets: the shipped categories are the rows --------------
+# The left column folds the shipped benchmarks by category under `all`. enter
+# on a category picks a worker:model, then the core's own --dry-run, then y.
+# Nothing is spent before y, so n must leave no suite. --dump run needs no
+# terminal, and it is the one frame a test can read without a pty. The cursor
+# starts on `your briefs` (row 0, empty in a new repo), then `benchmarks` (1),
+# so the preset in position N of the list below is row N + 1.
 dump_repo="$(new_repo)"
 set_config "$dump_repo" '.workers.claude = {"enabled": false}
   | .workers.codex = {"enabled": false}
   | .workers.copilot = {"enabled": false}
   | .workers.opencode = {"enabled": false}'
-dump_out="$( (cd "$dump_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump benchmarks) 2>&1)"
+dump_out="$( (cd "$dump_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump run) 2>&1)"
 if grep -qE 'all \([0-9]+ benchmark' <<<"$dump_out" &&
-  grep -qF "presets:" <<<"$dump_out" && ! grep -q "Traceback" <<<"$dump_out"; then
-  printf 'ok   %s\n' "tui benchmarks dump renders the presets without a terminal"
+  grep -qF "BENCHMARKS (" <<<"$dump_out" && ! grep -q "Traceback" <<<"$dump_out"; then
+  printf 'ok   %s\n' "tui run dump renders the presets without a terminal"
   PASS=$((PASS + 1))
 else
-  printf 'FAIL tui benchmarks dump renders the presets without a terminal\n'
+  printf 'FAIL tui run dump renders the presets without a terminal\n'
   printf '%s\n' "$dump_out" | tail -20 | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi
@@ -35,9 +34,9 @@ if command -v script >/dev/null 2>&1; then
   # case's: read the order off the dump the first check already took, so a new
   # category (api, devops, vision) does not silently rewrite this assertion.
   presets="$(grep -oE '^ +[^()]+ \([0-9]+ benchmark' <<<"$dump_out" \
-    | sed -E 's/^ +//; s/ \([0-9]+ benchmark$//')"
+    | sed -E 's/^ +([+-] )?//; s/ \([0-9]+ benchmark$//')"
   first_cat="$(sed -n 2p <<<"$presets")"
-  out="$( (printf '5'; sleep 4; printf 'j'; sleep 1; printf '\r'; sleep 2
+  out="$( (printf '4'; sleep 4; printf 'jjj'; sleep 1; printf '\r'; sleep 2
     printf '\r'; sleep 2; printf 'nq') | \
     PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 60 \
     script -qec "cd '$pres_repo' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
@@ -77,8 +76,8 @@ if command -v script >/dev/null 2>&1; then
   # `data` is one fixture with three fake samples: the cheapest preset to run
   # for real, wherever the shipped categories have moved it to.
   data_row="$(grep -nxF data <<<"$presets" | cut -d: -f1)"
-  pages="$(printf '%*s' "$(( ${data_row:-1} - 1 ))" '' | tr ' ' 'j')"
-  out="$( (printf '5'; sleep 4; printf '%s' "$pages"; sleep 1; printf '\r'; sleep 2
+  pages="$(printf '%*s' "$(( ${data_row:-1} + 1 ))" '' | tr ' ' 'j')"
+  out="$( (printf '4'; sleep 4; printf '%s' "$pages"; sleep 1; printf '\r'; sleep 2
     printf '\r'; sleep 1; printf 'y'; sleep 20; printf 'q') | \
     PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 90 \
     script -qec "cd '$run_repo' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \

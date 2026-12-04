@@ -75,7 +75,7 @@ SHIM
   mkdir -p "$model_conf/handoff"
   printf '{"models": {"presets": []}}\n' >"$model_conf/handoff/config.json"
   frames="$(mktemp)"
-  (printf '5'; sleep 4; printf '\r'; sleep 2
+  (printf '4jj'; sleep 4; printf '\r'; sleep 2
     printf '\n__FOLDED__\n' >>"$frames"; printf 'l'; sleep 2
     printf '\033'; sleep 1; printf 'q') | \
     PATH="$shim:$FAKE_BIN:$PATH" XDG_STATE_HOME="$model_state" \

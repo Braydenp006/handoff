@@ -3,13 +3,12 @@
 import json
 import os
 import sys
-import time
 
 from .style import strip_marks
 from .core import plan, plan_lines, status
-from .run import load_defaults
-from .bench import bench_fetch
-from .views import RENDER, render
+from .run import load_defaults, new_run
+from .bench import bench_fetch, new_bench
+from .views import RENDER, render, session_banner
 from .screen import interactive
 
 
@@ -65,26 +64,20 @@ def main(argv):
                     print("error: --stage needs a number", file=sys.stderr)
                     return 2
             state = {"setup_stage": stage}
+        if view == "models":
+            state = {"bench": dict(new_bench(), **bench_fetch(), at=1.0)}
         if view == "run":
-            # The `default briefs` section is a core call, and a dump has no loop
-            # to make it in: read it here, through the same function the screen
-            # uses, so the frame a test reads is the frame the tab draws.
-            state = {"defaults": load_defaults({})}
-        if view == "benchmarks":
-            # A dump is one frame with no loop behind it, so the sweeps are read
-            # here — through the same two calls the screen uses.
-            # bench_fetch's own dict, not a copy of four of its keys: the tab
-            # grew a `suites` field, and unpacking a fixed tuple meant this
-            # dump raised ValueError and took the whole suite with it.
-            loaded = bench_fetch()
-            state = {"bench": dict(loaded, **{
-                "at": time.time(), "stage": "browse", "workers": [], "briefs": [],
-                "index": 0, "brief": "", "plan": None, "plan_error": "",
-                "run": None, "pairs": [], "pair_index": 0, "marks": [],
-                "multi": [], "opened": [], "models": {}, "models_error": "",
-                "suite": "all", "suite_models": [], "suite_dry": None,
-                "suite_error": "", "preset": "all", "row": 0})}
-        print("\n".join(strip_marks(render(doc, view, width, state))))
+            # The shipped briefs and the stored sweeps are core calls, and a
+            # dump has no loop to make them in: read them here, through the same
+            # functions the screen uses, so the frame a test reads is the frame
+            # the tab draws. A dump is not a window, so every row is printed.
+            state = {"doc": doc, "rows": 1000, "run": new_run(), "defaults": load_defaults({}),
+                     "bench": dict(new_bench(), **bench_fetch())}
+        lines = strip_marks(render(doc, view, width, state))
+        if view != "setup" and doc is not None:
+            # The bar the screen draws under its title, so a dump shows it too.
+            lines.insert(0, session_banner(doc, width)[1].rstrip())
+        print("\n".join(lines))
         return 0 if doc is not None else 1
     if {"-h", "--help"} & set(argv):
         print(USAGE)
@@ -146,18 +139,17 @@ Usage left is drawn from `handoff quota` (the core, never a guess here): a bar,
 the percentage left and when each window resets, on tab 1 and for the selected
 worker on tab 2.
 
-Every view renders the core, never its own arithmetic: five of them render
-`handoff status --json`, and the fifth, Benchmarks, renders
-`handoff benchmark list --json` and `handoff benchmark show --json` — the sweeps
-this repo has run, and the selected one as a matrix of workers × models with pass
-rate, median time, tokens and cost (`-` when the worker reported none), each row
-checked against usage.csv by the core.
+Every view renders the core, never its own arithmetic: they render
+`handoff status --json`, and Run also lists `handoff briefs --json` and the
+sweeps from `handoff benchmark list/show --json`. Models (tab 5) is usage.csv
+per worker:model and the picks those numbers support (3+ runs, 80%+ passing).
 
 Keys: 1-6 or ←/→ switch views · ↑/↓ move · r refresh · d doctor · p prune ·
-? what is not built. In Run: enter resolves the plan, y runs it; J/K move in
-`default briefs` (the fixtures handoff ships), enter plans one of them and v
-validates its own check without asking a worker. In Workers:
-d default, e enable/disable, m model, a add, x remove from the config. In
-Benchmarks: ↑/↓ picks a sweep, b plans one (choose a brief, enter resolves the
-core's --dry-run plan, y sweeps with the ready workers), esc cancels.
+? what is not built. In Overview: h turns the session hint (Claude plans and
+delegates through handoff) on or off. In Run: two columns of fold-down sections (your briefs,
+benchmarks by category, tools | previous runs, sweeps found); j/k move, h/l
+switch column, space folds, enter runs the row (a category is a preset: pick a
+worker:model, confirm, y runs it), v validates a benchmark's own check or
+reviews a run, b sweeps a brief across the ready workers. In Workers: d default,
+e enable/disable, m model, a add, x remove from the config.
 """

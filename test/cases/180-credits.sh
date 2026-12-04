@@ -144,9 +144,9 @@ if command -v script >/dev/null 2>&1; then
     (cd "$cfg_dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" config add-worker vibe --model m1 >/dev/null 2>&1) || true
   fi
   # The Workers tab acts through the core, so its result lives in the config:
-  # d sets the default on the selected worker, e disables it.
+  # d opens the default chooser (k to the top is agy, enter sets it), e disables it.
   (cd "$cfg_dir" && "$HANDOFF" config set default_worker vibe >/dev/null 2>&1)
-  out="$(printf '2deq' | PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 40 \
+  out="$(printf '2dkkkkkk\req' | PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 40 \
     script -qec "cd '$cfg_dir' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
     | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
   if jq -e '.default_worker == "agy" and .workers.agy.enabled == false' \
@@ -205,7 +205,7 @@ if command -v script >/dev/null 2>&1; then
     FAIL=$((FAIL + 1))
   fi
 
-  # The Benchmarks tab's own gate: b picks a brief, enter asks the core to plan
+  # The Run tab's sweep gate: b on a brief, enter asks the core to plan
   # every combination, and cancelling must leave no sweep and no usage row. Only
   # the two fake workers are enabled here, so nothing real can be started.
   pty_bench="$(new_repo)"
@@ -215,7 +215,7 @@ if command -v script >/dev/null 2>&1; then
     | .workers.codex = {"enabled": false}
     | .workers.copilot = {"enabled": false}
     | .workers.opencode = {"enabled": false}'
-  out="$(printf '5b\rqq' | PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 40 \
+  out="$(printf '4b\rqq' | PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 40 \
     script -qec "cd '$pty_bench' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
     | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
   if grep -qF "handoff benchmark .handoff/task.md --workers agy,vibe" <<<"$out" &&
@@ -233,7 +233,7 @@ if command -v script >/dev/null 2>&1; then
 
   # And y runs the sweep through the core: two stored samples, two usage rows,
   # and no traceback.
-  out="$( (printf '5b\r'; sleep 2; printf 'y'; sleep 8; printf 'q') | \
+  out="$( (printf '4b\r'; sleep 2; printf 'y'; sleep 8; printf 'q') | \
     PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 90 \
     script -qec "cd '$pty_bench' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
     | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"

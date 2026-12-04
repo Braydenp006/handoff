@@ -30,6 +30,28 @@ Restart Claude Code after installing, or run `/reload-plugins`. The plugin is
 Claude Code only: plugins with a top-level `bin/` directory are not installed on
 claude.ai or in Cowork, which is fine because the worker CLIs run locally.
 
+### Plan and delegate, in every session
+
+The plugin ships a `SessionStart` hook (`hooks/hooks.json` →
+`bin/handoff-session-hint`). It adds a short note to every Claude Code session:
+treat a coding request as something to plan and split into handoff briefs; if
+the request is not structured enough for briefs yet, say so *before* writing
+code and plan it first; write code directly only where it is critical, and say
+why. In a git repo with no `.handoff.json`, it also tells Claude to offer
+`handoff init --yes` (and to run it only once you agree).
+
+It is on by default. Turn it off per machine with
+`handoff config --user set session.hint false`, or press `h` on the TUI's
+Overview, where the `claude` row shows which way it is set.
+
+A shell install (below) does not register hooks. To get the same note without
+the plugin, add this to `~/.claude/settings.json`, using your checkout's path:
+
+```json
+{"hooks": {"SessionStart": [{"hooks": [{"type": "command",
+  "command": "/path/to/handoff/bin/handoff-session-hint"}]}]}}
+```
+
 ### In your shell
 
 ```bash
@@ -75,11 +97,12 @@ handoff status                # the same facts, as text or --json
 handoff-tui --dump overview   # one frame, no terminal (tests, pipes)
 handoff-tui --dump workers --width 60   # how it reflows on a narrow terminal
 handoff-tui --plan .handoff/task.md     # the plan Run would ask you to confirm
-handoff-tui --dump benchmarks           # the sweeps this repo has run
+handoff-tui --dump run                  # briefs, benchmarks, tools | previous runs, sweeps
+handoff-tui --dump models               # per worker:model numbers and the picks
 ```
 
 ```text
- 1 Overview   2 Workers   3 History   4 Run   5 Benchmarks   6 Planned
+ 1 Overview   2 Workers   3 History   4 Run   5 Models   6 Planned
 
   SYSTEM ──────────────────────────────────────────────────────────────
     repo          /home/you/app                config        valid · default agy
@@ -148,9 +171,26 @@ handoff does not store it. A quota probe (`quota.mode=live`, and only then) read
 that CLI's own stored token in-process to ask the provider what is left; it is
 never printed, logged or written anywhere.
 
-**Run** is the view that spends anything, and it does so in three steps:
+**Run** is the view that spends anything. It is two columns of fold-down
+sections: on the left **your briefs** (`.handoff/*.md`, newest first; folded
+when there are more than 8), **benchmarks** (`all`, then one row per category,
+each unfolding with `space` into its fixtures) and **tools** (the review); on
+the right **previous runs** (usage.csv) and **sweeps found** (stored sweeps).
+The highlighted row is described under the columns. `j`/`k` move, `h`/`l`
+switch column, `space` folds, and `enter` acts on the row:
 
-1. pick a brief (`.handoff/*.md`, newest first, or `f` to type a path);
+- a brief: the three steps below; `b` sweeps it across every ready worker;
+- `all` or a category: pick a worker:model (or mark up to three with `space`),
+  see the core's `--dry-run`, `y` runs the preset with 3 samples each;
+- a fixture: one sample of it (`benchmark try`), and `v` validates its check;
+- the review tool: `handoff review` on the branch picked under previous runs
+  (the newest one if none was), dry run first; `v` on a previous run does the
+  same for that run;
+- a sweep: its matrix is drawn under the columns.
+
+A brief runs in three steps:
+
+1. pick it (or `f` to type a path);
 2. see the plan — not a plan written here, but the core's own
    `handoff <brief> --dry-run --json`: branch, worktree, worker and model,
    limits, forbidden paths, and any preflight warnings;
@@ -164,18 +204,23 @@ force anything. Quitting mid-run does not kill the worker — its output goes to
 log file, so the run finishes and the artifacts land where the CLI would put
 them.
 
-**Benchmarks** is a view over the two calls the engine already exposes:
-`handoff benchmark list --json` for the sweeps this repo has run, and
-`handoff benchmark show --json` for the selected one. It is the same table the
-CLI prints — pass rate, median time, median tokens, cost (`-` when the worker
+**Models** is every worker:model usage.csv has measured — runs, passes, pass
+rate, median tokens, cache reads, median time, cost and cost per run — with the
+picks those numbers support above it: most reliable, fastest that passes,
+fewest tokens, cheapest per run, and any to avoid. A pick needs 3 runs of the
+same pair (one preset run) and "passes" means 80% or more; rows with fewer runs
+are shown dim and never picked. Configured models with no runs are listed
+underneath, then the newest stored sweep (or the one picked in Run), read
+through `handoff benchmark show --json`. It is the same table the CLI prints —
+pass rate, median time, median tokens, cost (`-` when the worker
 reported none) and the `usage.csv` cross-check per row — because nothing is
 recomputed in python:
 
 ```text
-  BENCHMARKS ──────────────────────────────────────────────────────────
-    benchmark                      when              pass  workers
-    ─────────────────────────────  ────────────────  ────  ────────
-    ▸ 20261203T052802Z-restyle-…   2026-12-03 05:28   3/4  agy,vibe
+  RECOMMENDATIONS ─────────────────────────────────────────────────────
+    most reliable        vibe:deepseek-v4-1-flash-1017   86% of 23 runs
+    fastest that passes  vibe:deepseek-v4-1-flash-1017   32s median, 86% of 23 runs
+    avoid                vibe:zai-glm-5-3                 25% of 4 runs
 
   20261203T052802Z-restyle-conflict-screen ────────────────────────────
     brief         .handoff/task.md               base     6d6de49 · repeat 1
@@ -188,7 +233,7 @@ recomputed in python:
     vibe    small  1   0/1      17s     7830  $0.01  agrees
 ```
 
-`b` plans a new sweep: pick a brief, the core resolves every combination
+`b` on a brief in Run plans a new sweep: the core resolves every combination
 (`handoff benchmark <brief> --workers ... --dry-run`), the screen shows the
 command and the samples it would run, and only `y` starts it. The workers it
 sweeps are the installed, ready and enabled ones — a fact from `status`, not a
@@ -833,10 +878,10 @@ must **fail** — a fixture whose check already passes proves nothing), applies
 line per fixture and exits 1 if any of them is broken, 3 if nothing matched the
 name. `--json` is `{checked, passed, benchmarks: [{id, ok, reason, log}]}`.
 
-The Run tab's `default briefs` section is that same list: `J`/`K` move in it,
-`enter` shows one fixture's plan and spends nothing until you answer `y`, and `v`
-runs `benchmark validate` on the highlighted fixture. A tool brief prints its
-command rather than starting something that would fail without a branch.
+The Run tab's `benchmarks` and `tools` sections are that same list: `enter` on
+a fixture shows its plan and spends nothing until you answer `y`, `v` runs
+`benchmark validate` on it, and the review tool asks for its branch's dry run
+first.
 
 What that is not yet: an estimate for a worker that reports nothing. Comparing
 agy against claude needs a price for the model, and `handoff prices` (below) is
@@ -1167,6 +1212,8 @@ handed to an outside model.
 bin/handoff                      entry point: resolves paths, sources lib/handoff/, runs main
 bin/handoff-report               usage summary (also handoff report)
 bin/handoff-tui                  entry point: puts lib/tui on the path, hands over to tui.cli
+bin/handoff-session-hint         SessionStart hook: plan and delegate (session.hint)
+hooks/hooks.json                 registers that hook for the plugin
 lib/handoff/<command>.sh         the core, one file per command (sourced, never executed)
 lib/handoff/run.sh               one run: guards, worktree, rounds, verdict, report
 lib/tui/<concern>.py             the interface: style, fmt, core, quota, run, bench, views, screen, cli
@@ -1224,7 +1271,7 @@ the same object, the cache falling back to the user cache dir outside a repo,
 `quota.mode`/`quota.ttl` written through `config`, and the bar reaching both the
 CLI table and the TUI's Overview and Workers panel.
 
-The Benchmarks tab is covered the same way: `--dump benchmarks` must render the
+The Models tab is covered the same way: `--dump models` must render the
 core's own table (including a cost nobody reported, a ledger row that disagrees
 and the `saved` column), an empty list must say what is missing, and under a pty
 the `b` → brief → plan gate must spend nothing until `y`, after which the sweep's

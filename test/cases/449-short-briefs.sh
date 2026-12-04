@@ -78,7 +78,7 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# --- the Run view: the section, the keys, and what enter means ---------------
+# --- the Run view: the columns, the folds, and what enter means -------------
 # Drawn and driven at the python level, so the test does not depend on a
 # terminal's size or on curses' repaint order.
 briefs_view="$(LIB="$ROOT/lib" python3 - <<'PYEOF'
@@ -95,20 +95,22 @@ rows = [{"kind": "benchmark", "id": "data/csv-to-json", "category": "data",
          "why": "a task with a check that decides pass or fail from the code alone"},
         {"kind": "tool", "id": "review", "command": "handoff review <branch>",
          "needs": "a branch with a diff", "why": "findings, not code"}]
-state = {"run": new_run(), "rows": 40, "offset": 0,
-         "defaults": {"rows": rows, "error": "", "row": 0, "loaded": True}}
-print(" ".join(views.render({"workers": {}}, "run", 110, state)))
+run = new_run()
+run.update(briefs=[], cursor=[0, 0])
+doc = {"workers": [], "usage": {"recent": []}}
+state = {"run": run, "rows": 40, "offset": 0, "doc": doc,
+         "defaults": {"rows": rows, "error": "", "loaded": True}}
+print(" ".join(views.render(doc, "run", 110, state)))
 
-# J puts the cursor in the shipped list and K walks back up it; the cursor is
-# remembered as a row of the list, not of the screen.
+# Left column: your briefs, benchmarks, all, data, tools, review. Three j land
+# on the data category; space unfolds it and j reaches its one fixture.
 screen = Screen()
 screen.state.update(state)
-screen.state["defaults"] = dict(state["defaults"])
-screen.run_keys(ord("J"))
-after_j = (screen.state["run"]["focus"], screen.state["defaults"]["row"])
-screen.run_keys(ord("K"))
-after_k = (screen.state["run"]["focus"], screen.state["defaults"]["row"])
-print("MOVE", after_j, after_k)
+for key in "jjj":
+    screen.run_keys(ord(key))
+screen.run_keys(ord(" "))
+screen.run_keys(ord("j"))
+print("CURSOR", screen.state["run"]["cursor"][0])
 
 # enter on a benchmark row asks first, and names the command it would run.
 screen.run_keys(10)
@@ -122,25 +124,28 @@ screen.run_keys(ord("v"))
 action = screen.state["run"].get("default_action") or {}
 print("VALIDATE", action.get("kind"), (action.get("row") or {}).get("id"))
 
-# A tool brief cannot run from here: it says its command instead of starting.
-screen.state["defaults"]["row"] = 1
+# The review tool needs a branch: with no run in usage.csv it says so instead
+# of starting something that would fail a second later.
 screen.state["run"].update(stage="select", default_action=None)
+screen.run_keys(ord("j")); screen.run_keys(ord("j"))
 screen.run_keys(10)
-print("TOOL", screen.state["run"]["stage"], screen.state["message"][:40])
+print("TOOL", screen.state["run"]["stage"], screen.state["review"]["stage"],
+      screen.state["message"][:40])
 PYEOF
 )"
 
-if grep -qF "default briefs   shipped with this install" <<<"$briefs_view" &&
-  grep -qF "data/csv-to-json" <<<"$briefs_view" &&
-  grep -qF "tool · handoff review <branch>" <<<"$briefs_view" &&
-  grep -qF "MOVE ('defaults', 1) ('defaults', 0)" <<<"$briefs_view" &&
+if grep -qF "BENCHMARKS (1)" <<<"$briefs_view" &&
+  grep -qF "data (1 benchmark(s))" <<<"$briefs_view" &&
+  grep -qF "review · handoff review <branch>" <<<"$briefs_view" &&
+  grep -qF "PREVIOUS RUNS (0)" <<<"$briefs_view" &&
+  grep -qF "CURSOR 4" <<<"$briefs_view" &&
   grep -qF "ENTER confirm_default try data/csv-to-json" <<<"$briefs_view" &&
   grep -qF "VALIDATE validate data/csv-to-json" <<<"$briefs_view" &&
-  grep -qE '^TOOL select ' <<<"$briefs_view"; then
-  printf 'ok   %s\n' "the Run view lists default briefs and confirms before running one"
+  grep -qF "TOOL select browse no branch to review" <<<"$briefs_view"; then
+  printf 'ok   %s\n' "the Run view folds the shipped briefs and confirms before running one"
   PASS=$((PASS + 1))
 else
-  printf 'FAIL the Run view lists default briefs and confirms before running one\n'
-  printf '%s\n' "$briefs_view" | grep -E '^FOCUS|^VALIDATE|^TOOL|default briefs|tool ·' | sed 's/^/    /'
+  printf 'FAIL the Run view folds the shipped briefs and confirms before running one\n'
+  printf '%s\n' "$briefs_view" | grep -E '^CURSOR|^ENTER|^VALIDATE|^TOOL' | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi

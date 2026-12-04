@@ -3,7 +3,7 @@
 import json
 
 from .core import brief_candidates, handoff
-from .fmt import money
+from .fmt import human, money
 
 
 BENCH_REFRESH_S = 15
@@ -34,22 +34,20 @@ def benchmark_show(bench_id=""):
 
 
 def bench_fetch(selected=""):
-    """The tab in one load: the sweeps, the selected one, and the presets.
+    """The sweeps and the selected one, in one load.
 
-    One call for all of it, because the list must never show a preset count
-    that disagrees with what the core would run, or a detail panel for a
+    One call for both, because the detail panel must never describe a
     different sweep than the highlighted row. The model listing is *not* here:
     it asks every installed CLI what it can run, which takes seconds on a
     machine with all of them, and the tab must not wait to draw. The picker
     asks for it when it opens.
     """
     items, err = benchmark_list()
-    suites = suite_list()
     ids = [item.get("id") or "" for item in items]
     chosen = selected if selected in ids else (ids[0] if ids else "")
     doc, derr = (None, None) if not chosen else benchmark_show(chosen)
     return {"list": items, "doc": doc, "selected": chosen,
-            "error": err or derr or "", "suites": suites}
+            "error": err or derr or ""}
 
 
 def pair_key(pair):
@@ -70,7 +68,7 @@ def new_bench(initial=""):
         "thread": None, "stage": "browse", "briefs": brief_candidates(initial),
         "index": 0, "brief": "", "plan": None, "plan_error": "",
         "workers": [], "run": None,
-        "suites": [], "row": 0, "preset": "all", "pairs": [], "pair_index": 0,
+        "preset": "all", "pairs": [], "pair_index": 0,
         "models": {}, "suite": "all", "suite_models": [],
         "suite_dry": None, "suite_error": "", "marks": [], "multi": [],
         "free_only": False,
@@ -94,36 +92,6 @@ def sweep_workers(doc):
         if name:
             names.append(name)
     return names
-
-
-def suite_list():
-    """The shipped baseline suites: category, name and difficulty only."""
-    code, out, err = handoff("benchmark", "suites", "--json", timeout=120)
-    if code != 0 or not out.strip():
-        return []
-    try:
-        doc = json.loads(out)
-    except json.JSONDecodeError:
-        return []
-    return doc if isinstance(doc, list) else []
-
-
-def suite_rows(suites):
-    """'all' first, then each category with how many benchmarks it carries."""
-    counts = {}
-    for suite in suites or []:
-        category = suite.get("category") or "?"
-        counts[category] = counts.get(category, 0) + 1
-    return [("all", len(suites or []))] + list(counts.items())
-
-
-def tab_rows(items, suites):
-    """The tab's list: the shipped presets first, then this repo's sweeps."""
-    rows = [{"kind": "preset", "id": "suite:" + name, "name": name, "count": count}
-            for name, count in suite_rows(suites)]
-    rows += [{"kind": "sweep", "id": item.get("id") or "", "item": item}
-             for item in items or []]
-    return rows
 
 
 def models_doc(timeout=120):
@@ -284,3 +252,43 @@ def baseline_fact(detail, g):
     if not base.get("samples"):
         return "n/a " + f"{g['dot']} no claude sample"
     return "n/a " + f"{g['dot']} claude reported no cost"
+
+
+# A pick needs this many runs of the same worker:model: one lucky pass is not
+# evidence, and a preset runs 3 samples, so one preset run is enough.
+MIN_RUNS = 3
+
+
+def recommend(groups, min_runs=MIN_RUNS):
+    """What the measured runs point to, as (label, group, reason) triples.
+
+    Read off usage.csv's groups and nothing else: a model with fewer than
+    `min_runs` runs is never picked, and "passes" means 80% or more of them.
+    """
+    tried = [g for g in groups or [] if int(g.get("runs") or 0) >= min_runs]
+    good = [g for g in tried if int(g.get("pass_rate") or 0) >= 80]
+    picks = []
+
+    def runs(g):
+        return f"{g.get('pass_rate', 0)}% of {g.get('runs', 0)} runs"
+
+    if tried:
+        best = max(tried, key=lambda g: (int(g.get("pass_rate") or 0), int(g.get("runs") or 0)))
+        picks.append(("most reliable", best, runs(best)))
+    timed = [g for g in good if g.get("median_s") is not None]
+    if timed:
+        fast = min(timed, key=lambda g: float(g["median_s"]))
+        picks.append(("fastest that passes", fast, f"{fast['median_s']:.0f}s median, {runs(fast)}"))
+    counted = [g for g in good if g.get("median_tokens")]
+    if counted:
+        lean = min(counted, key=lambda g: int(g["median_tokens"]))
+        picks.append(("fewest tokens", lean, f"{human(lean['median_tokens'])} median, {runs(lean)}"))
+    priced = [g for g in good if g.get("cost_known")]
+    if priced:
+        cheap = min(priced, key=lambda g: float(g.get("cost") or 0) / int(g["runs"]))
+        per = float(cheap.get("cost") or 0) / int(cheap["runs"])
+        picks.append(("cheapest per run", cheap, f"${per:.3f}/run, {runs(cheap)}"))
+    for g in tried:
+        if int(g.get("pass_rate") or 0) < 50:
+            picks.append(("avoid", g, runs(g)))
+    return picks

@@ -17,21 +17,32 @@ LOG_LINES = 4000
 
 
 def new_run(initial=""):
-    return {
-        "stage": "select", "briefs": brief_candidates(initial), "index": 0,
+    briefs = brief_candidates(initial)
+    run = {
+        "stage": "select", "briefs": briefs, "index": 0,
         "plan": None, "plan_error": "", "log": [], "code": None,
         "proc": None, "log_path": "", "started": 0.0, "ended": 0.0,
         "abort_armed": False, "reloaded": True, "argv": [], "label": "",
-        # Which list the cursor is in: "briefs" (this repo's .handoff/) or
-        # "defaults" (the briefs handoff ships). One cursor, two lists, so
-        # enter never has to guess.
-        "focus": "briefs", "default_action": None,
+        "default_action": None,
+        # The select screen is two columns of fold-down sections: `col` is the
+        # one with the cursor, `cursor` its row in each, `opened` the sections
+        # (and benchmark categories) that are unfolded.
+        "col": 0, "cursor": [0, 0],
+        "opened": ["benchmarks", "tools", "recent"],
     }
+    # A long list of briefs would push the benchmarks off the screen: it
+    # starts folded then, and its head says how many it holds.
+    if len(briefs) <= 8:
+        run["opened"].insert(0, "briefs")
+    # The cursor starts on the newest brief, so 4 then enter plans it.
+    if briefs and "briefs" in run["opened"]:
+        run["cursor"][0] = 1
+    return run
 
 
 def new_defaults():
     """The `default briefs` section's state, before anything is loaded."""
-    return {"rows": [], "error": "", "row": 0, "loaded": False}
+    return {"rows": [], "error": "", "loaded": False}
 
 
 def briefs_index():
@@ -51,9 +62,58 @@ def load_defaults(state):
     defaults = state.setdefault("defaults", new_defaults())
     rows, err = briefs_index()
     defaults.update({"rows": rows, "error": err or "", "loaded": True})
-    if defaults["row"] >= len(rows):
-        defaults["row"] = 0
     return defaults
+
+
+def run_rows(state, col):
+    """One column of the Run tab, as the rows the cursor walks.
+
+    Left: this repo's briefs, the shipped benchmarks folded by category, and
+    the tool briefs. Right: the runs in usage.csv and the sweeps this repo has
+    stored. A section head is a row too, so enter folds it like any other.
+    """
+    run = state.get("run") or {}
+    opened = run.get("opened") or []
+    rows = []
+
+    def head(key, title, count):
+        rows.append({"kind": "head", "key": key, "open": key in opened,
+                     "label": f"{title} ({count})", "depth": 0})
+        return key in opened
+
+    if col == 0:
+        briefs = run.get("briefs") or []
+        if head("briefs", "your briefs", len(briefs)):
+            rows += [{"kind": "brief", "path": p, "label": p, "depth": 1} for p in briefs]
+        shipped = (state.get("defaults") or {}).get("rows") or []
+        fixtures = [r for r in shipped if r.get("kind") == "benchmark"]
+        if head("benchmarks", "benchmarks", len(fixtures)):
+            rows.append({"kind": "suite", "name": "all", "depth": 1,
+                         "label": f"all ({len(fixtures)} benchmark(s))"})
+            categories = {}
+            for r in fixtures:
+                categories.setdefault(r.get("category") or "?", []).append(r)
+            for name, items in categories.items():
+                key = "cat:" + name
+                rows.append({"kind": "suite", "name": name, "key": key, "depth": 1,
+                             "open": key in opened,
+                             "label": f"{name} ({len(items)} benchmark(s))"})
+                if key in opened:
+                    rows += [{"kind": "bench", "row": r, "depth": 2,
+                              "label": f"{r.get('name')}  {r.get('difficulty') or ''}"}
+                             for r in items]
+        tools = [r for r in shipped if r.get("kind") != "benchmark"]
+        if head("tools", "tools", len(tools)):
+            rows += [{"kind": "tool", "row": r, "depth": 1,
+                      "label": f"{r.get('id')} · {r.get('command')}"} for r in tools]
+    else:
+        recent = (((state.get("doc") or {}).get("usage") or {}).get("recent")) or []
+        if head("recent", "previous runs", len(recent)):
+            rows += [{"kind": "past", "item": r, "depth": 1} for r in recent]
+        sweeps = (state.get("bench") or {}).get("list") or []
+        if head("sweeps", "sweeps found", len(sweeps)):
+            rows += [{"kind": "sweep", "item": i, "depth": 1} for i in sweeps]
+    return rows
 
 
 def default_command(row, action):
