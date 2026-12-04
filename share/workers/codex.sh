@@ -66,13 +66,38 @@ adapter_args() {
   if [[ -n "$conv" ]]; then
     ARGS+=(resume "$conv" "$prompt")
   else
-    ARGS+=(--json --output-schema "$SCHEMA" "$prompt")
+    # OpenAI's strict structured output wants every object closed and every
+    # property required, so optional fields become nullable in a codex copy.
+    local strict="$RUN_DIR/codex.schema.json"
+    jq 'del(."$schema") | walk(if type == "object" and .type == "object" and has("properties")
+          then (.required as $r | .additionalProperties = false
+                | .properties |= with_entries(
+                    .key as $k | if (($r // []) | index($k)) then . else .value.type = [.value.type, "null"] end)
+                | .required = (.properties | keys))
+          else . end)' "$SCHEMA" >"$strict" 2>/dev/null || strict="$SCHEMA"
+    ARGS+=(--json --output-schema "$strict" "$prompt")
   fi
   ARGS+=(
     # The harness already isolates the run in a git worktree with commit and
     # push hooks; without this, a headless run blocks on its approval prompts.
     --dangerously-bypass-approvals-and-sandbox
   )
+  # workers.codex.slim: every step re-sends codex's own instructions and the
+  # definitions of every enabled tool. A brief needs a shell and apply_patch, so
+  # the browser, computer-use, image, sub-agent, app, plugin, goal and search
+  # tools go, the web search tool is off, AGENTS.md is not loaded (the brief is
+  # the whole task), and a short worker prompt replaces the base instructions.
+  # Fixed when the session starts, so a resume keeps them.
+  if [[ -z "$conv" && "$(jq -r '.workers.codex.slim // empty' "${CONFIG_READ:-/dev/null}" 2>/dev/null)" == "true" ]]; then
+    local feature
+    for feature in browser_use browser_use_external computer_use image_generation \
+      multi_agent apps plugins goals skill_search tool_suggest in_app_browser \
+      realtime_conversation; do
+      ARGS+=(--disable "$feature")
+    done
+    ARGS+=(-c 'web_search="disabled"' -c project_doc_max_bytes=0
+      -c "model_instructions_file=\"$SHARE_DIR/workers/vibe-system.md\"")
+  fi
   [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
   [[ -n "$effort" ]] && ARGS+=(-c "model_reasoning_effort=\"$effort\"")
   return 0

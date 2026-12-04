@@ -426,10 +426,11 @@ BASE_FILE="$RUN_DIR/base"
 
 # dry_run_plan: print the resolved plan and stop, for --dry-run
 dry_run_plan() {
-# Slim is one worker and one opt-in: vibe, with workers.vibe.slim on.
+# Slim is opt-in per worker (workers.<name>.slim); each adapter decides what it
+# trims, and the ones with nothing to trim ignore it.
 SLIM=false
 SLIM_SUFFIX=""
-if [[ "$WORKER" == "vibe" && "$VIBE_SLIM" == "true" ]]; then
+if [[ "$(jq -r --arg w "$WORKER" '.workers[$w].slim // empty' "$CONFIG_READ" 2>/dev/null)" == "true" ]]; then
   SLIM=true
   SLIM_SUFFIX="   slim: on"
 fi

@@ -43,6 +43,18 @@ adapter_args() {
     --allow-all-tools --no-ask-user --silent
     --deny-tool='shell(git commit)' --deny-tool='shell(git push)'
   )
+  # workers.copilot.slim: hide the tools a brief never needs (web, sub-agents,
+  # workflows, SQL, docs and semantic search), the built-in GitHub MCP server,
+  # and repo instruction files. Exclusion rather than a whitelist, because the
+  # edit tool's name depends on the model.
+  if [[ -z "$conv" && "$(jq -r '.workers.copilot.slim // empty' "${CONFIG_READ:-/dev/null}" 2>/dev/null)" == "true" ]]; then
+    # --excluded-tools takes every word up to the next flag, so a flag ends it.
+    ARGS+=(--no-custom-instructions
+      --excluded-tools web_search web_fetch task write_agent read_agent list_agents
+      dynamic_workflows_manage run_dynamic_workflow fetch_copilot_cli_documentation
+      search_code_subagent semantic_code_search session_store_sql sql skill
+      --disable-builtin-mcps)
+  fi
   [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
   [[ -n "$conv" ]] && ARGS+=(--resume="$conv")
   return 0

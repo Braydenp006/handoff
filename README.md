@@ -761,6 +761,29 @@ passes Vibe's `--max-tokens` on every round, so a run that goes wrong stops at a
 token budget instead of running to the turn cap. It saves nothing on a run that
 goes right; it bounds the one that does not.
 
+### Codex and Copilot: the same trim
+
+`workers.codex.slim` and `workers.copilot.slim` do the same job for those CLIs,
+on a new session only:
+
+- codex: `--disable` for the browser, computer-use, image, sub-agent, app,
+  plugin, goal and search features; `web_search="disabled"`;
+  `project_doc_max_bytes=0` (no AGENTS.md); and the short worker prompt in
+  `share/workers/vibe-system.md` as `model_instructions_file`.
+- copilot: `--excluded-tools` for web, sub-agents, workflows, SQL, docs and
+  semantic search; `--disable-builtin-mcps`; `--no-custom-instructions`.
+
+Measured on `bugfix/fix-the-off-by-one`, two runs each, all passing
+(2026-12-04): codex fell from ~58.8K to ~24.7K tokens a run (-58%), and its
+fixed cost per request from 13.4K to 6.0K input tokens; copilot fell from
+63-81K to 31-39K input tokens for the same 4-5 steps (-51%). Copilot's quota
+counts premium requests, not tokens, so there the gain is speed, not allowance.
+
+```bash
+handoff config --user set workers.codex.slim true
+handoff config --user set workers.copilot.slim true
+```
+
 ## Report
 
 ```bash
