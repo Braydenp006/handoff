@@ -213,12 +213,54 @@ cmd_models() {
     entries+=("$(models_entry "$name" "$f" "$cmd" "$model" "$refresh")")
   done
 
+  # The presets and the free-plan rule: a shipped file a user may override with
+  # `models.presets` in the config. Both are optional, so discovery works with
+  # neither; the free flag is computed here, on the way out, never in the cache,
+  # so an entry cached before the rule existed still comes back marked.
+  local presets_file="$SHARE_DIR/model-presets.json"
+  local free_rule='{}' presets_json='[]' pinned_from="shipped" free_only=false cfg_presets
+  if [[ -f "$presets_file" ]]; then
+    free_rule="$(jq -c '.free // {}' "$presets_file" 2>/dev/null || printf '{}')"
+  fi
+  cfg_presets="$(jq -c '.models.presets // empty' <<<"$cfg" 2>/dev/null || true)"
+  if [[ -n "$cfg_presets" ]]; then
+    # The config's own list wins. `config set models.presets` stores objects,
+    # but a hand-edited "worker:model" string is read the same way.
+    pinned_from="config"
+    presets_json="$(jq -c 'map(if type == "string"
+      then (if contains(":")
+            then {label: ., worker: .[0:index(":")], model: .[(index(":") + 1):]}
+            else {label: ., worker: ., model: ""} end)
+      else {label: (.label // ""), worker: (.worker // ""), model: (.model // "")}
+      end)' <<<"$cfg_presets" 2>/dev/null || printf '[]')"
+  elif [[ -f "$presets_file" ]]; then
+    presets_json="$(jq -c '.pinned // []' "$presets_file" 2>/dev/null || printf '[]')"
+  fi
+  if jq -e '.models.free_only == true' <<<"$cfg" >/dev/null 2>&1; then
+    free_only=true
+  fi
+
   local doc
   doc="$(jq -nc --argjson ttl "$MODELS_TTL" --arg cache "$MODELS_CACHE" \
     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --argjson fr "$free_rule" --argjson p "$presets_json" \
+    --argjson fo "$free_only" --arg pf "$pinned_from" \
     --argjson w "$(if [[ ${#entries[@]} -gt 0 ]]; then printf '%s\n' "${entries[@]}" | jq -s .; else printf '[]'; fi)" '
+    # A glob rule per worker, `*` the only metacharacter (read as ".*"):
+    # everything else in the pattern is a literal character.
+    def glob2re:
+      split("") | map(if . == "*" then ".*"
+                      elif test("[\\^$.|?+{}\\[\\]]") then "\\" + .
+                      else . end) | join("");
+    # An unknown plan is not free: no rule for the worker means false.
+    def isfree($id; $globs):
+      (($globs | type) == "array") and (($globs | length) > 0)
+      and any($globs[]; . as $g | $id | test("^" + ($g | glob2re) + "$"));
     {generated_at: $at, ttl: $ttl, cache: $cache,
-     workers: ($w | map(. + {cached: (.cached // false)}))}')"
+     free_only: $fo, free_rule: $fr, presets: $p, pinned_from: $pf,
+     workers: ($w | map(. + {cached: (.cached // false)})
+       | map((.name as $n | $fr[$n]) as $g
+             | .models |= map(. + {free: isfree(.id; $g)})))}')"
 
   if [[ "$json" -eq 1 ]]; then
     printf '%s\n' "$doc"
@@ -236,7 +278,8 @@ cmd_models() {
          + ((.models | length) | tostring) + " model(s)"
          + (if .cached then "   (cached)" else "" end)
          + (if .model then "   default: \(.model)" else "" end)
-         + "\n" + ([.models[] | "      " + .id + (if .label == "" then "" else "   " + .label end)] | join("\n"))
+         + "\n" + ([.models[] | "      " + .id + (if .label == "" then "" else "   " + .label end)
+                    + (if .free then "   (free)" else "" end)] | join("\n"))
        elif .source == "instructions" then
          "  - \(.name)\(if .provider then "  \(.provider)" else "" end)   cannot be listed"
          + (if .model then "   default: \(.model)" else "" end)
@@ -247,5 +290,12 @@ cmd_models() {
        else
          "  - \(.name)   cannot be listed\n      " + (.instructions // "")
        end end)' <<<"$doc")"
+  printf '  presets\n'
+  printf '%s\n' "$(jq -r '.presets[]
+    | "      " + .label + "   " + .worker + ":"
+      + (if .model == "" then "default" else .model end)' <<<"$doc")"
+  if [[ "$(jq -r '.free_only' <<<"$doc")" == "true" ]]; then
+    printf '  free only: on\n'
+  fi
   printf '\n  a worker keeps its own login; nothing here asks for one\n'
 }

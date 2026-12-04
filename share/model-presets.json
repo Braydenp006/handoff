@@ -1,0 +1,15 @@
+{
+  "free": {
+    "opencode": ["opencode/*-free", "opencode/big-pickle"]
+  },
+  "pinned": [
+    {"label": "glm-5.3-flash", "worker": "opencode", "model": "mistral/zai-glm-5-3-flash"},
+    {"label": "deepseek-4.1-flash", "worker": "opencode", "model": "mistral/deepseek-v4-1-flash-1017"},
+    {"label": "free: deepseek-4.1-flash", "worker": "opencode", "model": "opencode/deepseek-v4.1-flash-free"},
+    {"label": "mistral-large-4", "worker": "opencode", "model": "mistral/mistral-large-4"},
+    {"label": "vibe default", "worker": "vibe", "model": ""},
+    {"label": "claude sonnet", "worker": "claude", "model": "sonnet"},
+    {"label": "claude opus", "worker": "claude", "model": "opus"},
+    {"label": "agy default", "worker": "agy", "model": ""}
+  ]
+}
