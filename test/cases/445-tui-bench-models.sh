@@ -62,18 +62,24 @@ fi
 exit 1
 SHIM
   chmod +x "$shim/opencode"
+  # Its own state home: this case asserts nothing was spent, and every case in
+  # the suite shares XDG_STATE_HOME, so a case that really runs a preset (440)
+  # would otherwise leave a suite behind and fail this one.
+  model_state="$(mktemp -d)"
+  TMPDIRS+=("$model_state")
   frames="$(mktemp)"
   (printf '5'; sleep 4; printf '\r'; sleep 2
     printf '\n__FOLDED__\n' >>"$frames"; printf 'l'; sleep 2
     printf '\033'; sleep 1; printf 'q') | \
-    PATH="$shim:$FAKE_BIN:$PATH" TERM=xterm-256color timeout 60 \
+    PATH="$shim:$FAKE_BIN:$PATH" XDG_STATE_HOME="$model_state" \
+    TERM=xterm-256color timeout 60 \
     script -qec "cd '$model_repo' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
     >>"$frames"
   out="$(sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$frames")"
   rm -f "$frames"
   before="${out%%__FOLDED__*}"
   after="${out#*__FOLDED__}"
-  spent="$(find "$XDG_STATE_HOME/handoff/suites" -maxdepth 1 -name 'suite-*' \
+  spent="$(find "$model_state/handoff/suites" -maxdepth 1 -name 'suite-*' \
     2>/dev/null | head -1 || true)"
   if grep -qF "agy:fake +2" <<<"$before" &&
     grep -qF "vibe:default" <<<"$before" &&

@@ -52,6 +52,18 @@ def bench_fetch(selected=""):
             "error": err or derr or "", "suites": suites}
 
 
+def pair_key(pair):
+    """A worker and its model in one string: what a mark remembers.
+
+    The picker's rows fold and unfold, so a mark cannot be a row number: it has
+    to survive `l`, `h` and a fresh listing of ids. `<worker>:<model>` is the
+    pair itself, and an empty model means "whatever the worker is configured
+    with", which is a pair of its own.
+    """
+    pair = pair or {}
+    return f"{pair.get('worker') or ''}:{pair.get('model') or ''}"
+
+
 def new_bench(initial=""):
     return {
         "list": [], "doc": None, "selected": "", "error": "", "at": 0.0,
@@ -60,7 +72,7 @@ def new_bench(initial=""):
         "workers": [], "run": None,
         "suites": [], "row": 0, "preset": "all", "pairs": [], "pair_index": 0,
         "models": {}, "suite": "all", "suite_models": [],
-        "suite_dry": None, "suite_error": "",
+        "suite_dry": None, "suite_error": "", "marks": [], "multi": [],
     }
 
 

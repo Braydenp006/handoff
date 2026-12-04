@@ -86,15 +86,31 @@ def run_brief(state, tmpdir=None):
     start_core(state, run, [brief], f"handoff {brief}", tmpdir)
 
 
+def bench_runs(state):
+    """Every core process the Benchmarks tab has in flight.
+
+    Marking two pairs starts two core processes, so the tab no longer has one
+    `run`: `multi` holds one entry per pair and each carries its own run. The
+    single `run` is still read for a sweep planned through `b`, which starts
+    one process and no `multi` entry.
+    """
+    bench = state.get("bench") or {}
+    runs = [entry.get("run") for entry in bench.get("multi") or [] if entry.get("run")]
+    if runs:
+        return runs
+    run = bench.get("run")
+    return [run] if run else []
+
+
 def run_is_busy(state):
-    """True while either action (a run, a sweep) is still in flight."""
-    slots = (state.get("run"), (state.get("bench") or {}).get("run"))
+    """True while any action (a run, a sweep, a pair) is still in flight."""
+    slots = [state.get("run")] + bench_runs(state)
     return any((slot or {}).get("stage") == "running" for slot in slots)
 
 
 def busy_label(state):
     """What is running, in the words of the command that started it."""
-    for slot in (state.get("run"), (state.get("bench") or {}).get("run")):
+    for slot in [state.get("run")] + bench_runs(state):
         if slot and slot.get("stage") == "running":
             return slot.get("label") or ""
     return ""

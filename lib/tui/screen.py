@@ -9,8 +9,8 @@ import time
 from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_ON, S_OVER, S_PICK, S_STRONG, S_TIGHT, S_WARN, S_WORSE, clip, plain
 from .core import brief_candidates, handoff, handoff_live, plan, status
 from .quota import QUOTA_REFRESH_S
-from .run import busy_label, new_run, run_brief, run_is_busy, start_core
-from .bench import BENCH_REFRESH_S, bench_fetch, group_rows, model_rows, models_doc, new_bench, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers, tab_rows
+from .run import bench_runs, busy_label, new_run, run_brief, run_is_busy, start_core
+from .bench import BENCH_REFRESH_S, bench_fetch, group_rows, model_rows, models_doc, new_bench, pair_key, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers, tab_rows
 from .setup import Setup
 from .views import VIEWS, render
 
@@ -707,7 +707,7 @@ class Screen:
                      pairs=model_rows(self.state["doc"] or {}, models,
                                       sweep_workers(self.state["doc"])),
                      suite=preset, suite_models=[], suite_dry=None,
-                     suite_error="")
+                     suite_error="", marks=[], multi=[])
         self.state["offset"] = 0
 
     def bench_keys(self, key):
@@ -791,19 +791,49 @@ class Screen:
                 bench["models_error"] = ""
                 self.open_picker(bench, bench.get("preset") or "all")
                 return True
-            if key in (10, 13, curses.KEY_ENTER) and rows:
-                pair = rows[index].get("pair") or {}
-                suite = bench.get("preset") or "all"
-                workers = [pair.get("worker") or ""]
-                models = [pair.get("model") or ""]
-                dry, err = suite_plan(suite, workers, models, 3)
-                bench.update(suite=suite, workers=workers, suite_models=models,
-                             suite_dry=dry, suite_error=err or "")
-                if dry is not None:
-                    bench["stage"] = "suite_confirm"
-                    self.state["offset"] = 0
+            if key == ord(" ") and rows:
+                # A mark names the pair, not the row: the rows fold and unfold
+                # under the cursor while the choice stays put.
+                marked = list(bench.get("marks") or [])
+                wanted = pair_key(rows[index].get("pair"))
+                if wanted in marked:
+                    bench["marks"] = [mark for mark in marked if mark != wanted]
+                    self.state["message"] = ""
+                elif len(marked) >= 3:
+                    self.state["message"] = "3 pairs at a time: unmark one first"
                 else:
-                    self.state["message"] = f"plan failed: {err}"[:110]
+                    bench["marks"] = marked + [wanted]
+                    self.state["message"] = ""
+                return True
+            if key in (10, 13, curses.KEY_ENTER) and rows:
+                # Marked rows run, one core process each, in the order they were
+                # marked; with none marked the cursor row runs alone. One pair
+                # per process is the point: one worker, one model, one sweep,
+                # never a cross product of them.
+                suite = bench.get("preset") or "all"
+                known = {pair_key(pair): pair for pair in pairs}
+                chosen = [known[mark] for mark in bench.get("marks") or []
+                          if mark in known]
+                if not chosen:
+                    chosen = [rows[index].get("pair") or {}]
+                multi = []
+                for pair in chosen:
+                    worker = pair.get("worker") or ""
+                    model = pair.get("model") or ""
+                    dry, err = suite_plan(suite, [worker], [model], 3)
+                    if dry is None:
+                        self.state["message"] = f"plan failed: {err}"[:110]
+                        bench["multi"] = []
+                        return True
+                    multi.append({"label": pair.get("label") or pair_key(pair),
+                                  "worker": worker, "model": model,
+                                  "argv": suite_argv(suite, [worker], [model], 3),
+                                  "dry": dry, "run": None})
+                bench.update(suite=suite, workers=[e["worker"] for e in multi],
+                             suite_models=[e["model"] for e in multi],
+                             suite_dry=None, suite_error="", multi=multi)
+                bench["stage"] = "suite_confirm"
+                self.state["offset"] = 0
                 return True
             if key in (27, ord("n")):
                 bench["stage"] = "browse"
@@ -813,49 +843,75 @@ class Screen:
 
         if stage == "suite_confirm":
             if key == ord("y"):
-                argv = suite_argv(bench.get("suite") or "all",
-                                  bench.get("workers") or [],
-                                  bench.get("suite_models") or [], 3)
-                bench["run"] = new_run()
-                start_core(self.state, bench["run"], argv, " ".join(argv))
+                entries = bench.get("multi") or []
+                if not entries:
+                    # Nothing marked and nothing planned: keep the old shape, one
+                    # process, so this screen is never a dead end.
+                    argv = suite_argv(bench.get("suite") or "all",
+                                      bench.get("workers") or [],
+                                      bench.get("suite_models") or [], 3)
+                    entries = [{"label": " ".join(argv), "argv": argv, "run": None,
+                                "dry": [], "worker": "", "model": ""}]
+                    bench["multi"] = entries
+                for entry in entries:
+                    entry["run"] = new_run()
+                    start_core(self.state, entry["run"], entry["argv"],
+                               " ".join(entry["argv"]))
+                # One process per pair: the tab's `run` slot is not the thing
+                # in flight any more, `bench_runs` reads the entries.
+                bench["run"] = None
                 bench["stage"] = "running"
                 self.state["offset"] = 0
-                self.state["message"] = "suite started"
+                self.state["message"] = ("started " + f"{len(entries)} pair(s)"
+                                         if len(entries) > 1 else "suite started")
                 return True
             if key in (ord("n"), 27):
-                bench.update(stage="browse", suite_dry=None)
+                bench.update(stage="browse", suite_dry=None, multi=[], marks=[])
                 self.state["message"] = "cancelled — nothing ran"
                 return True
             return False
 
-        if stage in ("running", "done") and run:
+        if stage in ("running", "done"):
+            runs = bench_runs(self.state)
+            if not runs:
+                return False
+            current = run or runs[0]
             if key in (curses.KEY_DOWN, ord("j")):
-                self.state["offset"] = min(max(0, len(run.get("log") or []) - 1),
+                self.state["offset"] = min(max(0, len(current.get("log") or []) - 1),
                                       self.state["offset"] + 1)
                 return True
             if key in (curses.KEY_UP, ord("k")):
                 self.state["offset"] = max(0, self.state["offset"] - 1)
                 return True
             if stage == "running" and key == ord("x"):
-                if run.get("abort_armed"):
-                    try:
-                        run["proc"].terminate()
-                        self.state["message"] = "sent SIGTERM to the sweep"
-                    except (AttributeError, OSError) as exc:
-                        self.state["message"] = f"could not terminate: {exc}"
-                    run["abort_armed"] = False
+                # One press arms every pair; the next one signals each core
+                # process that is still running.
+                if any(slot.get("abort_armed") for slot in runs):
+                    failed = ""
+                    for slot in runs:
+                        slot["abort_armed"] = False
+                        if slot.get("stage") != "running":
+                            continue
+                        try:
+                            slot["proc"].terminate()
+                        except (AttributeError, OSError) as exc:
+                            failed = f"could not terminate: {exc}"
+                    self.state["message"] = failed or "sent SIGTERM to the sweep"
                 else:
-                    run["abort_armed"] = True
+                    for slot in runs:
+                        slot["abort_armed"] = True
                     self.state["message"] = "press x again to terminate the sweep"
                 return True
             if stage == "done":
                 if key in (10, 13, curses.KEY_ENTER, 27):
-                    bench.update(stage="browse", run=None, plan=None, at=0.0)
+                    bench.update(stage="browse", run=None, plan=None, at=0.0,
+                                 multi=[], marks=[])
                     self.state["offset"] = 0
                     return True
                 if key == ord("b"):
                     bench.update(stage="choose", briefs=brief_candidates(), index=0,
-                                 workers=sweep_workers(self.state["doc"]))
+                                 workers=sweep_workers(self.state["doc"]),
+                                 multi=[], marks=[])
                     self.state["offset"] = 0
                     return True
             return False
@@ -933,12 +989,18 @@ class Screen:
                 run["reloaded"] = True
                 self.request_load()
                 self.state["message"] = f"run exited {run['code']} — status reloaded"
-            bench_run = (self.state.get("bench") or {}).get("run")
-            if bench_run and bench_run["stage"] == "done" and not bench_run["reloaded"]:
-                bench_run["reloaded"] = True
-                self.state["bench"].update(at=0.0, selected="")
-                self.state["message"] = (f"sweep exited {bench_run['code']} — "
-                                    "the results are under the list")
+            # The Benchmarks tab can have several core processes in flight at
+            # once, and it is finished when the last of them is: this is also
+            # what makes a preset's results draw, since the stage only reaches
+            # `done` here.
+            runs = bench_runs(self.state)
+            if runs and all(slot.get("stage") == "done" and not slot.get("reloaded")
+                            for slot in runs):
+                for slot in runs:
+                    slot["reloaded"] = True
+                self.state["bench"].update(stage="done", at=0.0, selected="")
+                self.state["message"] = (f"{len(runs)} pair(s) finished — "
+                                         "the results are under the list")
             self.frame()
             key = screen.getch()
             if key == -1:
