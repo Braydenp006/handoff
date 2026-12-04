@@ -26,6 +26,9 @@ snap() {
   rm -f "$idx"
   (
     cd "$dir" || exit 1
+    # Start from HEAD: a fresh index would drop tracked files under an ignored
+    # path (docs/ here), and the diff against HEAD's tree would call them deleted.
+    GIT_INDEX_FILE="$idx" git read-tree HEAD >/dev/null 2>&1 || true
     GIT_INDEX_FILE="$idx" git add -A -- . >/dev/null 2>&1
     GIT_INDEX_FILE="$idx" git write-tree
   )
