@@ -16,17 +16,32 @@ if command -v script >/dev/null 2>&1; then
   # asserts "nothing was spent" must not find these suites.
   multi_state="$(mktemp -d)"
   TMPDIRS+=("$multi_state")
-  out="$( (printf '5'; sleep 4; printf 'jj'; sleep 1; printf '\r'; sleep 2
+  # `data` is one fixture with three fake samples: the cheapest preset to run
+  # twice. Its row depends on what the shipped set holds today, so read the
+  # order off the dump instead of pressing `j` a fixed number of times — api,
+  # architecture, database and research have all landed under `all` in a day.
+  multi_dump="$( (cd "$multi_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" \
+    tui --dump benchmarks) 2>&1)"
+  multi_presets="$(grep -oE '^ +[^()]+ \([0-9]+ benchmark' <<<"$multi_dump" \
+    | sed -E 's/^ +//; s/ \([0-9]+ benchmark$//' || true)"
+  multi_row="$(grep -nxF data <<<"$multi_presets" | cut -d: -f1 || true)"
+  multi_keys="$(printf '%*s' "$(( ${multi_row:-1} - 1 ))" '' | tr ' ' 'j')"
+  out="$( (printf '5'; sleep 4; printf '%s' "$multi_keys"; sleep 1; printf '\r'; sleep 2
     printf ' '; printf 'j'; printf ' '; printf '\r'; sleep 2
     printf 'y'; sleep 30; printf '\033'; printf 'q') | \
     PATH="$FAKE_BIN:$PATH" XDG_STATE_HOME="$multi_state" TERM=xterm-256color \
     timeout 90 \
     script -qec "cd '$multi_repo' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
     | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
-  # The confirmation screen repeats on every frame, so the assertion is about
-  # how many *distinct* workers it named: two pairs, two --workers values.
-  workers="$(grep -F 'handoff benchmark --suite data' <<<"$out" \
-    | grep -oE -- '--workers [^ ]+' | sort -u | wc -l | tr -d ' ')"
+  # Only the confirmation's own `1/2 handoff ...` lines count: the header chip
+  # draws the same argv clipped to 48 columns, so grepping the whole frame found
+  # `--workers a…` and counted three pairs out of two.
+  # `set -o pipefail` makes a grep that matches nothing fail the substitution and
+  # end the whole suite silently, so both of these end in `|| true`.
+  argv_lines="$(tr '\r' '\n' <<<"$out" \
+    | grep -E '[0-9]+/[0-9]+ handoff benchmark --suite data' || true)"
+  workers="$(grep -oE -- '--workers [a-z]+' <<<"$argv_lines" \
+    | sort -u | wc -l | tr -d ' ' || true)"
   if [[ "$workers" == "2" ]] &&
     grep -qF -- "--jobs 3" <<<"$out" &&
     grep -qF "2 pair(s) finished" <<<"$out" &&
