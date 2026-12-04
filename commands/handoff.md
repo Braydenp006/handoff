@@ -38,6 +38,14 @@ handoff repository. Do not invent policy or copy another repo's forbidden list.
 
 ## 1. Write the brief
 
+Read `share/tests.md` in the handoff repository first: it covers how tests and
+briefs must be shaped so a worker finishes in few steps. The short version:
+settle the design yourself, give one mechanical change, keep `Read only:` to
+small files, and make `Acceptance:` run only the new test file (never the full
+suite). Check that the acceptance command passes or fails cleanly on the base
+commit first. Keep the default turn cap, add no `--continue-rounds`, and run one
+brief to completion before running any in parallel.
+
 Write `.handoff/task.md` with exactly this shape:
 
 ```markdown

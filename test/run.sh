@@ -3,7 +3,9 @@
 # on PATH, so nothing is spent and no real worker runs.
 
 set -euo pipefail
-# A handoff worker runs with GIT_CONFIG_* pointing core.hooksPath at the hooks # that refuse every commit; the throwaway repos below must not inherit that. unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+# A handoff worker runs with GIT_CONFIG_* pointing core.hooksPath at the hooks
+# that refuse every commit; the throwaway repos below must not inherit that.
+unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HANDOFF="$ROOT/bin/handoff"
