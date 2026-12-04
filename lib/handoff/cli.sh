@@ -55,6 +55,8 @@ Usage: handoff [tui]                 open the management interface (a terminal)
        handoff benchmark try <category/name> [--workers a,b] [--models x,y]
                       [--repeat N] [--dry-run] [--json]
        handoff briefs [--json]
+       handoff mark <branch> clean|fixed|rejected [note]
+       handoff mark --list [--json]
        handoff config [<action>]      read or edit .handoff.json
        handoff report [--json] [--since DATE] [--fails] [--top N]
        handoff doctor [--json]
@@ -271,6 +273,12 @@ if [[ $# -gt 0 ]]; then
     SUBCOMMAND=briefs
     shift
     cmd_briefs "$@"
+    exit $?
+    ;;
+  mark)
+    SUBCOMMAND=mark
+    shift
+    cmd_mark "$@"
     exit $?
     ;;
   review)

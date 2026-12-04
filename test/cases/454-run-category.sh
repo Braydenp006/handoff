@@ -1,9 +1,9 @@
 # shellcheck shell=bash
 # Sourced by test/run.sh after test/lib.sh; see share/tests.md.
 
-# last_field <file>: the last comma-separated field of the file's last line
+# last_field <file>: the category field (second to last, before stop) of the last line
 last_field() {
-  awk -F, 'END { print $NF }' "$1" 2>/dev/null
+  awk -F, 'END { print $(NF-1) }' "$1" 2>/dev/null
 }
 
 # first_field... header of the usage file, empty when the file is missing
@@ -19,7 +19,7 @@ set +e
 set -e
 header="$(usage_header "$dir/.handoff/usage.csv")"
 last="$(last_field "$dir/.handoff/usage.csv")"
-if [[ "$header" == *,category && "$last" == "ui" ]]; then
+if [[ "$header" == *,category,stop && "$last" == "ui" ]]; then
   printf 'ok   %s\n' "$name"
   PASS=$((PASS + 1))
 else
@@ -59,7 +59,7 @@ set -e
 header="$(usage_header "$dir/.handoff/usage.csv")"
 kept="$(sed -n '2p' "$dir/.handoff/usage.csv")"
 last="$(last_field "$dir/.handoff/usage.csv")"
-if [[ "$header" == *,category && "$kept" == "$old_row" && "$last" == "general" ]]; then
+if [[ "$header" == *,category,stop && "$kept" == "$old_row" && "$last" == "general" ]]; then
   printf 'ok   %s\n' "$name"
   PASS=$((PASS + 1))
 else

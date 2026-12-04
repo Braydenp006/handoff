@@ -864,20 +864,31 @@ fi
 # New columns are appended at the end on purpose: old rows keep their fields and
 # simply have no value for them, and handoff-report looks columns up by name.
 if [[ ! -f .handoff/usage.csv ]]; then
-  printf 'timestamp,branch,model,agy_status,worker_status,duration_s,input_tokens,output_tokens,thinking_tokens,total_tokens,files_changed,acceptance,cache_read_tokens,steps,rounds,provider,model_requested,model_used,cost_usd,category\n' >.handoff/usage.csv
+  printf 'timestamp,branch,model,agy_status,worker_status,duration_s,input_tokens,output_tokens,thinking_tokens,total_tokens,files_changed,acceptance,cache_read_tokens,steps,rounds,provider,model_requested,model_used,cost_usd,category,stop\n' >.handoff/usage.csv
 else
-  for col in cache_read_tokens steps rounds provider model_requested model_used cost_usd category; do
+  for col in cache_read_tokens steps rounds provider model_requested model_used cost_usd category stop; do
     head -1 .handoff/usage.csv | grep -q "$col" || sed -i "1s/$/,$col/" .handoff/usage.csv
   done
 fi
 RUN_COST="$(printf '%s' "${COST_USD:-0}" | awk -F. 'NF > 1 { s = $2; sub(/0+$/, "", s); print (s == "" ? $1 : $1 "." s); next } { print }')"
 RUN_CATEGORY="${CATEGORY//,/-}"
-printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+case "$ACCEPT_RESULT" in
+PASS) RUN_STOP="passed" ;;
+FAIL*) RUN_STOP="failed_check" ;;
+*)
+  case "$CAP" in
+  "turn limit") RUN_STOP="turn_limit" ;;
+  timeout | "time limit") RUN_STOP="timeout" ;;
+  *) RUN_STOP="error" ;;
+  esac
+  ;;
+esac
+printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$BRANCH" "${WORKER}:${MODEL:-default}" "${RUN_STATUS:-UNKNOWN}" "${WORKER_STATUS:-}" \
   "${DURATION:-0}" "${IN_TOKENS:-0}" "${OUT_TOKENS:-0}" "${THINK_TOKENS:-0}" "${TOTAL_TOKENS:-0}" \
   "$((CHANGED_COUNT + UNTRACKED_COUNT))" "$ACCEPT_RESULT" "${CACHE_TOKENS:-0}" "${STEPS:-}" "${ROUNDS_DONE:-1}" \
   "${PROVIDER_NAME:-unknown}" "${MODEL_REQUESTED:-default}" "${MODEL_USED:-${MODEL_REQUESTED:-default}}" \
-  "$RUN_COST" "$RUN_CATEGORY" >>.handoff/usage.csv
+  "$RUN_COST" "$RUN_CATEGORY" "$RUN_STOP" >>.handoff/usage.csv
 
 # The same row goes to the machine ledger, which is what a monthly allowance is
 # summed from. A repo's usage.csv stays the record of that repo's runs.
