@@ -22,8 +22,15 @@ for bench_dir in "$ROOT"/test/benchmarks/*/*/; do
   bench_name="$(basename "$bench_dir")"
   bench_label="$bench_category/$bench_name"
 
+  # A fixture that .gitignore hides still passes every check below, because the
+  # files are on disk: the run reports success and the merge silently ships
+  # nothing (batches 4c shipped ui alone that way). Refuse it here instead.
+  bench_hidden="$(git -C "$ROOT" check-ignore -- "$bench_dir" 2>/dev/null || true)"
+
   bench_why=""
-  if ! grep -qxF "Category: $bench_category" "$bench_dir/brief.md" 2>/dev/null; then
+  if [[ -n "$bench_hidden" ]]; then
+    bench_why=".gitignore hides this fixture ($bench_hidden), so it cannot be committed"
+  elif ! grep -qxF "Category: $bench_category" "$bench_dir/brief.md" 2>/dev/null; then
     bench_why="brief.md has no 'Category: $bench_category' line"
   elif ! grep -qF '{{BENCH}}/check.sh' "$bench_dir/brief.md" 2>/dev/null; then
     bench_why="brief.md does not point Acceptance at {{BENCH}}/check.sh"
