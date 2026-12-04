@@ -618,7 +618,7 @@ A repo can ship its own adapter at `.handoff/workers/<name>.sh`, but it is only
 read with `HANDOFF_ALLOW_REPO_WORKERS=1`: sourcing one runs that repository's
 shell with your permissions.
 
-### Vibe: a slimmer session (optional)
+### Vibe: a slimmer session (recommended)
 
 Every step a worker takes re-sends Vibe's own system prompt and the
 definitions of all 25 of its tools before any of the task, so that fixed part
@@ -643,6 +643,14 @@ Measured on 2026-12-03 (deepseek-v4-1-flash-1017, one call, empty repo):
 | Vibe's defaults | 8,709 |
 | four tools | 7,842 (−10%) |
 | four tools + the short prompt (`slim`) | 6,085 (**−30%**) |
+
+In real handoffs the gap is larger than the per-call figure, because the
+short prompt also keeps the worker from re-reading its own edits and running
+extra commands. Two runs of similar size, both with briefs written to the
+`handoff-brief` skill: 17 steps and 333K tokens without slim, **8 steps and
+98K tokens with it**, both passing first try. **Turn it on for every repo that
+uses vibe** (`--user`); it stays opt-in only so that an upgrade never changes
+how your runs behave without you choosing it.
 
 A 17-step run spends about 45K fewer tokens on the fixed part alone. What is
 left is Vibe's built-in plugin catalogue and tool guides, which no flag turns
