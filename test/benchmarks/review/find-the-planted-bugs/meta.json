@@ -1,0 +1,15 @@
+{
+  "category": "review",
+  "name": "find-the-planted-bugs",
+  "difficulty": "easy",
+  "validated": "2026-12-04",
+  "planted": [
+    { "file": "inventory.py", "line": 26 },
+    { "file": "inventory.py", "line": 31 }
+  ],
+  "unchanged": {
+    "inventory.py": "638e4a6f393753b3a24bd29e7dffc60d2cbcefd05fc96c457418ccd63a25429e",
+    "change.diff": "ee4868009ebe0369757da42c6ae7094610273b5ca34b79e77648f7cdc87399c2"
+  },
+  "notes": "A live review puts its findings in the run report; a benchmark needs a file its own check can read, so brief.md asks for REVIEW.json. 'planted' lists the two bugs the change introduces, as file plus line in the post-change file; 'unchanged' holds the sha256 of the fixture files the worker must not edit."
+}
