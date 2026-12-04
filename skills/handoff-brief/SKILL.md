@@ -67,10 +67,13 @@ Report: files changed, tests run, uncertainties. Do not commit.
    line, and the exact name of every new function, key and field. Each guess
    the worker makes about format is a likely revision round.
 5. **`Acceptance:` runs only the new tests**: `bash -n f.sh && test/run.sh
-   test/cases/NNN-x.sh`, or `pytest tests/test_x.py`. Never the full suite: it
+   test/cases/NNN-x.sh`, or `pytest tests/test_x.py`. Never end it with
+   `>/dev/null 2>&1`: a failed run's report shows the failing lines of that
+   output, and silenced output leaves it empty (batch 2, 2026-12-03). Never the full suite: it
    is slow, its output is large, and a worker that sees an unrelated failure
-   starts debugging it. Run the full suite yourself at merge time, which costs
-   no model tokens.
+   starts debugging it. At merge, run the new files plus the existing files
+   that cover what the diff touched, and the full suite only before a push
+   (`handoff-tests`, rule 11).
 6. **Dry-run the acceptance command before spending a worker.** Run it on the
    base commit, in the worker's environment, and confirm it fails or passes
    cleanly. The environment in `handoff`'s case:
@@ -115,6 +118,12 @@ acceptance yourself, then look for chained EXIT traps, stages labelled after
 they finish, tests that only assert what the code already does, and anything
 outside Scope. Two runs on 2026-12-03 needed fixes of exactly this kind after
 reporting success.
+
+When acceptance fails, suspect the brief before the worker. Every rule you
+state as fact ("every adapter sets a provider") is a test the worker will
+write. Check it against the code before you send it: opencode leaves its
+provider empty on purpose, so the worker's test was right and the brief was
+wrong.
 
 ## Evidence (handoff repo, 2026-12-03)
 

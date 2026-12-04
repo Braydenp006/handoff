@@ -42,7 +42,9 @@ opens about 100 lines and runs one file in seconds.
 6. **Quiet on success, specific on failure.** One `ok   <name>` line per case.
    On failure, print the name, the exit code and the relevant lines indented.
    Never dump the whole log. End with one `N passed, M failed` line and a
-   non-zero exit on failure, so `>/dev/null` is a valid acceptance.
+   non-zero exit on failure. Do **not** silence it in an `Acceptance:`
+   command (`>/dev/null 2>&1`): the output is already short, and on a failure
+   it is all the harness's failure summary has to show you.
 7. **Fast.** One file runs in seconds. Anything over about a minute tempts the
    worker to investigate instead of waiting.
 8. **Asserts behaviour, not the current output.** Check exact values (JSON
@@ -57,6 +59,8 @@ opens about 100 lines and runs one file in seconds.
 
 10. Run the acceptance command once on the base commit, in the worker's
     environment, and confirm it passes or fails cleanly for the right reason.
-11. After the run, re-run the full suite yourself. Parallel runs appending to
-    the same file is the usual merge conflict; with one file per feature, there
-    is none.
+11. After merging, run only what the change can break: the batch's new test
+    files, plus the existing files that cover the modules the diffs touched
+    (`grep -l` the changed command or file name in the test directory). Run the
+    full suite once before a push or a release, not after every merge. With one
+    file per feature, parallel runs never conflict in the tests.
