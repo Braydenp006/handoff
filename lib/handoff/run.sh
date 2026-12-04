@@ -763,6 +763,19 @@ DIFF_DELETIONS=0
 [[ "$STAT_LINE" =~ ([0-9]+)\ deletions?\(-\) ]] && DIFF_DELETIONS="${BASH_REMATCH[1]}"
 DIFFSTAT_JSON="$(printf '{"files": %s, "insertions": %s, "deletions": %s}' \
   "$DIFF_FILES" "$DIFF_INSERTIONS" "$DIFF_DELETIONS")"
+# The same diff, one entry per file: its line counts, and whether Scope covers
+# it. A binary file's "-" count is 0. Both outside lists may be empty or unset.
+OUT_OF_SCOPE_JSON="$(json_lines ${OUT_OF_SCOPE[@]+"${OUT_OF_SCOPE[@]}"})"
+OUT_OF_BOUNDS_JSON="$(json_lines ${OUT_OF_BOUNDS[@]+"${OUT_OF_BOUNDS[@]}"})"
+NUMSTAT="$(git diff-tree -r --numstat "$BASE_TREE" "$AFTER_TREE" 2>/dev/null || true)"
+FILES_JSON="$(printf '%s\n' "$NUMSTAT" | jq -Rn \
+  --argjson oos "$OUT_OF_SCOPE_JSON" --argjson oob "$OUT_OF_BOUNDS_JSON" '
+  [inputs | split("\t") | select(length == 3)
+   | . as [$added, $deleted, $path]
+   | {path: $path,
+      added: (if $added == "-" then 0 else ($added | tonumber) end),
+      deleted: (if $deleted == "-" then 0 else ($deleted | tonumber) end),
+      in_scope: ((($oos + $oob) | index($path)) == null)}]')"
 
 if [[ "$CHANGED_COUNT" -eq 0 && "$UNTRACKED_COUNT" -eq 0 ]]; then
   WARNINGS+=("no changes in the working tree")
@@ -991,6 +1004,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
     --arg acceptance_cmd "$ACCEPT" \
     --argjson files_changed "$CHANGED_COUNT" --argjson changed "$CHANGED_JSON" \
     --argjson diffstat "$DIFFSTAT_JSON" \
+    --argjson files "$FILES_JSON" \
     --argjson acceptance_summary "$ACCEPT_SUMMARY_JSON" \
     --argjson input_tokens "$J_IN" --argjson cache_read_tokens "$J_CACHE" \
     --argjson output_tokens "$J_OUT" --argjson thinking_tokens "$J_THINK" \
@@ -1008,6 +1022,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
                    summary: $acceptance_summary},
       files_changed: $files_changed, changed: $changed,
       diffstat: $diffstat,
+      files: $files,
       tokens: {input: $input_tokens, cache_read: $cache_read_tokens,
                output: $output_tokens, thinking: $thinking_tokens, total: $total_tokens},
       duration_s: $duration_s, steps: $steps, cost_usd: $cost_usd, rounds: $rounds,
