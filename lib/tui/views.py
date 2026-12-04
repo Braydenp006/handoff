@@ -7,7 +7,7 @@ from .core import handoff, plan, plan_lines
 from .fmt import branch_short, delta_money, facts, human, money, seconds, section, section_exact, table, when
 from .quota import doctor_summary, quota_of, quota_section, worker_quota, worker_state, worker_stats
 from .run import new_run, run_log_lines
-from .bench import baseline_fact, group_rows, suite_argv, sweep_argv, tab_rows
+from .bench import baseline_fact, group_rows, pair_key, sweep_argv, tab_rows
 from .setup import STAGES, Setup
 
 
@@ -47,6 +47,53 @@ def bench_results(run, state, width):
     return lines
 
 
+def wrap_line(text, width, indent="    "):
+    """Break `text` at spaces so no line is wider than `width`.
+
+    The confirmation screen shows the exact argv, and an argv is not allowed to
+    be half-shown: a model id like `mistral/deepseek-v4-1-flash-1017` pushed it
+    past 80 columns, and clipping it hid the `--jobs 3` that says how much runs
+    at once. Wrapping keeps every character visible.
+    """
+    lines, line = [], indent
+    for word in (text or "").split():
+        candidate = line + ("" if line == indent else " ") + word
+        if len(candidate) > width and line != indent:
+            lines.append(line)
+            line = indent + word
+        else:
+            line = candidate
+    lines.append(line)
+    return lines
+
+
+def bench_multi_results(multi, state, width):
+    """Every marked pair's results, one block each: nothing is folded away.
+
+    Marking two rows starts two core processes with two outputs, so the
+    finished screen counts them and shows the tail of each log under the
+    section of its own, instead of a single "exited 0" that says nothing about
+    which pair produced it.
+    """
+    g = glyphs()
+    total = len(multi)
+    lines = ["", section("results", width)]
+    for i, entry in enumerate(multi, 1):
+        run = entry.get("run") or {}
+        code = run.get("code")
+        label = clip(entry.get("label") or "?", max(12, width - 10))
+        lines += ["", section(f"{i}/{total} {label}", width),
+                  (S_OK if code == 0 else S_BAD)
+                  + f"    exited {code} {g['dot']} "
+                  + ("every sample passed" if code == 0
+                     else "some samples did not: the log says which")]
+        log = run.get("log") or []
+        lines += ["    " + line for line in (log[-8:] if log else ["(no output yet)"])]
+    lines += ["", S_DIM + "    esc clears this and lists the presets again · "
+                          "b plans a sweep"]
+    return lines
+
+
 def view_benchmarks(doc, state=None, width=100):
     """The presets and the sweeps, then the selected one: pass, time, cost, ledger."""
     state = state or {}
@@ -57,6 +104,7 @@ def view_benchmarks(doc, state=None, width=100):
     selected = bench.get("selected") or ""
     error = bench.get("error") or ""
     run = bench.get("run") or {}
+    multi = bench.get("multi") or []
     g = glyphs()
 
     if stage == "choose":
@@ -86,6 +134,7 @@ def view_benchmarks(doc, state=None, width=100):
     if stage == "picker":
         preset = bench.get("preset") or "all"
         pairs = bench.get("pairs") or []
+        marks = bench.get("marks") or []
         rows = group_rows(pairs, bench.get("opened"))
         lines = ["", section(f"pick a model for {preset}", width),
                  S_DIM + "    the preset runs 3 samples for the model you pick: "
@@ -106,12 +155,15 @@ def view_benchmarks(doc, state=None, width=100):
                 row = rows[i]
                 pair = row.get("pair") or {}
                 mark = g["tri"] if i == index else " "
+                # The triangle stays first and the star says the pair is marked
+                # to run, so the cursor and the choice never trade places.
+                star = "* " if pair_key(pair) in marks else ""
                 label = clip(pair.get("label") or "?", max(12, width - 16))
                 more = int(row.get("more") or 0)
                 if row.get("head") and more:
                     label += f" +{more}" if not row.get("open") else f" -{more}"
                 lead = "     " if row.get("head") else "       "
-                lines.append(f"{lead}{mark} {label} {g['dot']} "
+                lines.append(f"{lead}{mark} {star}{label} {g['dot']} "
                              f"{pair.get('provider') or '-'}")
             if total > room:
                 lines.append(S_DIM + f"    {index + 1} of {total} {g['dot']} "
@@ -119,22 +171,29 @@ def view_benchmarks(doc, state=None, width=100):
         if bench.get("models_error"):
             lines.append(S_WARN + "    ids not listed: "
                          + clip(bench.get("models_error"), max(10, width - 26)) + " · u retries")
+        if marks:
+            lines.append(S_DIM + f"    {len(marks)} marked: enter plans each one "
+                                 "as its own sweep")
         lines += ["", S_DIM + "    → or l opens a worker, ← or h folds it · "
+                              "space marks a pair (3 at most) · "
                               "enter shows the plan · esc cancels"]
         return lines
 
     if stage == "suite_confirm":
-        argv_text = "handoff " + " ".join(suite_argv(bench.get("suite") or "all",
-                                                     bench.get("workers") or [],
-                                                     bench.get("suite_models") or [], 3))
-        lines = ["", section("confirm", width), f"    {clip(argv_text, width - 8)}", "",
-                 S_WARN + "    every sample is a real run: this spends each worker's "
-                          "quota"]
-        for line in bench.get("suite_dry") or []:
-            lines.append(S_DIM + "    " + clip(line, width - 6))
+        multi = bench.get("multi") or []
+        total = len(multi)
+        lines = ["", section("confirm", width)]
+        for i, entry in enumerate(multi, 1):
+            argv_text = f"{i}/{total} handoff " + " ".join(entry.get("argv") or [])
+            lines += wrap_line(argv_text, width)
+            for line in entry.get("dry") or []:
+                lines.append(S_DIM + "    " + clip(line, width - 6))
+            lines.append("")
+        lines.append(S_WARN + "    every sample is a real run: this spends each "
+                              "worker's quota")
         if bench.get("suite_error"):
             lines.append(S_BAD + f"    plan failed: {bench['suite_error']}")
-        lines += ["", S_OK + "    y runs it",
+        lines += ["", S_OK + "    y runs them all",
                   "    n or esc cancels — nothing has run yet"]
         return lines
 
@@ -159,6 +218,25 @@ def view_benchmarks(doc, state=None, width=100):
                   "    n or esc cancels — nothing has run yet"]
         return lines
 
+    if stage == "running" and multi:
+        # One core process per marked pair: each line is a pair, the log below
+        # is the first one's, so the screen never pretends there is one sweep.
+        lines = ["", section("sweeping", width),
+                 S_DIM + f"    {len(multi)} pair(s), one core process each, "
+                         "at the same time"]
+        for i, entry in enumerate(multi, 1):
+            entry_run = entry.get("run") or {}
+            elapsed = seconds(time.time() - (entry_run.get("started") or time.time()))
+            label = clip(entry.get("label") or "?", max(12, width - 24))
+            state_text = "done" if entry_run.get("stage") == "done" else f"{elapsed} elapsed"
+            lines.append(f"    {i}/{len(multi)} {label} {g['dot']} {state_text}")
+        if any((entry.get("run") or {}).get("abort_armed") for entry in multi):
+            lines += [S_WARN + "    press x again to terminate every sweep"]
+        else:
+            lines += [S_DIM + "    ↑/↓ scrolls the first log · x terminates · "
+                              "q quits (it keeps going)"]
+        return lines + [""] + run_log_lines(multi[0].get("run") or {}, state)
+
     if stage == "running" and run:
         argv_text = "handoff " + " ".join(run.get("argv") or [])
         elapsed = seconds(time.time() - (run.get("started") or time.time()))
@@ -173,7 +251,10 @@ def view_benchmarks(doc, state=None, width=100):
         return lines + [""] + run_log_lines(run, state)
 
     # browse: the shipped presets first, then this repo's sweeps
-    tail = bench_results(run, state, width) if stage == "done" and run else []
+    tail = []
+    if stage == "done":
+        tail = (bench_multi_results(multi, state, width) if multi
+                else bench_results(run, state, width))
     lines = ["", section("benchmarks", width),
              S_DIM + "    one brief across workers and models, read through the "
                      "core: handoff benchmark show --json"]
