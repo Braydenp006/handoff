@@ -158,6 +158,7 @@ fi
 # Opt-in, measured: four tools and a short system prompt cut vibe's fixed
 # cost per step by about a third (README, "Vibe: a slimmer session").
 VIBE_SLIM="$(cfg '.workers.vibe.slim')"
+VIBE_MAX_TOKENS="$(cfg '.workers.vibe.max_tokens')"
 BRANCH_PREFIX="$(cfg '.branch_prefix')"
 BRANCH_PREFIX="${BRANCH_PREFIX:-handoff/}"
 [[ "$BRANCH_PREFIX" == */ ]] || BRANCH_PREFIX="$BRANCH_PREFIX/"

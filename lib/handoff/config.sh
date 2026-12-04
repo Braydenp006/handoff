@@ -403,7 +403,8 @@ cmd_config() {
       ;;
     workers.*.models | workers.*.default | workers.*.model | workers.*.command | \
       workers.*.provider | workers.*.effort | \
-      workers.*.max_turns | workers.*.max_price | workers.*.enabled | workers.*.slim)
+      workers.*.max_turns | workers.*.max_price | workers.*.max_tokens | \
+      workers.*.enabled | workers.*.slim)
       # Three declarations, not one: under `set -u`, `local a=.. b=$a` expands
       # $a while the local is still unset, and the command dies.
       local rest="${key#workers.}"
@@ -411,7 +412,7 @@ cmd_config() {
       local name="${rest%.*}"
       name="$(worker_name "$name")"
       case "$field" in
-      max_turns | max_price)
+      max_turns | max_price | max_tokens)
         write_cfg --arg w "$name" --arg f "$field" \
           --argjson v "$(number "$value" "workers.$name.$field")" \
           '.workers = ((.workers // {}) + {($w): ((.workers[$w] // {}) + {($f): $v})})'
