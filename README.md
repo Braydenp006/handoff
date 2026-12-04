@@ -811,8 +811,9 @@ finding, and which confirmed findings Claude's own review missed — the number
 that decides whether reviewing through workers is worth the spend. Nothing here
 writes config.
 
-In the TUI, History lists review runs: select one and `v` shows the branch, the
-diff size, the reviewers and the estimated cost; `y` sends it.
+In the TUI, the History view lists the runs you have already made: select one and
+`v` shows the branch, the diff size, the reviewers and the estimated cost; `y`
+sends it.
 
 ## Prices, and the money you read them in
 
