@@ -15,9 +15,11 @@
 #
 # The unit is USD per million tokens, because that is what vendors publish and
 # what every worker reports its own cost in. A display currency is a presentation
-# of those numbers: `currency.code` and `currency.per_usd` are typed by the same
-# hand and stamped the same way, and no rate is ever fetched. With no rate typed
-# the amounts stay in USD and say why.
+# of those numbers. A price is typed, because nothing here can verify a vendor's
+# catalogue. The rate is not: it is published, so `handoff currency` reads the
+# ECB's daily table and this file only renders what that rate says. A rate typed
+# by hand wins over the fetched one. With no rate at all the amounts stay in USD
+# and say why.
 
 # --- what the display currency is --------------------------------------------
 
@@ -341,7 +343,7 @@ cmd_prices() {
   printf '  "not priced" is a model a configured worker asks for:\n'
   printf '    handoff config --user set prices.<model>.in <usd per Mtok>\n'
   printf '    handoff config --user set prices.<model>.out <usd per Mtok>\n'
-  printf '    handoff config --user set currency.code <CODE>  (then currency.per_usd <rate>)\n'
+  printf '    handoff config --user set currency.code <CODE>   (then: handoff currency)\n'
 
   if [[ "$est" != "null" ]]; then
     local tin tout tcache label price

@@ -132,6 +132,7 @@ cmd_status() {
       default_worker: (.default_worker // null), branch_prefix: (.branch_prefix // "handoff/"),
       continue_rounds: (.continue.rounds // 0), continue_budget: (.continue.budget // null),
       timeouts: {worker: (.timeouts.worker // null), accept: (.timeouts.accept // null)},
+      forbidden: (.forbidden // []),
       forbidden_count: ((.forbidden // []) | length),
       refuse_if_exists: (.refuse_if_exists // [])}' "$cfg_read")"
   elif [[ "$cfg_exists" == true ]]; then

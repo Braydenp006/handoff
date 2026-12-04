@@ -228,6 +228,37 @@ cmd_doctor() {
       record fail "allow_refuse_env" "$aenv is not a variable name"
     fi
 
+    # The display rate: a code with no rate leaves every amount in USD, which is
+    # more confusing than saying so. A fetched rate ages; a typed one is yours,
+    # so only the age is worth a word.
+    local cur_code cur_rate cur_at cur_src age_d
+    cur_code="USD"
+    cur_rate=""
+    cur_at=""
+    cur_src=""
+    if [[ -f "$USER_CONFIG" ]]; then
+      cur_code="$(jq -r '.currency.code // "USD"' "$USER_CONFIG" 2>/dev/null || printf 'USD')"
+      cur_rate="$(jq -r '.currency.per_usd // empty' "$USER_CONFIG" 2>/dev/null || true)"
+      cur_at="$(jq -r '.currency.rate_at // empty' "$USER_CONFIG" 2>/dev/null || true)"
+      cur_src="$(jq -r '.currency.source // empty' "$USER_CONFIG" 2>/dev/null || true)"
+    fi
+    if [[ "$cur_code" == "USD" ]]; then
+      record ok "currency" "prices in USD"
+    elif [[ -z "$cur_rate" ]]; then
+      record warn "currency" "$cur_code is the display currency but no rate is set; amounts stay in USD (handoff currency)"
+    else
+      age_d=""
+      if [[ -n "$cur_at" ]]; then
+        age_d="$(($(date -u +%s) - $(date -u -d "$cur_at" +%s 2>/dev/null || date -u +%s)))"
+        age_d=$((age_d / 86400))
+      fi
+      if [[ -n "$age_d" && "$age_d" -gt 30 ]]; then
+        record warn "currency" "1 USD = $cur_rate $cur_code${cur_src:+ ($cur_src)}, $age_d days old (handoff currency --refresh)"
+      else
+        record ok "currency" "1 USD = $cur_rate $cur_code${cur_src:+ ($cur_src)}"
+      fi
+    fi
+
     local -a forbidden=() refuse=()
     mapfile -t forbidden < <(jq -r '.forbidden[]? // empty' "$cfgfile")
     if [[ ${#forbidden[@]} -eq 0 ]]; then

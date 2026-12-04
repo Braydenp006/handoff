@@ -4,9 +4,13 @@
 # Sourced by bin/handoff; defines functions only, runs nothing.
 
 cmd_init() {
-  local force=0 json=0 wizard=0 plain=0
+  local force=0 json=0 wizard=0 plain=0 finish=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
+    --finish)
+      finish=1
+      shift
+      ;;
     --force)
       force=1
       shift
@@ -39,6 +43,10 @@ cmd_init() {
   # An interactive `handoff init` *is* the wizard (§5). A pipe, a redirection or
   # a terminal-less run keeps the one-shot scaffold, so nothing that was
   # scriptable before now blocks on a question.
+  if [[ "$finish" -eq 1 ]]; then
+    init_finish "$json"
+    return $?
+  fi
   if [[ "$wizard" -eq 0 && "$plain" -eq 0 && -t 0 && -t 1 ]]; then
     wizard=1
   fi
@@ -172,6 +180,20 @@ wiz_printf() {
 wiz_say() { wiz_printf '%s\n' "$*"; }
 wiz_step() { wiz_printf '\n%s\n' "$*"; }
 wiz_stopped() { [[ "$WIZ_QUIT" -eq 1 || "$WIZ_EOF" -eq 1 ]]; }
+
+# A terminal sends arrow keys as escape sequences, and a plain `read` would take
+# them as the answer ("^[[A" is not a model id). They are stripped - twice,
+# because one keystroke can arrive as several - and the question says why rather
+# than complaining about the characters it just received.
+wiz_strip_escapes() { # [variable name]
+  local var="${1:-REPLY}" value
+  value="${!var}"
+  [[ "$value" == *$'\033'* ]] || return 0
+  value="$(printf '%s' "$value" | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g; s/\x1b//g')"
+  printf -v "$var" '%s' "$value"
+  wiz_say ""
+  wiz_say "  (arrow keys are not an answer here: type it, or press enter)"
+}
 wiz_wrote() { WIZ_WROTE+=("$1"); }
 wiz_kept() { WIZ_KEPT+=("$1"); }
 wiz_skip() { WIZ_SKIPPED+=("$1"); }
@@ -237,6 +259,7 @@ wiz_ask() { # <label> <default> -> REPLY
     wiz_printf '\n'
     return 1
   fi
+  wiz_strip_escapes
   case "$REPLY" in
   q | Q | quit | exit)
     WIZ_QUIT=1
@@ -256,6 +279,7 @@ wiz_yesno() { # <question> <y|n default> -> 0 yes
     wiz_printf '\n'
     return 1
   fi
+  wiz_strip_escapes answer
   case "$answer" in
   q | Q | quit | exit)
     WIZ_QUIT=1
@@ -619,12 +643,19 @@ wiz_models_for() { # <name>
     return 0
   fi
 
-  # No listing command: print how to choose, then accept the ids learned there.
-  # Nothing here guesses an id on the provider's behalf.
-  wiz_say "    handoff cannot ask $name for its models. Its adapter says how:"
-  wiz_instructions "$doc"
+  # No list: either the CLI has no listing command (say how to choose) or it was
+  # asked and could not answer (say why, and how to retry). Printing "its adapter
+  # says how:" and then nothing would be worse than either.
   if [[ "$src" == "unavailable" ]]; then
-    wiz_say "      (it could not be asked: $(jq -r '.workers[0].reason // "unknown reason"' <<<"$doc"))"
+    wiz_say "  ! $name was not asked: $(jq -r '.workers[0].reason // "no reason given"' <<<"$doc")"
+    wiz_say "    handoff models --worker $name --refresh   tries again"
+    if [[ -n "$(jq -r '.workers[0].instructions // empty' <<<"$doc")" ]]; then
+      wiz_say "    until then, its adapter says how to choose:"
+      wiz_instructions "$doc"
+    fi
+  else
+    wiz_say "    handoff cannot ask $name for its models. Its adapter says how:"
+    wiz_instructions "$doc"
   fi
   wiz_say ""
   if ! wiz_ask "model ids for $name, comma separated (empty = the CLI's own default)" ""; then
@@ -769,10 +800,12 @@ wiz_allowances() {
   wiz_say "  honest answer for a plan you have not priced, and a typed figure is"
   wiz_say "  stamped with today's date."
   wiz_say ""
-  # The display currency for prices and estimates. A USD price rendered in your
-  # own money is presentation, not a fact: the rate is typed here or nowhere, and
-  # nothing fetches one.
-  local cur_code cur_rate want
+  # The display currency for prices and estimates. A *price* is still typed by you
+  # and never fetched - nothing here can verify a vendor's catalogue. A *rate* is
+  # the opposite: it is published, so it is read from the ECB's daily table and
+  # offered as the default. A number you type wins over it, and whichever is used
+  # is stamped with its date and its source.
+  local cur_code cur_rate want fetched fdate fsrc line default_rate
   cur_code="$(wiz_user_get '.currency.code')"
   cur_rate="$(wiz_user_get '.currency.per_usd')"
   if wiz_ask "display currency for prices and estimates (3-letter code, empty = USD)" \
@@ -781,27 +814,57 @@ wiz_allowances() {
     if [[ ! "$want" =~ ^[A-Z]{3}$ ]]; then
       wiz_say "  ! a currency code is three letters; kept ${cur_code:-USD}"
       wiz_skip "currency.code: '$REPLY' is not a code"
+      want="${cur_code:-USD}"
     elif [[ "$want" == "${cur_code:-USD}" ]]; then
       wiz_kept "currency = ${cur_code:-USD}${cur_rate:+ at $cur_rate per USD}"
     else
       wiz_user_cfg set currency.code "$want" || true
-      if [[ "$want" != "USD" ]] && wiz_ask \
-        "how many $want per USD (empty = leave it out, so amounts stay in USD)" \
-        "$cur_rate"; then
-        if [[ -z "$REPLY" ]]; then
-          wiz_say "  no rate typed: prices and estimates stay in USD until you set one"
-          wiz_skip "currency.per_usd: no rate typed"
-        elif [[ "$REPLY" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-          if [[ "$REPLY" =~ ^0*([.]0*)?$ ]]; then
-            wiz_say "  ! a rate is above zero; left unset, so amounts stay in USD"
-            wiz_fail "currency.per_usd: '$REPLY' is not above zero"
-          else
-            wiz_user_cfg set currency.per_usd "$REPLY" || true
-          fi
+    fi
+  else
+    want="${cur_code:-USD}"
+  fi
+
+  if [[ "$want" != "USD" ]]; then
+    fetched=""
+    fdate=""
+    fsrc=""
+    default_rate="$cur_rate"
+    if line="$(currency_per_usd "$want" 0 2>/dev/null)" && [[ -n "$line" ]]; then
+      fetched="${line%% *}"
+      line="${line#* }"
+      fdate="${line%% *}"
+      fsrc="${line##* }"
+      default_rate="$fetched"
+      wiz_say "  = 1 USD = $fetched $want   ($fsrc reference rate, $fdate)"
+      wiz_say "    press enter to use it, or type your own rate"
+    else
+      wiz_say "  - no rate could be fetched just now (offline, or curl is missing);"
+      wiz_say "    type one, or leave it empty and amounts stay in USD"
+    fi
+    if wiz_ask "how many $want per USD (empty = leave it out, so amounts stay in USD)" \
+      "$default_rate"; then
+      if [[ -z "$REPLY" ]]; then
+        wiz_say "  no rate set: prices and estimates stay in USD until you set one"
+        wiz_skip "currency.per_usd: no rate set"
+      elif [[ "$REPLY" =~ ^0*([.]0*)?$ ]]; then
+        wiz_say "  ! a rate is above zero; left unset, so amounts stay in USD"
+        wiz_fail "currency.per_usd: '$REPLY' is not above zero"
+      elif [[ "$REPLY" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        if [[ "$REPLY" == "$cur_rate" && -z "$fetched" ]]; then
+          wiz_kept "currency.per_usd = $REPLY"
         else
-          wiz_say "  ! a rate is a number; left unset, so amounts stay in USD"
-          wiz_fail "currency.per_usd: '$REPLY' is not a number"
+          wiz_user_cfg set currency.per_usd "$REPLY" || true
+          # Whether this number came from the reference table or from you is part
+          # of the fact: `handoff prices` says which one it is showing.
+          if [[ -n "$fetched" && "$REPLY" == "$fetched" ]]; then
+            wiz_user_cfg set currency.source "${fsrc:-ecb}" || true
+          else
+            wiz_user_cfg set currency.source typed || true
+          fi
         fi
+      else
+        wiz_say "  ! a rate is a number; left unset, so amounts stay in USD"
+        wiz_fail "currency.per_usd: '$REPLY' is not a number"
       fi
     fi
   fi
@@ -1046,10 +1109,21 @@ init_wizard() {
       return 0
     fi
   done
-  # The state is decided once, here, and the mark follows it. A required check
-  # that fails leaves the config written and the machine unmarked: partial
-  # configuration is useful, a false "set up" is not.
-  local state=done
+  init_finish "$json"
+  return $?
+}
+
+# init_finish: step 7 and the mark, on their own. The wizard ends with it, and so
+# does any caller that wrote its own answers (the interface's setup screen) - one
+# implementation of "is this machine set up", not two.
+#
+# doctor owns that answer. A required check that fails leaves the configuration
+# written and the machine unmarked: partial configuration is useful, a false
+# "set up" is not.
+init_finish() { # <json 0|1>
+  local json="${1:-0}" state=done
+  WIZ_JSON="$json"
+  WIZ_REPO="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   if ! wiz_verify; then
     state=incomplete
   elif [[ -z "$WIZ_REPO" || "${WIZ_DOCTOR_WARNINGS:-0}" != "0" || ${#WIZ_FAILED[@]} -gt 0 ]]; then
@@ -1081,10 +1155,26 @@ setup_complete() {
 # Before the interface opens, on the first run and only then. A person who has
 # never set this machine up should not land in a screen that reads `missing →
 # handoff init`; and anyone else — a pipe, a dump, a script, CI — is left alone.
+#
+# The interface's own setup screen is the first choice, because that is where a
+# person at a terminal is going anyway. Without python3 (or without the TUI) the
+# line-based wizard is the same interview, so the fallback asks the same things.
+first_run_pending() {
+  [[ "${HANDOFF_SKIP_WIZARD:-0}" == "1" ]] && return 1
+  [[ -t 0 && -t 1 ]] || return 1
+  setup_complete && return 1
+  return 0
+}
+
 first_run_setup() {
-  [[ "${HANDOFF_SKIP_WIZARD:-0}" == "1" ]] && return 0
-  [[ -t 0 && -t 1 ]] || return 0
-  setup_complete && return 0
+  first_run_pending || return 0
+  if command -v python3 >/dev/null 2>&1 && [[ -x "$BIN_DIR/handoff-tui" ]]; then
+    # --first-run opens on the wizard and stays in it afterwards, so the
+    # interface is drawn by the same curses session: a second terminal setup
+    # (and a second chance to lose a keystroke) is not worth having. exec for
+    # the same reason — the caller has nothing left to do.
+    exec "$BIN_DIR/handoff-tui" --first-run
+  fi
   printf 'this machine has not been set up yet: a few questions first.\n'
   cmd_init --wizard || true
   return 0

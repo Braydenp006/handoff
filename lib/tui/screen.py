@@ -11,6 +11,7 @@ from .core import brief_candidates, handoff, handoff_live, plan, status
 from .quota import QUOTA_REFRESH_S
 from .run import busy_label, new_run, run_brief, run_is_busy, start_core
 from .bench import BENCH_REFRESH_S, bench_fetch, new_bench, sweep_argv, sweep_plan, sweep_workers
+from .setup import Setup
 from .views import VIEWS, render
 
 
@@ -22,13 +23,18 @@ class Screen:
     loop, the drawing and the per-view keys can be read one at a time.
     """
 
-    def __init__(self, initial_brief=""):
+    def __init__(self, initial_brief="", setup=False, setup_only=False):
         self.stdscr = None
+        self.open_setup_on_start = setup
+        # --setup is the wizard and nothing else; a first run opens on it and
+        # then keeps going into the interface, all in this one session.
+        self.setup_only = setup_only
         self.state = {"doc": None, "error": None, "view": 0, "offset": 0, "message": "",
                      "rows": 20, "worker": 0, "run": new_run(initial_brief), "style": None,
                      "confirm_remove": "", "quota": None, "quota_at": 0.0,
                      "quota_thread": None, "loading": False, "pending": None,
-                     "bench": new_bench(initial_brief)}
+                     "bench": new_bench(initial_brief), "setup": None,
+                     "setup_reloaded": False}
 
     # --- data ----------------------------------------------------------------
 
@@ -272,7 +278,15 @@ class Screen:
 
         view = VIEWS[self.state["view"]].lower()
         self.state["rows"] = max(4, height - 9)
-        if doc is None:
+        setup = self.state.get("setup")
+        if setup is not None:
+            # The setup screen draws its own stages, list and hints; it is not a
+            # view over status, it is a form.
+            body = setup.lines(cols)
+            for i, line in enumerate(body[: max(1, height - 3)]):
+                mark = line[0] if line[:1] in MARKS else ""
+                self.put(1 + i, 0, plain(line), cols, attr_for(mark))
+        elif doc is None:
             if self.state.get("loading"):
                 self.put(2, 2, "reading status…", cols, curses.A_DIM)
             else:
@@ -313,6 +327,58 @@ class Screen:
             text = text.split(": ", 1)[1]
         self.state["message"] = text[:110]
         return code
+
+    def open_setup(self):
+        """Open the setup wizard as a screen of its own.
+
+        The line-based `handoff init --wizard` is still there for a pipe and for
+        CI; this is the same interview with lists instead of typed answers.
+        """
+        if run_is_busy(self.state):
+            self.state["message"] = "a run is in flight; finish it before setup"
+            return True
+        doc = self.state["doc"] or {}
+        # A repo with no config has nothing to ask about: the starter file is
+        # written first, exactly as the line wizard does before its first
+        # question. Without it doctor cannot pass and setup could never finish.
+        if not (doc.get("config") or {}).get("exists"):
+            code, out, err = handoff("init", "--yes")
+            if code == 0:
+                self.state["message"] = "starter .handoff.json written"
+                self.state["doc"], _ = status()
+                doc = self.state["doc"] or {}
+            else:
+                self.state["message"] = (f"handoff init --yes exited {code}: "
+                                         + (err or out).strip()[:70])
+        self.state["setup"] = Setup(doc, handoff, self.prompt)
+        self.state["setup_reloaded"] = False
+        self.state["message"] = ""
+        return True
+
+    def setup_keys(self, key):
+        setup = self.state.get("setup")
+        if setup is None:
+            return False
+        setup.key(key)
+        if setup.closed:
+            self.state["setup"] = None
+            self.request_load()
+            if self.state.get("setup_only"):
+                # `handoff-tui --setup`: the wizard was the whole job, so closing
+                # it ends the program. A first run does not set this, and the
+                # interface simply carries on in the same session.
+                self.state["quit"] = True
+            else:
+                self.state["message"] = "setup closed"
+            return True
+        if setup.finished is not None and not self.state.get("setup_reloaded"):
+            # The writes landed: re-read status so the rest of the interface
+            # agrees with what was just written.
+            self.state["setup_reloaded"] = True
+            self.request_load()
+        if setup.message:
+            self.state["message"] = setup.message
+        return True
 
     def setup_wizard(self):
         """Run `handoff init --wizard` here, in this terminal.
@@ -377,6 +443,10 @@ class Screen:
             threading.Thread(target=check, daemon=True).start()
             return True
         if key == ord("w"):
+            return self.open_setup()
+        if key == ord("W"):
+            # The line-based interview, in this same terminal: anyone who prefers
+            # typing answers to moving a cursor can still have it.
             return self.setup_wizard()
         if key == ord("p"):
             code, out, _err = handoff("prune")
@@ -649,9 +719,21 @@ class Screen:
 
     def loop(self, screen):
         self.stdscr = screen
-        curses.curs_set(0)
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            # A terminal that cannot hide the cursor (TERM=dumb, some minimal
+            # emulators) is ugly here, not broken: draw on and leave it visible.
+            pass
         screen.keypad(True)
         self.load_now()
+        if self.open_setup_on_start and self.state.get("setup") is None:
+            # Opened with --setup or --first-run (a first run): the wizard is the
+            # first thing on screen. open_setup writes the starter file first
+            # when the repo has none, which a first run always needs.
+            self.open_setup_on_start = False
+            self.state["setup_only"] = self.setup_only
+            self.open_setup()
         while True:
             # While a worker runs, wake up every 200ms so the log keeps moving;
             # while a load is in flight, 50ms so the first frame fills in almost
@@ -683,6 +765,11 @@ class Screen:
                 self.refresh_quota()
                 self.refresh_benchmarks()
                 continue
+            if self.state.get("quit"):
+                return
+            if self.state.get("setup") is not None:
+                self.setup_keys(key)
+                continue
             view = VIEWS[self.state["view"]]
             if view == "Workers" and self.worker_keys(key):
                 continue
@@ -700,6 +787,6 @@ class Screen:
                 return
 
 
-def interactive(initial_brief=""):
+def interactive(initial_brief="", setup=False, setup_only=False):
     """Open the terminal and run until q. The only entry into curses."""
-    curses.wrapper(Screen(initial_brief).loop)
+    curses.wrapper(Screen(initial_brief, setup=setup, setup_only=setup_only).loop)

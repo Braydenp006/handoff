@@ -349,10 +349,31 @@ cmd_config() {
       }
       if [[ "$ccode" == "USD" ]]; then
         # USD is the unit prices are in, so it needs no rate.
-        write_cfg '.currency = (((.currency // {}) + {code: "USD"}) | del(.currency.per_usd, .currency.rate_at))'
+        # Inside the assignment the context is the currency object, so the keys
+        # are del(.per_usd), not del(.currency.per_usd): the second form deletes
+        # nothing and leaves a stale rate behind.
+        write_cfg '.currency = (((.currency // {}) + {code: "USD"}) | del(.per_usd, .rate_at, .source))'
       else
         write_cfg --arg c "$ccode" '.currency = ((.currency // {}) + {code: $c})'
       fi
+      ;;
+    currency.source)
+      # "typed" or "ecb": a fetched rate and a number you chose are not the same
+      # fact, and the table says which one it is showing.
+      [[ "$user" -eq 1 ]] || {
+        echo "error: currency is a display setting for this machine; add --user" >&2
+        exit 3
+      }
+      case "$value" in
+      typed | ecb) write_cfg --arg v "$value" '.currency = ((.currency // {}) + {source: $v})' ;;
+      "")
+        write_cfg 'del(.currency.source)'
+        ;;
+      *)
+        echo "error: currency.source takes typed or ecb, got: $value" >&2
+        exit 3
+        ;;
+      esac
       ;;
     currency.per_usd)
       [[ "$user" -eq 1 ]] || {

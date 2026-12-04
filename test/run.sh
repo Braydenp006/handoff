@@ -1070,10 +1070,22 @@ printf '%s\n' '{"timestamp":"2026-12-03T00:00:00Z","method":"local","email":"a@b
 SH
 chmod +x "$wiz_home/bin/antigravity-usage"
 wiz_path="$wiz_home/bin:$FAKE_BIN:/usr/bin:/bin"
+# The reference rate comes from a fixture: a test may not depend on the network,
+# and the point here is what the wizard does with the number it is given.
+cat >"$wiz_home/ecb.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<Cube>
+ <Cube time='2026-12-01'>
+  <Cube currency='USD' rate='1.25'/>
+  <Cube currency='CAD' rate='1.75'/>
+ </Cube>
+</Cube>
+XML
 wiz_env() {
   printf '%s\n' "XDG_CONFIG_HOME=$wiz_home/config" "XDG_CACHE_HOME=$wiz_home/cache" \
     "XDG_STATE_HOME=$wiz_home/state" "HANDOFF_QUOTA_MODE=local" \
-    "HANDOFF_ANTIGRAVITY_USAGE=$wiz_home/bin/antigravity-usage" "PATH=$wiz_path"
+    "HANDOFF_ANTIGRAVITY_USAGE=$wiz_home/bin/antigravity-usage" \
+    "HANDOFF_FX_URL=file://$wiz_home/ecb.xml" "PATH=$wiz_path"
 }
 # The answers, in the order the questions come: every adapter on PATH (agy,
 # claude, codex, copilot, opencode, vibe), each model, then the defaults, then
@@ -1176,6 +1188,30 @@ if [[ "$rc" -eq 0 ]] &&
 else
   printf 'FAIL the wizard stops at q and keeps what it wrote: exit %s\n' "$rc"
   sed 's/^/    /' "$wiz_q/out.txt" | tail -20
+  FAIL=$((FAIL + 1))
+fi
+
+# The rate question offers the fetched number, so the answer to "how many CAD per
+# USD" is already filled in: pressing enter takes it, and the machine file says
+# the number came from the reference table rather than from a person.
+printf '%s\n' '' '' '' '' '' '' '' '' '' '' '' '' '' CAD '' '' '' '' '' '' '' \
+  >"$wiz_repo/rate.txt"
+set +e
+(cd "$wiz_repo" && env $(wiz_env) "$HANDOFF" init --wizard <"$wiz_repo/rate.txt" \
+  >"$wiz_repo/rate-out.txt" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 0 ]] &&
+  grep -qF '= 1 USD = 1.4 CAD' "$wiz_repo/rate-out.txt" &&
+  jq -e '.currency.code == "CAD" and .currency.per_usd == 1.4
+    and .currency.source == "ecb"' \
+    "$wiz_home/config/handoff/config.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "the wizard offers the fetched rate, and enter takes it"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL the wizard offers the fetched rate, and enter takes it: exit %s\n' "$rc"
+  grep -E '1 USD|how many' "$wiz_repo/rate-out.txt" | sed 's/^/    /' | head -4
+  jq -c '.currency' "$wiz_home/config/handoff/config.json" 2>/dev/null | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi
 
@@ -1995,6 +2031,205 @@ if [[ -n "$prose" && "$prose" == "$json" ]]; then
   PASS=$((PASS + 1))
 else
   printf 'FAIL report json agrees with table: table=%s json=%s\n' "$prose" "$json"
+  FAIL=$((FAIL + 1))
+fi
+
+# --- the display rate: the one number that is fetched, not typed --------------
+# A price is typed because nothing can verify a vendor's catalogue. A rate is
+# published, so it is read from the reference table - once a day, and from a
+# fixture here, because a test may not depend on the network.
+fx_dir="$(mktemp -d)"
+TMPDIRS+=("$fx_dir")
+mkdir -p "$fx_dir/xdg"
+cat >"$fx_dir/ecb.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01">
+<Cube>
+ <Cube time='2026-12-01'>
+  <Cube currency='USD' rate='1.25'/>
+  <Cube currency='CAD' rate='1.75'/>
+  <Cube currency="JPY" rate="200"/>
+ </Cube>
+</Cube>
+</gesmes:Envelope>
+XML
+fx_env() {
+  printf '%s\n' "XDG_CONFIG_HOME=$fx_dir/xdg/config" "XDG_CACHE_HOME=$fx_dir/xdg/cache" \
+    "HANDOFF_FX_URL=file://$fx_dir/ecb.xml" "PATH=$FAKE_BIN:/usr/bin:/bin"
+}
+fx_run() { env $(fx_env) "$HANDOFF" "$@"; }
+
+if fx_run currency CAD --json >"$fx_dir/cad.json" 2>&1 &&
+  jq -e '.code == "CAD" and .fetched.per_usd == 1.4 and .fetched.source == "ecb"
+    and (.fetched.as_of | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+    and .configured == null and .used == 1.4' "$fx_dir/cad.json" >/dev/null 2>&1 &&
+  fx_run currency USD --json | jq -e '.used == 1 and .fetched.per_usd == 1' >/dev/null 2>&1 &&
+  fx_run currency EUR --json | jq -e '.fetched.per_usd == 0.8' >/dev/null 2>&1 &&
+  fx_run currency JPY --json | jq -e '.fetched.per_usd == 160' >/dev/null 2>&1; then
+  printf 'ok   %s\n' "currency reads the reference table, both quote styles and EUR"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL currency reads the reference table, both quote styles and EUR\n'
+  cat "$fx_dir/cad.json" | head -3 | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# Cached for a day: with the source gone, the answer still comes back. --refresh
+# is how a caller asks anyway, and then the failure is reported instead.
+mv "$fx_dir/ecb.xml" "$fx_dir/ecb.xml.away"
+cached_ok=0
+fx_run currency CAD --json | jq -e '.fetched.per_usd == 1.4' >/dev/null 2>&1 && cached_ok=1
+refreshed="$(fx_run currency CAD --json --refresh 2>&1)"
+mv "$fx_dir/ecb.xml.away" "$fx_dir/ecb.xml"
+if [[ "$cached_ok" -eq 1 ]] &&
+  jq -e '.fetched == null and (.reason | test("no rate"))' <<<"$refreshed" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "currency answers from the cache, and --refresh admits it cannot"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL currency answers from the cache, and --refresh admits it cannot\n'
+  printf '%s\n' "$refreshed" | head -3 | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A rate you typed wins over the fetched one, and says so: "typed" is a different
+# fact from "ecb", and the table is where that matters.
+fx_run config --user set currency.code CAD >/dev/null 2>&1
+fx_run config --user set currency.per_usd 1.5 >/dev/null 2>&1
+fx_run config --user set currency.source typed >/dev/null 2>&1
+if fx_run currency --json | jq -e '.configured == 1.5 and .used == 1.5 and .fetched.per_usd == 1.4' >/dev/null 2>&1 &&
+  fx_run currency | grep -qF 'typed, so it wins'; then
+  printf 'ok   %s\n' "a typed rate wins over the fetched one"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL a typed rate wins over the fetched one\n'
+  fx_run currency | head -3 | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# Back to USD: the rate and its date go, so nothing stale is left behind.
+fx_run config --user set currency.code USD >/dev/null 2>&1
+if jq -e '.currency.code == "USD" and (.currency | has("per_usd") | not)
+    and (.currency | has("source") | not)' \
+  "$fx_dir/xdg/config/handoff/config.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "choosing USD drops the rate and its source"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL choosing USD drops the rate and its source\n'
+  jq -c '.currency' "$fx_dir/xdg/config/handoff/config.json" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# doctor says when a code has no rate, or a rate has aged: both are silent
+# confusions otherwise.
+printf '%s\n' '{"currency":{"code":"CAD"}}' >"$fx_dir/xdg/config/handoff/config.json"
+doc_no_rate="$(cd "$(new_repo)" && PATH="$FAKE_BIN:$PATH" XDG_CONFIG_HOME="$fx_dir/xdg/config" \
+  "$HANDOFF" doctor 2>&1)"
+printf '%s\n' '{"currency":{"code":"CAD","per_usd":1.4,"rate_at":"2020-01-01","source":"ecb"}}' \
+  >"$fx_dir/xdg/config/handoff/config.json"
+doc_stale="$(cd "$(new_repo)" && PATH="$FAKE_BIN:$PATH" XDG_CONFIG_HOME="$fx_dir/xdg/config" \
+  "$HANDOFF" doctor 2>&1)"
+if grep -qF 'no rate is set' <<<"$doc_no_rate" &&
+  grep -qF 'days old' <<<"$doc_stale"; then
+  printf 'ok   %s\n' "doctor warns about a missing and an aged rate"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL doctor warns about a missing and an aged rate\n'
+  grep -E 'currency' <<<"$doc_no_rate" <<<"$doc_stale" | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# --- the setup screen: the wizard as a form ----------------------------------
+# The line-based interview is still there for a pipe and for CI. This is the same
+# interview for a person, so the worker list is a list and the models are the ids
+# the CLI publishes. A dump renders one stage without a terminal.
+setup_repo="$(new_repo)"
+setup_env() {
+  printf '%s\n' "XDG_CONFIG_HOME=$setup_repo/.home/config" "XDG_CACHE_HOME=$setup_repo/.home/cache" \
+    "XDG_STATE_HOME=$setup_repo/.home/state" "HANDOFF_QUOTA_MODE=local" \
+    "HANDOFF_MODELS_TIMEOUT=10" "PATH=$FAKE_BIN:/usr/bin:/bin"
+}
+setup_dump() { (cd "$setup_repo" && env $(setup_env) "$ROOT/bin/handoff-tui" --dump setup --width 96 "$@"); }
+if setup_dump | grep -qF 'SETUP' &&
+  setup_dump | grep -qF '1 Environment' &&
+  setup_dump | grep -qF 'nothing is written until the review stage' &&
+  setup_dump --stage 2 | grep -qF 'on PATH' &&
+  setup_dump --stage 2 | grep -qF 'agy' &&
+  setup_dump --stage 3 | grep -qF '2 model(s) from the CLI' &&
+  setup_dump --stage 3 | grep -qF 'fake-high' &&
+  setup_dump --stage 4 | grep -qF 'default worker' &&
+  setup_dump --stage 5 | grep -qF 'a run may never write' &&
+  setup_dump --stage 6 | grep -qF 'press enter to mark this machine set up'; then
+  printf 'ok   %s\n' "the setup screen renders every stage without a terminal"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL the setup screen renders every stage without a terminal\n'
+  setup_dump --stage 3 | head -8 | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# ... and applying writes through `handoff config`, then asks `handoff init
+# --finish` whether this machine is set up. Picking a model and making it the
+# default is the smallest real change; the mark must follow doctor.
+cat >"$setup_repo/drive-setup.py" <<'DRIVER'
+import json, os, sys
+
+sys.path.insert(0, os.environ["TUI_LIB"])
+from tui import paths
+paths.set_entry(os.environ["TUI_ENTRY"])
+from tui.core import handoff, status
+from tui.setup import Setup
+
+doc, err = status()
+if doc is None:
+    print(json.dumps({"error": err}))
+    raise SystemExit(1)
+form = Setup(doc, handoff, lambda label: "")
+form.go(2)                      # Models
+for i, (kind, name, value) in enumerate(form.rows):
+    if kind == "model" and value == "fake-low":
+        form.index = i
+        form.key(ord(" "))       # pick it
+        form.key(ord("d"))       # and make it the default
+        break
+form.go(5)                      # Review
+form.key(13)                    # apply
+print(json.dumps({"setup": (form.finished or {}).get("setup"),
+                  "changes": form.changes,
+                  "failures": getattr(form, "failures", None)}))
+DRIVER
+setup_out="$(cd "$setup_repo" && env $(setup_env) TUI_LIB="$ROOT/lib" \
+  TUI_ENTRY="$ROOT/bin/handoff-tui" python3 "$setup_repo/drive-setup.py" 2>&1)"
+if jq -e '(.setup.state | startswith("done")) and (.failures | length) == 0' \
+    <<<"$setup_out" >/dev/null 2>&1 &&
+  jq -e '.workers.agy.models == ["fake-low"] and .workers.agy.default == "fake-low"' \
+    "$setup_repo/.handoff.json" >/dev/null 2>&1 &&
+  jq -e '(.setup.completed_at | length) > 0' \
+    "$setup_repo/.home/config/handoff/config.json" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "the setup screen writes through config and lets doctor mark it"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL the setup screen writes through config and lets doctor mark it\n'
+  printf '%s\n' "$setup_out" | head -4 | sed 's/^/    /'
+  jq -c '.workers.agy' "$setup_repo/.handoff.json" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# A required check that fails must not be marked from this screen either: the
+# same gate as the line wizard, because it is the same `init --finish`.
+printf '%s\n' '{"workers": {"agy": {"default": "fake"}}, "continue": {"rounds": 3}}' \
+  >"$setup_repo/.handoff.json"
+git -C "$setup_repo" add .handoff.json && git -C "$setup_repo" commit -qm rounds
+setup_refused="$(cd "$setup_repo" && env $(setup_env) TUI_LIB="$ROOT/lib" \
+  TUI_ENTRY="$ROOT/bin/handoff-tui" XDG_CONFIG_HOME="$setup_repo/.fresh/config" \
+  python3 "$setup_repo/drive-setup.py" 2>&1)"
+if jq -e '.setup.state == "incomplete"' <<<"$setup_refused" >/dev/null 2>&1 &&
+  { [[ ! -f "$setup_repo/.fresh/config/handoff/config.json" ]] ||
+    [[ -z "$(jq -r '.setup.completed_at // ""' "$setup_repo/.fresh/config/handoff/config.json")" ]]; }; then
+  printf 'ok   %s\n' "the setup screen refuses to mark a failing setup"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL the setup screen refuses to mark a failing setup\n'
+  printf '%s\n' "$setup_refused" | head -3 | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi
 
@@ -3201,21 +3436,24 @@ if command -v script >/dev/null 2>&1; then
   fi
 
   # The first run of `handoff` on a terminal: a machine that has never been set
-  # up meets the wizard before the interface (§5), and the interface follows.
+  # up meets the setup screen before the interface (§5), and the interface
+  # follows — in the same window, so q leaves the screen and the second q leaves
+  # the interface. "setup closed" is the message the interface draws once it has
+  # the terminal back, which is the proof that it carried on rather than a
+  # second curses session being opened.
   pty_first="$(new_repo)"
   pty_first_home="$pty_first/.home"
-  # The wizard reads a line, so its answer needs the Enter: the interface is in
-  # raw mode and takes a bare key.
-  out="$( (printf 'q\r'; sleep 3; printf 'q') | \
+  out="$( (printf 'q'; sleep 3; printf 'q') | \
     XDG_CONFIG_HOME="$pty_first_home/config" XDG_CACHE_HOME="$pty_first_home/cache" \
     XDG_STATE_HOME="$pty_first_home/state" HANDOFF_QUOTA_MODE=local \
     PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 60 \
     script -qec "cd '$pty_first' && '$ROOT/bin/handoff'" /dev/null 2>&1 \
     | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
-  if grep -qF 'this machine has not been set up yet' <<<"$out" &&
-    grep -qF '1/7  what this machine has' <<<"$out" &&
-    grep -qF 'stop' <<<"$out" &&
-    grep -qF 'SYSTEM' <<<"$out" &&
+  if grep -qF 'SETUP' <<<"$out" &&
+    grep -qF '1 Environment' <<<"$out" &&
+    grep -qF 'nothing is written until the review stage' <<<"$out" &&
+    grep -qF 'setup closed' <<<"$out" &&
+    grep -qF 'w setup' <<<"$out" &&
     [[ -f "$pty_first/.handoff.json" ]] &&
     ! grep -q "Traceback" <<<"$out"; then
     printf 'ok   %s\n' "the first run meets the wizard before the interface"
@@ -3226,23 +3464,65 @@ if command -v script >/dev/null 2>&1; then
     FAIL=$((FAIL + 1))
   fi
 
-  # `w` hands the terminal over: the wizard asks in the same window, and the
-  # interface comes back afterwards.
+  # `handoff-tui --setup` is the wizard and nothing else: one q and the program
+  # is gone, with no interface frame behind it (that is what a first run uses
+  # --first-run for).
+  pty_only="$(new_repo)"
+  pty_only_home="$pty_only/.home"
+  out="$(printf 'q' | \
+    XDG_CONFIG_HOME="$pty_only_home/config" XDG_CACHE_HOME="$pty_only_home/cache" \
+    XDG_STATE_HOME="$pty_only_home/state" HANDOFF_QUOTA_MODE=local \
+    PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 60 \
+    script -qec "cd '$pty_only' && '$ROOT/bin/handoff-tui' --setup" /dev/null 2>&1 \
+    | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
+  if grep -qF '1 Environment' <<<"$out" &&
+    ! grep -qF 'setup closed' <<<"$out" &&
+    ! grep -q "Traceback" <<<"$out"; then
+    printf 'ok   %s\n' "handoff-tui --setup is the wizard alone"
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL handoff-tui --setup is the wizard alone\n'
+    printf '%s\n' "$out" | tail -30 | sed 's/^/    /'
+    FAIL=$((FAIL + 1))
+  fi
+
+  # `w` opens the setup screen in the same window, and q comes back to where the
+  # screen was. The interview is a form here, not a line of questions.
   pty_wiz="$(new_repo)"
   pty_wiz_home="$pty_wiz/.home"
-  out="$( (printf '6'; sleep 1; printf 'w'; sleep 2; printf 'q\r'; sleep 2; printf 'q') | \
+  out="$( (printf '6'; sleep 1; printf 'w'; sleep 2; printf 'q'; sleep 2; printf 'q') | \
     XDG_CONFIG_HOME="$pty_wiz_home/config" XDG_CACHE_HOME="$pty_wiz_home/cache" \
     XDG_STATE_HOME="$pty_wiz_home/state" HANDOFF_QUOTA_MODE=local \
     PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 90 \
     script -qec "cd '$pty_wiz' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
     | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
-  if grep -qF 'w runs the setup wizard again' <<<"$out" &&
-    grep -qF '1/7  what this machine has' <<<"$out" &&
+  # No grep for the header word here: the screen redraws on top of the frame
+  # that was already there, so the terminal diff can carry only the tail of it.
+  if grep -qF '1 Environment' <<<"$out" &&
+    grep -qF 'setup closed' <<<"$out" &&
+    grep -qF 'w setup' <<<"$out" &&
     ! grep -q "Traceback" <<<"$out"; then
-    printf 'ok   %s\n' "w hands the terminal to the wizard and takes it back"
+    printf 'ok   %s\n' "w opens the setup screen and q comes back"
     PASS=$((PASS + 1))
   else
-    printf 'FAIL w hands the terminal to the wizard and takes it back\n'
+    printf 'FAIL w opens the setup screen and q comes back\n'
+    printf '%s\n' "$out" | tail -40 | sed 's/^/    /'
+    FAIL=$((FAIL + 1))
+  fi
+
+  # W keeps the line-based interview for anyone who prefers typing answers.
+  out="$( (printf '6'; sleep 1; printf 'W'; sleep 2; printf 'q\r'; sleep 2; printf 'q') | \
+    XDG_CONFIG_HOME="$pty_wiz_home/config" XDG_CACHE_HOME="$pty_wiz_home/cache" \
+    XDG_STATE_HOME="$pty_wiz_home/state" HANDOFF_QUOTA_MODE=local \
+    PATH="$FAKE_BIN:$PATH" TERM=xterm-256color timeout 90 \
+    script -qec "cd '$pty_wiz' && '$ROOT/bin/handoff-tui'" /dev/null 2>&1 \
+    | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"
+  if grep -qF '1/7  what this machine has' <<<"$out" &&
+    ! grep -q "Traceback" <<<"$out"; then
+    printf 'ok   %s\n' "W hands the terminal to the line-based wizard"
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL W hands the terminal to the line-based wizard\n'
     printf '%s\n' "$out" | tail -40 | sed 's/^/    /'
     FAIL=$((FAIL + 1))
   fi

@@ -44,6 +44,7 @@ Usage: handoff [tui]                 open the management interface (a terminal)
        handoff status [--json]
        handoff quota [--json] [--live] [--local] [--cached] [--refresh] [--worker NAME]
        handoff models [--worker NAME] [--json] [--refresh]
+       handoff currency [CODE] [--json] [--refresh]
        handoff prices [--json] [--model NAME] [--tokens IN,OUT] [--cache-read N]
                       [--stale-days N] [--usd]
        handoff benchmark <task-file> [--workers a,b] [--models x,y] [--repeat N]
@@ -79,6 +80,13 @@ Subcommands:
                         ignores a cached reading. A worker with no published
                         source says so rather than showing a number. The settings
                         are per machine, not per repo: see `handoff config --user`.
+  currency              the rate prices are shown at. The code is yours; the
+                        rate is read from the European Central Bank's daily
+                        reference table (no key, no account), cached for a day,
+                        and stamped with the day it was published. A rate you
+                        typed wins over it: `handoff config --user set
+                        currency.per_usd`. `--refresh` asks again, `--json` is
+                        one object, and with no code it answers for this machine.
   models                what model ids each worker offers, or the way to find
                         them. Only `agy` and `opencode` can be asked: `agy models`
                         and `opencode models` print their catalogue, which is
@@ -93,11 +101,14 @@ Subcommands:
   prices                what a model costs per million tokens, typed by you and
                         stamped with the day you typed it (no vendor page is
                         fetched, and no catalogue is shipped, because nothing
-                        here can verify one). Shown in your own currency:
-                        currency.code and currency.per_usd are typed the same way,
-                        and with no rate typed the amounts stay in USD. A model a
-                        configured worker asks for but nobody priced is listed as
-                        "not priced" - that row is what needs filling in.
+                        here can verify one). Shown in your own currency: the code
+                        is yours, and the rate is the one number that can be
+                        checked, so it comes from the ECB's daily table (cached,
+                        and `handoff currency --refresh` asks again); a rate you
+                        type yourself wins, and with no rate at all the amounts
+                        stay in USD. A model a configured worker asks for but
+                        nobody priced is listed as "not priced" - that row is
+                        what needs filling in.
                           --model NAME      one model (with --tokens, an estimate)
                           --tokens IN,OUT   price that many tokens on that model
                           --cache-read N    cache-read tokens, priced separately
@@ -256,6 +267,8 @@ if [[ $# -gt 0 ]]; then
     # interface (§5). A dump, a plan or --json is an interface answer, not a
     # setup moment, so anything with a flag goes straight through.
     if [[ $# -eq 0 ]]; then
+      # On a first run this execs the interface itself, with the wizard as its
+      # first screen; otherwise it returns and the line below opens the screen.
       first_run_setup
     fi
     exec "$BIN_DIR/handoff-tui" "$@"
@@ -276,6 +289,12 @@ if [[ $# -gt 0 ]]; then
     SUBCOMMAND=models
     shift
     cmd_models "$@"
+    exit $?
+    ;;
+  currency)
+    SUBCOMMAND=currency
+    shift
+    cmd_currency "$@"
     exit $?
     ;;
   prices)
@@ -412,6 +431,8 @@ startup() {
 # stays a usage error, so automation never accidentally opens a curses app.
 if [[ -z "$TASK_FILE" ]]; then
   if [[ -x "$BIN_DIR/handoff-tui" && -t 0 && -t 1 ]]; then
+    # A first run hands the terminal to `handoff-tui --first-run`, which does
+    # not come back; a set-up machine falls through to the plain interface.
     first_run_setup
     exec "$BIN_DIR/handoff-tui"
   fi

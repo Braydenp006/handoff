@@ -53,6 +53,17 @@ def main(argv):
                 return 2
         doc, err = status()
         state = None
+        if view == "setup":
+            # A dump can show any stage: the screen is a form, and a test wants to
+            # see the one that lists models, not only the first.
+            stage = 0
+            if "--stage" in argv:
+                try:
+                    stage = max(0, int(argv[argv.index("--stage") + 1]) - 1)
+                except (IndexError, ValueError):
+                    print("error: --stage needs a number", file=sys.stderr)
+                    return 2
+            state = {"setup_stage": stage}
         if view == "benchmarks":
             # A dump is one frame with no loop behind it, so the sweeps are read
             # here — through the same two calls the screen uses.
@@ -77,11 +88,21 @@ def main(argv):
             print(f"error: no such brief: {loose[0]}", file=sys.stderr)
             return 2
         brief = loose[0]
+    # --first-run is how `handoff` opens on a machine with no setup yet: the
+    # wizard first, then the interface in the same curses session, so the
+    # terminal is set up once and a keystroke is never lost between the two.
+    setup = "--setup" in argv or "--first-run" in argv
+    setup_only = setup and "--first-run" not in argv
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print("handoff-tui needs a terminal. Try: handoff-tui --dump overview, "
               "or handoff-tui --plan BRIEF", file=sys.stderr)
         return 2
-    interactive(brief)
+    if os.environ.get("TERM", "") in ("", "dumb"):
+        print("handoff-tui needs a real terminal: TERM is "
+              f"{os.environ.get('TERM') or 'unset'}. Try: handoff-tui --dump overview",
+              file=sys.stderr)
+        return 2
+    interactive(brief, setup=setup, setup_only=setup_only)
     return 0
 
 
@@ -101,9 +122,12 @@ the user's theme defines. No background is ever set, `NO_COLOR` turns it off, an
 
 Usage:
     handoff-tui              interactive
+    handoff-tui --setup      the setup wizard alone; q closes it
+    handoff-tui --first-run  the setup wizard, then the interface
     handoff-tui <brief>      interactive, with that brief preselected in Run
     handoff-tui --plan BRIEF print the plan Run would ask you to confirm
-    handoff-tui --dump VIEW [--width N]
+    handoff-tui --dump VIEW [--width N] [--stage N]
+                             (setup: stage 1..6)
                              print one frame as text (tests, pipes, no TTY)
     handoff-tui --json       print the status object it would render
 

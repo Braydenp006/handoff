@@ -3,11 +3,12 @@
 import time
 
 from .style import MARKS, S_BAD, S_DIM, S_OK, S_STRONG, S_WARN, clip, glyphs, plain
-from .core import plan, plan_lines
+from .core import handoff, plan, plan_lines
 from .fmt import branch_short, delta_money, facts, human, money, seconds, section, section_exact, table, when
 from .quota import doctor_summary, quota_of, quota_section, worker_quota, worker_state, worker_stats
 from .run import new_run, run_log_lines
 from .bench import baseline_fact, sweep_argv
+from .setup import STAGES, Setup
 
 
 VIEWS = ["Overview", "Workers", "History", "Run", "Benchmarks", "Settings", "Planned"]
@@ -595,6 +596,19 @@ def view_run(doc, state=None, width=100):
     return lines
 
 
+def view_setup(doc, state=None, width=100):
+    """One frame of the setup screen, for --dump and for the tests.
+
+    `state` may carry {"setup_stage": N} to render a stage other than the first;
+    nothing here writes, because a dump has no cursor to confirm with.
+    """
+    state = state or {}
+    stage = max(0, min(int(state.get("setup_stage") or 0), len(STAGES) - 1))
+    form = Setup(doc or {}, handoff, lambda label: "")
+    form.go(stage)
+    return form.lines(width)
+
+
 RENDER = {
     "overview": view_overview,
     "workers": view_workers,
@@ -603,6 +617,7 @@ RENDER = {
     "benchmarks": view_benchmarks,
     "settings": view_settings,
     "planned": view_planned,
+    "setup": view_setup,
 }
 
 

@@ -14,7 +14,8 @@
 # source says so rather than showing a number".
 
 MODELS_TTL_DEFAULT=86400   # a catalogue moves in weeks, not minutes
-MODELS_TIMEOUT_DEFAULT=20  # a listing call is one request; 20s is generous
+MODELS_TIMEOUT_DEFAULT=30  # one request, but a cold CLI may have to log in and fetch
+MODELS_FAILURE_TTL=300      # a failure is remembered for five minutes, not a day
 
 # Run one adapter's hook out of process, under timeout, with the worker's own
 # command name available to it. Exit code 4 means the adapter has no such hook:
@@ -31,17 +32,23 @@ models_hook() { # <adapter file> <command> <seconds>
 # nothing to repeat).
 models_entry() { # <name> <adapter file> <command> <configured model> <refresh 0|1>
   local name="$1" file="$2" cmd="$3" model="$4" refresh="$5"
-  local provider entry="" rc=0 out="" err="" epoch at cached=false
+  local provider entry="" rc=0 out="" err="" epoch at
 
   provider="$(source "$file" >/dev/null 2>&1; printf '%s' "${adapter_provider:-}")"
   epoch="$(date -u +%s)"
   at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
   if [[ "$refresh" -eq 0 && -f "$MODELS_CACHE" ]]; then
-    entry="$(jq -c --arg w "$name" --argjson now "$epoch" --argjson ttl "$MODELS_TTL" '
+    # A list is good for a day; a failure is good for a few minutes, so a wizard
+    # re-run does not sit through the same timeout again, and a CLI that came
+    # back online is not ignored for a day.
+    entry="$(jq -c --arg w "$name" --argjson now "$epoch" --argjson ttl "$MODELS_TTL" \
+      --argjson ftl "$MODELS_FAILURE_TTL" '
       .workers[$w] // empty
-      | select((.observed_epoch // 0) + $ttl > $now)
-      | select(.source == "listed")' "$MODELS_CACHE" 2>/dev/null || true)"
+      | select(.source == "listed" or .source == "unavailable")
+      | select((.observed_epoch // 0)
+               + (if .source == "listed" then $ttl else $ftl end) > $now)' \
+      "$MODELS_CACHE" 2>/dev/null || true)"
     if [[ -n "$entry" ]]; then
       entry="$(printf '%s' "$entry" | jq -c --arg c "$cmd" --arg m "$model" '
         . + {cached: true, command: $c,
@@ -99,18 +106,19 @@ models_entry() { # <name> <adapter file> <command> <configured model> <refresh 0
     # A listing that failed is neither a list nor instructions: keep the reason
     # and any instructions the adapter printed, and say it could not be asked.
     entry="$(jq -nc --arg n "$name" --arg p "$provider" --arg c "$cmd" --arg m "$model" \
-      --arg i "$out" --arg r "${why:-the listing command failed (exit $rc)}" '
+      --arg i "$out" --arg r "${why:-the listing command failed (exit $rc)}" \
+      --arg at "$at" --argjson e "$epoch" '
       {name: $n, provider: (if $p == "" then null else $p end), command: $c,
        model: (if $m == "" then null else $m end), installed: true,
        source: "unavailable",
        models: [], instructions: (if $i == "" then null else $i end), reason: $r,
-       observed_at: null, observed_epoch: 0}')"
+       observed_at: $at, observed_epoch: $e}')"
     ;;
   esac
 
-  # Remember a listing so a repaint, or the next question, costs nothing. A
-  # failed listing is not cached: the CLI may simply be offline right now.
-  if [[ "$(jq -r '.source' <<<"$entry" 2>/dev/null || true)" == "listed" ]] &&
+  # Remember a listing so a repaint, or the next question, costs nothing - and
+  # remember a failure briefly, so the same timeout is not paid twice in a row.
+  if [[ "$(jq -r '.source' <<<"$entry" 2>/dev/null || true)" =~ ^(listed|unavailable)$ ]] &&
     mkdir -p "$(dirname "$MODELS_CACHE")" 2>/dev/null; then
     local base='{"version":1,"workers":{}}'
     [[ -f "$MODELS_CACHE" ]] && base="$(cat "$MODELS_CACHE" 2>/dev/null || printf '%s' "$base")"

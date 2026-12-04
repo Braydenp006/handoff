@@ -114,7 +114,7 @@ handoff-tui --dump benchmarks           # the sweeps this repo has run
 
 The rule from the design document is that the interface owns no logic. Every
 view renders `handoff status --json`; every action is a CLI call:
-`w` the setup wizard (`handoff init`), `d` doctor, `p` prune, `r` refresh, and —
+`w` the setup screen, `W` the line-based wizard, `d` doctor, `p` prune, `r` refresh, and —
 for worker management — `handoff config`, which is the only thing that writes
 `.handoff.json`. Nothing can drift, and `handoff status` stays useful on its own
 for scripts and CI.
@@ -222,9 +222,14 @@ of what is built, is in [`docs/TUI-DESIGN.md`](docs/TUI-DESIGN.md).
 
 ## Set up a machine and a repo
 
-The first run of `handoff` on a terminal asks a few questions before it opens
-the interface; after that the same wizard is `handoff init`, or `w` in Settings
-when a worker is installed later. Neither path spends quota.
+The first run of `handoff` on a terminal opens the setup screen before the
+interface — one window, the wizard first and the interface when it closes, which
+is what `handoff-tui --first-run` does on its own. After that it is `w`,
+`handoff-tui --setup` (the wizard alone, for when that is all you want), or the
+line-based `handoff init` for a pipe, a script and CI. One interview, two front
+ends: the screen is a form (lists of workers and model ids, a review stage that
+shows every change before it is written), and the line version asks the same
+questions in words. Neither spends quota.
 
 ```bash
 handoff init     # the wizard: workers, models, allowances, protected paths
@@ -271,6 +276,12 @@ wizard shows:
       switches to it; from here, name the id you want:
         handoff config set workers.claude.default <id>   (passed as --model)
   model ids for claude, comma separated (empty = the CLI's own default): claude-opus-5-5
+
+ 5/7  allowances
+  display currency for prices and estimates (3-letter code, empty = USD) [USD]: CAD
+  = 1 USD = 1.42597 CAD   (ecb reference rate, 2026-12-04)
+    press enter to use it, or type your own rate
+  how many CAD per USD (empty = leave it out, so amounts stay in USD) [1.42597]:
 ```
 
 Three rules hold it together. **Every answer is written as you give it**, through
@@ -280,7 +291,9 @@ unanswered (an all-enter re-run leaves `/.handoff.json` byte for byte the same).
 **It never asks for a credential**: each worker keeps its own login, and the
 optional `antigravity-usage` helper is installed only after a `y`, with its own
 `login` left to you. **It does not spend quota**: step 7 is `handoff doctor`,
-which is local checks and a cached reading.
+which is local checks and a cached reading. The one request it may make is for
+the display rate, which is published — `handoff currency` asks again at any time,
+and a rate you type yourself wins.
 
 Two config keys exist because the wizard needed them:
 
@@ -455,8 +468,9 @@ Options:
 `handoff status [--json]` prints one object describing the repo (config,
 workers, git, worktrees, usage, diagnostics, setup, currency and how many models
 are priced). `handoff report [--json]` is the run log, `handoff prices [--json]`
-the typed price table. `--dry-run` resolves the config and prints the plan
-without spending quota.
+the typed price table, and `handoff currency [CODE] [--json] [--refresh]` the
+display rate with the day it was published and whether it was typed or fetched.
+`--dry-run` resolves the config and prints the plan without spending quota.
 `--json` works with `--dry-run` too.
 
 `handoff models [--worker NAME] [--json] [--refresh]` says what model ids a
@@ -731,11 +745,18 @@ Three details carry the honesty of it:
   configured worker asks for, priced or not. That row is the one to fill in.
 - **The date is part of the price.** A row older than 90 days is flagged, and
   `--stale-days N` moves the line. Prices move; a bare number would not say so.
+  A *price* is never fetched — only the display rate is, and the table says which
+  of the two a number is.
 - **Your currency is a presentation, not a fact.** Vendors publish USD, so that
-  is what is stored; `currency.code` and `currency.per_usd` are typed and stamped
-  like a price, and no rate is ever fetched. With a code but no rate, the amounts
-  stay in USD — with the `$` still on them — and the table says why. `--usd`
-  ignores the conversion for one look. `handoff init` asks for it in step 5.
+  is what is stored. The code is yours; the rate is the one number that can be
+  checked against a published source, so it is read from the European Central
+  Bank's daily reference table (no key, no account), cached for a day, and
+  stamped with the day it was published. A rate you typed yourself wins, and is
+  marked `typed` rather than `ecb`. With a code but no rate, the amounts stay in
+  USD — with the `$` still on them — and the table says why. `handoff currency`
+  shows the rate (and `--refresh` asks again); `--usd` ignores the conversion for
+  one look. `handoff init` offers the fetched rate in step 5, so pressing enter
+  takes it.
 
 `--tokens IN,OUT` prices one token count on one model, in and out and cache read
 separately, and prints the price it used and the day it was typed. That is the
