@@ -1,34 +1,34 @@
-# Handoff — TUI and core architecture design
+## Publish from GitHub
 
-Provenance: recovered from `noteforme.txt` (gitignored) on 2026-12-03, so the
-design survives in version control. The original text is unchanged below; the
-status table is added by the implementation.
+The repository is already a marketplace: `.claude-plugin/marketplace.json` lists
+the plugin with `"source": "./"`. Push it:
 
-## Status in this repository
+```bash
+git push -u origin main
+```
 
-| Design section | State |
-| --- | --- |
-| §3 Shared core | `bin/handoff` is the core: orchestration, workers, git isolation, config, usage. The TUI and the plugin both go through it. |
-| §7 `handoff status` | **built** — one JSON object: config, workers, git, worktrees, usage, diagnostics. |
-| §3 Shared interfaces | **built** for usage (`handoff-report --json`) and diagnostics (`handoff doctor --json`). |
-| §4 Overview | **built** — the landing screen holds system, workers and usage together (§4's own list), plus recent runs. |
-| §4 Workers (management) | **built** — the list plus a detail panel per worker (command, PATH, adapter state, provider, model, resume, config, usage, recent runs). Actions go through `handoff config`: `d` default, `e` enable/disable, `m` model, `a` add, `x` remove. `handoff config` is the only writer of `.handoff.json`; `enabled: false` is enforced by a run. |
-| §4 Usage & quotas / History / Settings | **built**: usage is merged into Overview (one screen, no tab of its own), History lists the last runs, Settings is read-only. Quotas are built as far as the sources go: Overview draws a bar, the percentage left, the reset countdown and the pace per worker from `handoff quota`, and a worker that publishes nothing says so instead of showing a figure. |
-| §4 layout and theme | **built**: width-aware (whole columns drop rather than a number being cut), colour from the terminal's own palette on its default background, `NO_COLOR` and `HANDOFF_ASCII` honoured, `--dump` always plain. The one exception to the palette rule is the pace bands: five shades for one idea, drawn from the 256-colour cube when the terminal reports it (green-yellow, yellow, orange, red) and folded onto green/yellow/red when it does not. A quota row is coloured by its pace when the core could project one, because the percentage left alone says the wrong thing three quarters into a window. |
-| §4 / §7 Run (the one action) | **built** — pick a brief, see the core's own `--dry-run` plan, confirm with `y`, then stream `handoff <brief>`. The UI adds no flag, so it cannot commit, prune or force; quitting mid-run does not kill the worker. `handoff-tui --plan BRIEF` prints that plan without a terminal. |
-| §7 `handoff report` | **built** — delegates to `handoff-report`. |
-| §6 Benchmark engine | **built** in the core: `handoff benchmark <brief> [--workers a,b] [--models x,y] [--repeat N]`, plus `list` and `show`. One ordinary run per combination (its own branch, worktree, guards, acceptance and usage row), a manifest and one stored run object per sample in `.handoff/benchmarks/<id>/`, and one aggregation — pass rate, median time, median tokens, cost (or `n/a`), each sample checked against its `usage.csv` row. |
-| §4 Benchmarks view (priority 7) | **built** as tab 5: `handoff benchmark list --json` for the sweeps this repo has run, `handoff benchmark show --json` for the selected one, rendered as the same matrix the CLI prints (pass rate, median time, tokens, cost or `-`, and the `usage.csv` cross-check). `b` plans a sweep — brief → the core's `--dry-run` for every combination → `y` — and the TUI adds no flag of its own. |
-| §4 Savings, measured half | **built** as the `saved` column in tab 5: claude's reported cost for the same brief minus this row's, only where both reported a cost and both passed. |
-| §4 Price table | **built** as `handoff prices`: a model's USD per million tokens, typed once through `handoff config --user` and stamped with the day it was typed (no vendor page is fetched and no catalogue is shipped, because nothing here can verify one). A model a configured worker asks for but nobody priced is listed as `not priced`. `--tokens IN,OUT` prices a token count, in/out/cache separately. |
-| §4 Currency | **built**: `currency.code` and `currency.per_usd` are typed and stamped like a price, and every figure `handoff prices` renders follows them — with a code but no rate the amounts stay in USD, with the `$` still on them, and the table says why. The wizard asks for both in step 5; `status` carries them. |
-| §4 Savings, estimated half | **not built, specified**: what claude would have cost, estimated from a run's own token counts times a typed price, labelled `~` and never summed with a measured figure — plus the running tally in money and claude tokens. The spec is [`savingsnext.md`](savingsnext.md). |
-| §4 Marketplace / recommendations | **not built** — the Planned view lists each one and its current manual workaround, so the gap is visible in the app; the definition of "better", the `Category:` line and the registry decision are in [`savingsnext.md`](savingsnext.md). |
-| §5 Init wizard | **built** — `handoff init` asks the seven steps on a terminal, and so does the first run of `handoff` on a machine that has never been set up; `w` in Settings runs it again, and `handoff doctor` remains the check. Resumable and idempotent because every answer is written through `handoff config` the moment it is given: `q` keeps what is written and the next run asks only the rest, and an all-enter re-run leaves the config byte for byte the same. It never asks for a credential (each worker keeps its own login) and never spends quota (step 7 is `doctor`). The one optional install — `antigravity-usage`, the only quota source that needs a second CLI — is offered and run only after a `y`. No terminal keeps the old one-shot scaffold, so a pipe, a script and CI are untouched. |
-| §8 Python + Textual | **deviated**: python3 stdlib `curses`. Textual would break §10's "a plugin-only user should not need Textual installed" and add a pip step; curses needs nothing beyond python3. |
-| §9 Priorities 1–4 | done, plus the Run view, priority 6 (the benchmark engine), priority 7 (its comparison view) and priority 4 (the wizard). Of 8, the price table and the display currency are built; the estimate, the tally, recommendations and the marketplace are specified in [`savingsnext.md`](savingsnext.md) and are what comes next. |
+Anyone can then run the two install commands above. They need `git` and, for a
+private repository, credentials already stored on their machine.
 
-## Original design document
+The repo ships with MIT; change `LICENSE` and the `license` field if you prefer
+another, and update `repository`, `homepage` and `author` in
+`.claude-plugin/plugin.json` if you fork it. Run:
+
+```bash
+claude plugin validate . --strict
+```
+
+To ship an update, bump `version` in `.claude-plugin/plugin.json` and push.
+Users get it with `/plugin marketplace update handoff-harness` and
+`/plugin update handoff@handoff-harness`, or automatically if they turn on
+auto-update for the marketplace. Do not rename the plugin or the marketplace
+after people have installed it.
+
+The marketplace name is `handoff-harness`. If you change it before publishing,
+update the install commands in this README; after publishing, existing installs
+depend on it.
+
+####TUI APPLICATION DESIGN
 
 Handoff Terminal Integration — Design Document
 Version 1.0 · December 2026 · Proposed architecture
@@ -199,7 +199,44 @@ Recommended initial stack: Python + Textual.
 
 Textual provides a practical foundation for a multi-screen terminal application with keyboard navigation, tables, status indicators, and interactive workflows.
 
- to the existing repository rather than moving working code unnecessarily.
+Suggested project structure: (if this conflicts with the current plugin )
+handoff/
+├── core/
+│   ├── orchestration/
+│   ├── workers/
+│   ├── git/
+│   ├── config/
+│   └── usage/
+│
+├── tui/
+│   ├── app.py
+│   ├── screens/
+│   │   ├── overview.py
+│   │   ├── workers.py
+│   │   ├── marketplace.py
+│   │   ├── usage.py
+│   │   ├── benchmarks.py
+│   │   ├── history.py
+│   │   └── settings.py
+│   └── widgets/
+│
+├── benchmarks/
+│   ├── runner.py
+│   ├── tasks/
+│   ├── evaluators/
+│   └── results.py
+│
+├── adapters/
+│   ├── agy.py
+│   └── copilot.py
+│
+├── cli/
+│   └── commands/
+│
+└── tests/
+
+
+This is a proposed logical structure; adapt it to the existing repository rather than moving working code unnecessarily.
 9. Implementation priorities
 Priority	Deliverable
 1	Shared core interfaces for TUI and CLI
