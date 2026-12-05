@@ -189,7 +189,7 @@ if [[ "$MAX_PRICE_SET" -eq 0 ]]; then
   MAX_PRICE="${MAX_PRICE:-0.50}"
 fi
 # Opt-in, measured: four tools and a short system prompt cut vibe's fixed
-# cost per step by about a third (README, "Vibe: a slimmer session").
+# cost per step by about a third (docs/workers.md, "Vibe: a slimmer session").
 VIBE_SLIM="$(cfg '.workers.vibe.slim')"
 VIBE_MAX_TOKENS="$(cfg '.workers.vibe.max_tokens')"
 BRANCH_PREFIX="$(cfg '.branch_prefix')"

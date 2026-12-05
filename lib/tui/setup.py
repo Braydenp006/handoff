@@ -51,7 +51,7 @@ EXECUTION = (
     ("prefix", "branch prefix",
      "the branch a run creates is this prefix plus the brief's name"),
     ("vibe_slim", "vibe: slim session",
-     "four tools and a short prompt on every step, about 30% fewer tokens (README: Vibe, a slimmer session)"),
+     "four tools and a short prompt on every step, about 30% fewer tokens (docs/workers.md: Vibe, a slimmer session)"),
 )
 
 

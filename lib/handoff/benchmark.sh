@@ -1069,7 +1069,7 @@ cmd_benchmark() {
   }
   local config="$repo/.handoff.json"
   [[ -f "$config" ]] || {
-    printf 'error: %s is missing; create a .handoff.json (see the handoff README)\n' "$config" >&2
+    printf 'error: %s is missing; run handoff init\n' "$config" >&2
     return 3
   }
   jq -e . "$config" >/dev/null 2>&1 || {

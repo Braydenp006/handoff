@@ -502,7 +502,7 @@ cd "$REPO_ROOT"
 
 CONFIG_FILE="$REPO_ROOT/.handoff.json"
 [[ -f "$CONFIG_FILE" ]] || {
-  echo "error: $CONFIG_FILE is missing; create a .handoff.json (see the handoff README)" >&2
+  echo "error: $CONFIG_FILE is missing; run handoff init" >&2
   exit 3
 }
 jq -e . "$CONFIG_FILE" >/dev/null 2>&1 || {
