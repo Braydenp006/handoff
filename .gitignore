@@ -1,7 +1,3 @@
 .handoff/
-docs/forme/
-# The docs benchmark fixture is docs/ nested one level down and must be
-# committed; the rule above matched it by accident and silently dropped it.
-!test/benchmarks/docs/
 __pycache__/
 *.pyc
