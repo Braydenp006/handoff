@@ -72,7 +72,7 @@ rc=$?
 set -e
 if [[ "$rc" -eq 0 ]] && jq -e '.verdict == "OK" and .exit_code == 0 and .reason == "ok"
   and .acceptance.result == "PASS" and (.changed | index("hello.txt"))
-  and .tokens.input == 10 and .files_changed == 1' "$dir/out.json" >/dev/null 2>&1 &&
+  and .tokens.input == 10 and .files_changed == 1 and .duration_s == 1' "$dir/out.json" >/dev/null 2>&1 &&
   grep -q "HANDOFF: OK" "$dir"/.handoff/runs/*/last-report.md; then
   printf 'ok   %s\n' "json verdict"
   PASS=$((PASS + 1))

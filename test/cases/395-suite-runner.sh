@@ -65,6 +65,7 @@ sui_manifest="$(find "$sui_repo2/.home/state/handoff/suites" \
   -path '*/.handoff/benchmarks/*/manifest.json' 2>/dev/null | head -1)"
 if [[ "$sui_rc" -eq 0 && -n "$sui_suite_json" && -n "$sui_manifest" ]] &&
   jq -e '.category == "data"' "$sui_manifest" >/dev/null 2>&1 &&
+  grep -qx '__pycache__/' "${sui_manifest%/.handoff/benchmarks/*}/.gitignore" &&
   jq -e '.benchmarks == ["data/tiny"] and .repeat == 1' \
     "$sui_suite_json" >/dev/null 2>&1; then
   printf 'ok   %s\n' "benchmark --suite data runs the fixture in a throwaway repo"

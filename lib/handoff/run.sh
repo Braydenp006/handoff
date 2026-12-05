@@ -1060,7 +1060,9 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
   J_OUT="$(num "${OUT_TOKENS:-0}")"
   J_THINK="$(num "${THINK_TOKENS:-0}")"
   J_TOTAL="$(num "${TOTAL_TOKENS:-0}")"
-  J_DURATION="$(num "${DURATION:-0}")"
+  # add_num sums rounds as "7.000000": a decimal, which num() would zero.
+  J_DURATION="${DURATION:-0}"
+  [[ "$J_DURATION" =~ ^[0-9]+([.][0-9]+)?$ ]] || J_DURATION=0
   J_STEPS="$(num "${STEPS:-0}")"
   J_COST="${COST_USD:-0}"
   [[ "$J_COST" =~ ^[0-9]+([.][0-9]+)?$ ]] || J_COST=0

@@ -706,7 +706,8 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
     fi
     mkdir -p "$dest"
     cp -R "$f/repo/." "$dest/"
-    printf '.handoff/\n' >>"$dest/.gitignore"
+    # Bytecode from a worker's test run is not its work: keep it out of files_changed.
+    printf '.handoff/\n__pycache__/\n' >>"$dest/.gitignore"
     git -C "$dest" init -q
     git -C "$dest" add -A
     git -C "$dest" -c user.name=handoff -c user.email=handoff@localhost \
