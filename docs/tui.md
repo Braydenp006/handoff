@@ -61,7 +61,12 @@ it let you read are in its Execution stage, next to a line saying what each one
 does — read where you change it, not somewhere else. The setup screen's
 Settings stage picks the colour theme (`default`, `high-contrast`,
 `colour-blind`: blue against orange, never red against green, or `mono`), saved
-as the machine setting `ui.theme` and applied on the next frame.
+as the machine setting `ui.theme` and applied on the next frame. The named
+palettes (tokyo-night, gruvbox, dracula, nord, solarized, catppuccin, monokai,
+one-dark, fruit-salad) paint their own background; the stage's last row,
+**background**, switches any of them to the terminal's own background and text
+colour, keeping only the theme's accents (`ui.background terminal`). Both preview
+live as the cursor moves.
 
 **Mouse.** The wheel scrolls any view; a click selects a row (Workers, History,
 Models, either Run column) or switches tab on the bottom bar, and the row under

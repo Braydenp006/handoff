@@ -164,7 +164,7 @@ class Screen:
 
     # --- drawing -------------------------------------------------------------
 
-    def init_style(self, theme="default"):
+    def init_style(self, theme="default", background="theme"):
         """The terminal's own colours, on its own background.
 
         Nothing here sets a background colour, so the terminal's theme shows
@@ -233,10 +233,13 @@ class Screen:
                     slots["warn"] = (4, 226)
                     slots["strong"] = (5, 201)
             if palette is not None:
-                ground = palette["bg"] if palette["bg"] is not None else -1
-                ink = palette["fg"] if palette["fg"] is not None else -1
+                # ui.background terminal: the terminal's own ground and text,
+                # since a palette's text colour is only readable on its own ground.
+                own = background != "terminal"
+                ground = palette["bg"] if own and palette["bg"] is not None else -1
+                ink = palette["fg"] if own and palette["fg"] is not None else -1
                 # The banner is background = bg or 16, on the palette's ok/bad.
-                bar = palette["bg"] if palette["bg"] is not None else 16
+                bar = ground if ground != -1 else 16
                 slots = {
                     "head": (1, palette["head"], ground),
                     "ok": (2, palette["ok"], ground),
@@ -323,13 +326,15 @@ class Screen:
             # On Settings the row under the cursor is a live preview: moving down
             # the list repaints the screen before space picks anything.
             theme = setup.preview_theme()
+            ground = setup.facts.get("background") or "theme"
         else:
             theme = (doc or {}).get("theme") or "default"
-        if self.state.get("style") is None or theme != self.state.get("theme_applied"):
+            ground = (doc or {}).get("background") or "theme"
+        if self.state.get("style") is None or (theme, ground) != self.state.get("theme_applied"):
             # A theme changed in the setup screen or by `handoff config` lands on
             # the next frame, without restarting the screen.
-            self.state["style"] = self.init_style(theme)
-            self.state["theme_applied"] = theme
+            self.state["style"] = self.init_style(theme, ground)
+            self.state["theme_applied"] = (theme, ground)
         style = self.state["style"]
 
         def attr_for(mark):

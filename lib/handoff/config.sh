@@ -467,6 +467,20 @@ cmd_config() {
       write_cfg --arg v "$value" '.ui = ((.ui // {}) + {theme: $v})'
 
       ;;
+    ui.background)
+      # Whether a named theme paints its own background or keeps the terminal's.
+      [[ "$user" -eq 1 ]] || {
+        echo "error: ui.background is a setting for this machine; add --user" >&2
+        exit 3
+      }
+      case "$value" in
+      theme | terminal) write_cfg --arg v "$value" '.ui = ((.ui // {}) + {background: $v})' ;;
+      *)
+        echo "error: ui.background takes theme or terminal, got: $value" >&2
+        exit 3
+        ;;
+      esac
+      ;;
     models.presets)
       # The pinned list the picker shows: comma-separated, each entry a bare
       # worker (its configured model) or worker:model. An empty value deletes
@@ -615,6 +629,7 @@ cmd_config() {
       echo "               (worker or worker:model, comma separated)," >&2
       echo "             setup.completed_at (--user), session.hint (--user, true or false)," >&2
       echo "             ui.theme (--user: a theme name, see the setup screen)," >&2
+      echo "             ui.background (--user: theme or terminal)," >&2
       echo "             prices.<model>.{in,out,cache_read} (--user, usd per Mtok)," >&2
       echo "             currency.code, currency.per_usd (--user)," >&2
       echo "             credits.<worker|provider>.{monthly_usd,used_usd,reset_day,note}" >&2

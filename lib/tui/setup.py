@@ -99,6 +99,8 @@ class Setup:
         self.facts = _facts(self.doc)
         # The theme the screen is drawn with: a saved name, never empty.
         self.facts["theme"] = self.doc.get("theme") or "default"
+        # Whose background a palette paints on: its own, or the terminal's.
+        self.facts["background"] = self.doc.get("background") or "theme"
         self.workers = {w.get("name", ""): w for w in (self.doc.get("workers") or [])}
         self.order = [w.get("name", "") for w in (self.doc.get("workers") or [])]
         # What the screen shows, not what is written: a toggle is a wish until
@@ -251,7 +253,8 @@ class Setup:
         if stage == "Execution":
             return [("field", field, "") for field, _label, _what in self.execution()]
         if stage == "Settings":
-            return [("theme", name, "") for name, _what in THEMES]
+            return ([("theme", name, "") for name, _what in THEMES]
+                    + [("background", "background", "")])
         return []
 
     def preview_theme(self):
@@ -261,7 +264,8 @@ class Setup:
         cursor moves and space is what keeps it; any other stage shows the theme
         the plan has already chosen.
         """
-        if STAGES[self.stage] == "Settings" and 0 <= self.index < len(self.rows):
+        if (STAGES[self.stage] == "Settings" and 0 <= self.index < len(self.rows)
+                and self.rows[self.index][0] == "theme"):
             return self.rows[self.index][1]
         return self.facts.get("theme") or "default"
 
@@ -421,6 +425,9 @@ class Setup:
         if stage == "Settings":
             if kind == "theme" and code in (ord(" "), 10, 13, curses_enter):
                 self.facts["theme"] = name
+            if kind == "background" and code in (ord(" "), 10, 13, curses_enter):
+                self.facts["background"] = ("terminal" if self.facts["background"] == "theme"
+                                            else "theme")
             return True
 
         if stage == "Execution":
@@ -530,6 +537,10 @@ class Setup:
         if theme != (self.doc.get("theme") or "default"):
             out.append((["config", "--user", "set", "ui.theme", theme],
                         f"ui.theme = {theme}"))
+        ground = self.facts.get("background") or "theme"
+        if ground != (self.doc.get("background") or "theme"):
+            out.append((["config", "--user", "set", "ui.background", ground],
+                        f"ui.background = {ground}"))
         for key in sorted(self.changes):
             value = self.changes[key]
             out.append((["config", "set", key, value], f"{key} = {value or '(cleared)'}"))
@@ -648,7 +659,7 @@ class Setup:
             "Models": "space pick · d default · type over a box to name an id · "
                       "r re-ask the CLI · enter next",
             "Execution": "↑/↓ move · space cycles the default worker · e edit · enter next",
-            "Settings": "↑/↓ move · space picks a theme · → next · esc back",
+            "Settings": "↑/↓ move · space picks a theme or switches the background · → next · esc back",
             "Review": "enter apply · esc back · q close",
         }[stage]
 
@@ -828,6 +839,14 @@ class Setup:
             if name == chosen:
                 label += " (chosen)"
             rows.append((S_PICK if here else S_DIM, [label, clip(what, 60)]))
+        # The last row: any palette on the terminal's own background and text
+        # colour, keeping only its accents.
+        here = self.index == len(THEMES)
+        own = (self.facts.get("background") or "theme") == "terminal"
+        rows.append((S_PICK if here else S_DIM, [
+            f"{mark_tri()} background" if here else "   background",
+            "the terminal's own: the theme keeps only its accent colours" if own
+            else "the theme's own (space: use the terminal's instead)"]))
         self.cursor_line = 2 + self.index
         self.row_line = {2 + i: i for i in range(len(rows))}
         return table(["theme", "what it looks like"], rows, aligns="ll", width=width)
