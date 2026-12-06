@@ -804,24 +804,22 @@ def view_planned(doc, state=None, width=100):
                       "usage.csv, and says `not enough samples (1 of 3)` instead of guessing. "
                       "It prints the config command and writes no config.",
          "recommendations-and-suites.md", "3"),
-        ("best for", "the Workers tab gains one line per worker: `best for: tests (3/3, "
-                     "~$0.00/pass)` or `not enough samples yet`, read from the same "
-                     "aggregation as `handoff recommend` so the tab cannot drift from the CLI.",
-         "recommendations-and-suites.md", "3"),
         ("categories", "partly built: a brief's `Category:` line labels the run and routes it "
                        "(`routing.<category>`); left: `workers.<name>.categories`, the "
                        "per-worker claim a recommendation names, written only by you (or by "
                        "`handoff config` when you accept its printed command), and comparisons "
                        "kept inside one category.",
          "savingsnext.md", "3"),
-        ("templates", "a brief template per category, so the kind sets the run up instead of "
-                      "only labelling it: `review` with the no-edit acceptance, `tests` with the "
-                      "mutant check, `ui` with the design-system file under `Read only:`.",
+        ("harder benches", "harder benchmark tasks: today's suites are passed by almost every "
+                           "worker, so they cannot rank them; add multi-file changes, bugs that "
+                           "need reading a failing test, and refactors with a hidden caller, "
+                           "until the suite separates the workers.",
          "recommendations-and-suites.md", "1"),
-        ("run line", "the Run plan prints one line when the brief's category has a "
-                     "recommendation that is not the default worker: `recommended for tests: "
-                     "vibe:deepseek-\u2026 (suite 2026-12-03)`. The run still uses the default "
-                     "unless `--worker` says otherwise.",
+        ("run line", "partly built: `routing.<category>` already sends a brief's category to a "
+                     "chosen worker:model; left: set it from the findings (a key on a Models "
+                     "recommendation writes `routing.<category>`, so a worker proven better at a "
+                     "kind of task becomes its default), and the Run plan prints one line naming "
+                     "the default it used and where it came from.",
          "recommendations-and-suites.md", "3"),
         ("verdict", "partly built: the suite table and its `n/a \u00b7 <reason>` lines exist; "
                     "left: the cross-model verdict, which needs `handoff recommend` reading suite "
@@ -833,11 +831,10 @@ def view_planned(doc, state=None, width=100):
                      "decision a worker is a file in share/workers/ plus `handoff config "
                      "add-worker`.",
          "savingsnext.md", "3"),
-        ("claude hooks", "Claude Code lifecycle hooks, the PostToolUse reducer first: cut a "
-                         "handoff report to verdict, warnings, diffstat and files before Claude "
-                         "reads it; SessionStart would print the status digest. Parked because "
-                         "every hook adds tokens to Claude's context, so it pays only if reading "
-                         "a report costs more than about 2K.",
+        ("claude hooks", "partly built: SessionStart prints `handoff digest` for the repo; left: "
+                         "the PostToolUse reducer, cutting a handoff report to verdict, warnings, "
+                         "diffstat and files before Claude reads it. It pays only if reading a "
+                         "report costs more than about 2K tokens, since a hook adds to context.",
          "possibleoptimizations.md", "Claude Code hooks"),
         ("CI", "`.github/workflows/ci.yml` on push and pull request: `bash -n` over every script, "
                "`py_compile`, then `test/run.sh`. ShellCheck only after a local pass, so the first "
@@ -853,11 +850,6 @@ def view_planned(doc, state=None, width=100):
                           "capability discovery, usage and cost, fallback, and providers kept "
                           "apart from worker adapters so each kind is benchmarked on its own.",
          "omniroute.md", "New model workers"),
-        ("opencode use", "partly built: quota stops and the usage lines come from our own runs; "
-                         "left: `opencode stats --days 0 --json` summed over the free models, "
-                         "with an explicitly rough remaining estimate, time to exhaustion and "
-                         "the 00:15 UTC reset countdown, labelled this device only.",
-         "opencodeusage.md", "Estimation logic"),
         ("free tier", "partly built: any model works as a worker once its adapter file exists; "
                       "left: the four free models added as a separate experimental tier and run "
                       "on the same tasks against DeepSeek 1017 as the baseline, so a free model "
@@ -886,10 +878,6 @@ def view_planned(doc, state=None, width=100):
                         "or command and the files behind it, say whether a recent change is the "
                         "likely cause, and report on the issue without editing anything.",
          "githubworkflowsandtools.md", "6.2 CI Failure"),
-        ("update/remove", "`handoff update` and `handoff uninstall`, the two commands the design "
-                          "names and install.sh does not cover: fetch and replace an install, "
-                          "and remove what the install added, both from the core.",
-         "TUI-DESIGN.md", "7 CLI integration"),
         ("bench analysis", "an agent on a new benchmark record: regressions, per-worker trends "
                            "and unusual acceptance rates, read only from stored results, never "
                            "from a fresh run and never from a sample too small to conclude.",

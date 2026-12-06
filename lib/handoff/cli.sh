@@ -64,6 +64,8 @@ Usage: handoff [tui]                 open the management interface (a terminal)
        handoff report [--json] [--since DATE] [--fails] [--top N]
        handoff doctor [--json]
        handoff init [--force] [--json]
+       handoff update                 fast-forward this install and refresh its links
+       handoff uninstall [--purge] [--dry-run]
        handoff prune [--force]
 
 The repo must have a .handoff.json at its root. It defines the forbidden
@@ -392,6 +394,18 @@ if [[ $# -gt 0 ]]; then
     # The wizard writes what it can and reports what a person stopped at, so its
     # exit code is a fact: 0 done or stopped, 3 a missing requirement.
     cmd_init "$@"
+    exit $?
+    ;;
+  update)
+    SUBCOMMAND=update
+    shift
+    cmd_update "$@"
+    exit $?
+    ;;
+  uninstall)
+    SUBCOMMAND=uninstall
+    shift
+    cmd_uninstall "$@"
     exit $?
     ;;
   help | --help | -h)

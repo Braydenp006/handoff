@@ -65,6 +65,17 @@ terminal. Restart Claude Code after installing. To avoid a permission prompt,
 add `Bash(handoff:*)` and `Bash(handoff-report:*)` to the repo's
 `.claude/settings.json` allow list.
 
+## Updating and removing
+
+`handoff update` fast-forwards the checkout a shell install runs from and re-runs
+`install.sh` for any new link. It refuses when the checkout has local changes or
+commits the remote lacks, and says so. `handoff uninstall` removes the links
+`install.sh` made, only those that point into this checkout (`--dry-run` lists
+them first). `--purge` also deletes this machine's config, cache and run history
+(`~/.config/handoff`, `~/.cache/handoff`, `~/.local/state/handoff`). Each repo's
+`.handoff/` and `.handoff.json` stay, and so does the checkout. A plugin install
+is Claude Code's: `/plugin update handoff` and `/plugin uninstall handoff`.
+
 ## Requirements
 
 - `bash`, `git` and `jq`
