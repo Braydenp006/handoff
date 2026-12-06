@@ -521,9 +521,9 @@ quota_text() {
     | if .available then
         (.windows[] | . as $win
          | (if $win.used_percentage == null then ["-" * 20, "n/a"]
-            else (($win.remaining_percentage | round) as $left
-                  | ([($left / 5 | floor), 0] | max) as $fill
-                  | [("#" * $fill) + ("-" * (20 - $fill)), "\($left)% left"]) end) as $bar
+            else (((100 - $win.remaining_percentage) | round) as $used
+                  | ([($used / 5 | floor), 0] | max) as $fill
+                  | [("#" * $fill) + ("-" * (20 - $fill)), "\($used)% used"]) end) as $bar
          | [$w.name,
             ($w.provider // "-"),
             "\($bar[0]) \($bar[1]) \($win.label)",
@@ -533,7 +533,9 @@ quota_text() {
             ($win | pace_cell),
             ([ago($w.age_s),
               (if $w.stale then "stale" else "fresh" end),
-              (if $win.unit == "usd" and $win.remaining != null
+              (if $win.unit == "usd" and $win.used != null
+                 then "\($win.used) usd used"
+               elif $win.unit == "usd" and $win.remaining != null
                  then "\($win.remaining) usd left" else empty end),
               # A bar with no percentage must say why it has none - and so must
               # one standing in for an "n/a" the provider printed.

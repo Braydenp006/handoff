@@ -488,7 +488,7 @@ fi
 # The bar reaches the screen: a bar with blocks, the percentage, and the reset.
 out="$(cd "$dir" && XDG_CACHE_HOME="$qcache" CODEX_HOME="$codex_home" \
   PATH="$FAKE_BIN:$PATH" "$HANDOFF" quota --refresh 2>&1)"
-if grep -qE "#{6}" <<<"$out" && grep -qF "63% left" <<<"$out" &&
+if grep -qE "#{6}" <<<"$out" && grep -qF "37% used" <<<"$out" &&
   grep -qF "resets in" <<<"$out" && grep -qF "no quota source" <<<"$out"; then
   printf 'ok   %s\n' "quota prints a bar, a percentage and a reset"
   PASS=$((PASS + 1))
@@ -502,7 +502,7 @@ fi
 out="$(cd "$dir" && HANDOFF_ASCII=1 XDG_CACHE_HOME="$qcache" CODEX_HOME="$codex_home" \
   PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump overview 2>&1)"
 if grep -qF "QUOTA" <<<"$out" && grep -qE "#{6}" <<<"$out" &&
-  grep -qF "63%" <<<"$out" && grep -qF "weekly" <<<"$out"; then
+  grep -qF "37%" <<<"$out" && grep -qF "weekly" <<<"$out"; then
   printf 'ok   %s\n' "tui overview draws the quota bars"
   PASS=$((PASS + 1))
 else
@@ -548,7 +548,7 @@ quota = {"mode": "live", "workers": [{
 print("\n".join(tui.strip_marks(tui.worker_quota("codex", quota, 100))))
 PY
 )"
-if grep -qF "codex rollout" <<<"$panel" && grep -qF "63% left" <<<"$panel" &&
+if grep -qF "codex rollout" <<<"$panel" && grep -qF "37% used" <<<"$panel" &&
   grep -qF "5h" <<<"$panel" && grep -qF "live" <<<"$panel"; then
   printf 'ok   %s\n' "workers panel renders a reading with its source"
   PASS=$((PASS + 1))

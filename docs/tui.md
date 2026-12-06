@@ -68,14 +68,15 @@ Models, either Run column) or switches tab on the bottom bar, and the row under
 the pointer is underlined. The arrow keys still move the selection, and the view
 scrolls to keep the selected row on screen.
 
-**Free-quota stops.** A run that stopped because a free quota ran out never ran
-the task, so it counts as neither a pass nor a fail: pass rates, categories and
+**Usage stops.** A run that stopped because the worker ran out of usage (a free
+quota, a plan limit, a 429 from any provider) never ran the task, so it counts as
+neither a pass nor a fail: pass rates, categories and
 picks leave it out, the Models tab lists it under *why runs fail* as `free
 quota`, and History marks it `QUOTA`.
 
 **Overview** is the landing screen and carries system, workers, quota and usage
 together, because those are the four things a first look is for. The quota rows
-draw `handoff quota`'s own numbers — a bar, the percentage left, the reset
+draw `handoff quota`'s own numbers — a bar, the percentage used, the reset
 countdown and the pace (where this reading lands at the reset, coloured by band
 rather than by what is left) — and refresh themselves while the screen is open. A worker's
 row already merges its usage; a run's row is one line in *recent*, and the whole

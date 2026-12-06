@@ -622,6 +622,15 @@ while :; do
   STEPS="$(json_get '.steps')"
   COST_USD="$(json_get '.cost_usd')"
   OUTCOME="$(json_get '.outcome')"
+  # Any worker, whatever its adapter calls it: a round that did not finish and
+  # whose CLI said it ran out of usage never ran the task, so it is a quota stop.
+  # shortcut: matches the providers' own wording in stderr and the end of the raw
+  # output; teach an adapter to set outcome itself if one is missed or misread.
+  if [[ "$RUN_STATUS" != "SUCCESS" && "$OUTCOME" != "quota_limit" ]] &&
+    { cat "$RUN_DIR/last-run.stderr" 2>/dev/null; tail -c 4000 "$RUN_DIR/$ADAPTER_RAW" 2>/dev/null; } |
+    grep -qiE 'quota (exceeded|exhausted)|exceeded your (current )?quota|rate limit (exceeded|reached)|usage limit|RESOURCE_EXHAUSTED|insufficient_quota|out of credits|free-limit|429 Too Many Requests|hit your (usage )?limit'; then
+    OUTCOME="quota_limit"
+  fi
   ROUND_MODEL_USED="$(json_get '.model_used')"
   ROUND_PROVIDER="$(json_get '.provider')"
   if [[ -n "$ROUND_MODEL_USED" ]]; then MODEL_USED="$ROUND_MODEL_USED"; fi

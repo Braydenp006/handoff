@@ -70,7 +70,7 @@ One run, end to end:
 ```bash
 handoff .handoff/task.md          # brief → worktree → worker → diff → acceptance → report
 handoff status --json             # everything the TUI renders
-handoff quota [--live]            # bar, % left, reset countdown, per worker
+handoff quota [--live]            # bar, % used, reset countdown, per worker
 handoff config                    # read or edit .handoff.json (the only writer)
 handoff-report                    # pass rate, median tokens, cost, heaviest runs
 handoff benchmark task.md --workers agy,vibe --models a,b

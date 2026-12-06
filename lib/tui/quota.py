@@ -1,7 +1,7 @@
 """a worker's remaining allowance, rendered from the core's quota object."""
 
 from .style import S_DIM, clip, glyphs
-from .fmt import age_label, bar, countdown, facts, pace_cell, pace_of, pace_sentence, quota_mark, section, table, window_left, window_reset
+from .fmt import age_label, bar, countdown, facts, pace_cell, pace_of, pace_sentence, quota_mark, section, table, window_left, window_reset, window_used
 
 
 # How often the quota object alone is fetched while a view shows it. The core's
@@ -68,7 +68,7 @@ def quota_of(doc, state):
 
 
 def quota_section(quota, width=100):
-    """One row per window: the bar, the percentage left, and when it resets."""
+    """One row per window: the bar, the percentage used, and when it resets."""
     workers = quota.get("workers") or []
     lines = ["", section("quota", width)]
     if not workers:
@@ -99,26 +99,27 @@ def quota_section(quota, width=100):
             left = window_left(window)
             if left is None and window.get("unit") == "usd":
                 # Money without a percentage: show what it is, never a bar.
-                if window.get("remaining") is not None:
-                    amount = f"${float(window['remaining']):.2f} left"
-                else:
+                if window.get("used") is not None or window.get("remaining") is None:
                     amount = f"${float(window.get('used') or 0):.2f} used"
+                else:
+                    amount = f"${float(window['remaining']):.2f} left"
                 rows.append(row(S_DIM, [name, "-" * bar_width, amount,
                                         window.get("label") or "credits",
                                         ("no reset time" if window.get("resets_at") is None
                                          else "resets"), age], "-"))
                 continue
             reset = window_reset(window)
+            used = window_used(window)
             rows.append(row(quota_mark(window, left), [
                 name,
-                bar(left, bar_width),
-                "n/a" if left is None else f"{left:.0f}%",
+                bar(used, bar_width),
+                "n/a" if used is None else f"{used:.0f}%",
                 window.get("label") or "window",
                 ("no reset time" if reset is None
                  else ("rolled over" if reset < 0 else countdown(reset))),
                 age,
             ], pace_cell(window)))
-    headers = ["worker", "left", "%", "window", "resets in", "reading"]
+    headers = ["worker", "used", "%", "window", "resets in", "reading"]
     if show_pace:
         headers.insert(5, "pace")
     lines += table(headers, rows, aligns="lllrll" + ("l" if show_pace else ""),
@@ -161,8 +162,9 @@ def worker_quota(name, quota, width=100):
     for window in windows:
         left = window_left(window)
         reset = window_reset(window)
-        part = bar(left, 20) + " "
-        part += "n/a" if left is None else f"{left:.0f}% left"
+        used = window_used(window)
+        part = bar(used, 20) + " "
+        part += "n/a" if used is None else f"{used:.0f}% used"
         part += f" {glyphs()['dot']} {window.get('label') or 'window'}"
         if left is None and window.get("note"):
             # No percentage: the note is the only thing that explains the n/a.
@@ -175,8 +177,12 @@ def worker_quota(name, quota, width=100):
             part += (f" {glyphs()['dot']} ${float(window.get('used') or 0):,.2f}"
                      f" of ${float(window['limit']):,.2f}")
         elif window.get("limit") is not None:
-            part += (f" {glyphs()['dot']} {window.get('remaining')}"
-                     f"/{window.get('limit')} {window.get('unit') or ''}").rstrip()
+            spent = window.get("used")
+            if spent is None and window.get("remaining") is not None:
+                spent = float(window["limit"]) - float(window["remaining"])
+            part += (f" {glyphs()['dot']} {spent:g} of {window.get('limit')} "
+                     f"{window.get('unit') or ''} used" if spent is not None else
+                     f" {glyphs()['dot']} limit {window.get('limit')} {window.get('unit') or ''}").rstrip()
         pace = pace_sentence(window)
         if pace:
             part += f" {glyphs()['dot']} {pace}"

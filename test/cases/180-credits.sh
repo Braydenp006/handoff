@@ -101,12 +101,12 @@ else
 fi
 
 # The bar reaches the screen for a subscription too: $3.50 of $150 spent through
-# vibe leaves 97.67%, which the bar draws as 98% left.
+# vibe leaves 97.67%, which the bar draws as 2% used.
 printf '%s,%s,vibe,mistral,default,3.5,1000,PASS\n' \
   "$(date -u +%Y-%m-01T00:00:01Z)" "$cdir" >>"$ledger"
 cout="$(cd "$cdir" && HANDOFF_ASCII=1 XDG_CONFIG_HOME="$cmcfg" XDG_STATE_HOME="$cstate" \
   PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump overview 2>&1)"
-if grep -qF "monthly" <<<"$cout" && grep -qF "98%" <<<"$cout"; then
+if grep -qF "monthly" <<<"$cout" && grep -qF "2%" <<<"$cout"; then
   printf 'ok   %s\n' "tui draws the monthly credits bar"
   PASS=$((PASS + 1))
 else

@@ -59,7 +59,7 @@ primitive the estimate and the tally will call, so there is one implementation o
 question of every configured worker, in one table, without spending tokens:
 
 ```bash
-handoff quota                      # bar, percentage left, reset countdown
+handoff quota                      # bar, percentage used, reset countdown
 handoff quota --json               # one object for scripts and the TUI
 handoff quota --live               # ask the provider (the default)
 handoff quota --local              # read only what is already on disk
@@ -70,12 +70,12 @@ handoff quota --worker claude      # one worker
 
 ```text
 WORKER   PROVIDER   ALLOWANCE                                  RESET             PACE             READING
-claude   anthropic  #################### 100% left 5h          no reset time     -                just now · fresh
-claude   anthropic  #-------------------    9% left weekly    resets in 1d15h   117% over        just now · fresh
-codex    openai     ############--------   63% left 5h        resets in 12h35m  34% comfortable  just now · fresh
+claude   anthropic  -------------------- 0% used 5h          no reset time     -                just now · fresh
+claude   anthropic  ###################-   91% used weekly    resets in 1d15h   117% over        just now · fresh
+codex    openai     #######-------------   37% used 5h        resets in 12h35m  34% comfortable  just now · fresh
 agy      google     -- no quota source                                            -                antigravity-usage is not installed; npm install -g …
-vibe     mistral    ###################-  95% left vibe budget resets in 28d19h  -                just now · fresh · 143.12 usd left
-copilot  github     #################### 100% left premium req resets in 27d3h  0% comfortable   just now · fresh
+vibe     mistral    #-------------------   5% used vibe budget resets in 28d19h  -                just now · fresh · 6.88 usd used
+copilot  github     --------------------   0% used premium req resets in 27d3h  0% comfortable   just now · fresh
 
 PACE is the percentage of the window you would have used when it resets,
 if the average rate of that reading held to the end. Linear, measured from
@@ -121,7 +121,7 @@ green/yellow/red where only eight colours exist.
 | `codex` | its own rollout JSONL (`token_count` → `rate_limits`) | 5-hour + weekly, exact, offline |
 | `claude` | OAuth `api.oauth/usage` under `--live`; otherwise the last `rate_limit_info` in its newest session files | 5-hour, weekly, monthly credits (when enabled) |
 | `opencode` | OpenRouter's `api/v1/credits`, when its key is in opencode's auth store | prepaid credits, dollars, no reset |
-| `agy` | `antigravity-usage quota --json`, once that helper is installed and logged in | plan credits and the tightest model, with resets — the helper's `n/a` is read as no usage remaining, so that model reads 0% left |
+| `agy` | `antigravity-usage quota --json`, once that helper is installed and logged in | plan credits and the tightest model, with resets — the helper's `n/a` is read as no usage remaining, so that model reads 100% used |
 | `vibe` | `api.mistral.ai/v1/billing/budget` with the key Vibe already uses (`MISTRAL_API_KEY`, else `~/.vibe/.env`) | the plan's monthly budget in dollars, its reset, and a separate window for pay-as-you-go once that is spent |
 | `copilot` | `api.github.com/copilot_internal/user` under `--live` (undocumented), with `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` or the `gh` login | premium requests per month (and chat or completions when the plan meters them), with the reset date |
 
@@ -143,7 +143,7 @@ percentages are fractions (`0.246` = 24.6%), which is why the bar reads 24.6% us
 of 5000 plan credits rather than 0.2%.
 
 **These settings are per machine, not per repo** — an allowance belongs to the
-worker's account, so the same claude subscription is the same 9% left in every
+worker's account, so the same claude subscription is the same 91% used in every
 project. They live in one file, `~/.config/handoff/config.json` (or
 `$XDG_CONFIG_HOME`), which needs no repository:
 

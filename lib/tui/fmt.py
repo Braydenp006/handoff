@@ -109,7 +109,7 @@ def countdown(seconds_left):
 
 
 def bar(left, width=20):
-    """A bar for a percentage left. Unknown is not zero: it gets no fill."""
+    """A bar filled to a percentage (used, as providers show it). Unknown is not zero: it gets no fill."""
     if left is None:
         return "-" * width
     share = max(0.0, min(100.0, float(left))) / 100.0
@@ -128,6 +128,12 @@ def window_left(window):
         return max(0.0, min(100.0, float(value)))
     except (TypeError, ValueError):
         return None
+
+
+def window_used(window):
+    """Percent used in one window: the number every provider shows its users."""
+    left = window_left(window)
+    return None if left is None else 100.0 - left
 
 
 def window_reset(window):

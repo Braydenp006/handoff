@@ -136,7 +136,7 @@ Usage:
     handoff-tui --json       print the status object it would render
 
 Usage left is drawn from `handoff quota` (the core, never a guess here): a bar,
-the percentage left and when each window resets, on tab 1 and for the selected
+the percentage used and when each window resets, on tab 1 and for the selected
 worker on tab 2.
 
 Every view renders the core, never its own arithmetic: they render

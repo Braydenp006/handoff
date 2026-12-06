@@ -878,6 +878,35 @@ def view_planned(doc, state=None, width=100):
                         "`handoff review stats`, and the human intervention a run needed, so "
                         "automation is judged on quality as well as on tokens.",
          "automation.md", "7. New Benchmark Metrics"),
+        ("release", "`.github/workflows/release.yml` on a version tag: check the tag, run the "
+                    "suite, build the source archive and its checksums, write the notes, then "
+                    "publish, and publish nothing when a check fails.",
+         "githubworkflowsandtools.md", "Phase B"),
+        ("nightly", "`.github/workflows/maintenance.yml` on a schedule and by hand, read-only: "
+                    "nightly the suite, the install scripts and broken documentation links; "
+                    "weekly dependency and CLI compatibility; monthly deprecated worker flags, "
+                    "out as a repository health report.",
+         "githubworkflowsandtools.md", "Phase C"),
+        ("ci failures", "an agent on a failed workflow: read the job log, name the failing test "
+                        "or command and the files behind it, say whether a recent change is the "
+                        "likely cause, and report on the issue without editing anything.",
+         "githubworkflowsandtools.md", "6.2 CI Failure"),
+        ("update/remove", "`handoff update` and `handoff uninstall`, the two commands the design "
+                          "names and install.sh does not cover: fetch and replace an install, "
+                          "and remove what the install added, both from the core.",
+         "TUI-DESIGN.md", "7 CLI integration"),
+        ("bench analysis", "an agent on a new benchmark record: regressions, per-worker trends "
+                           "and unusual acceptance rates, read only from stored results, never "
+                           "from a fresh run and never from a sample too small to conclude.",
+         "githubworkflowsandtools.md", "6.3 Benchmark"),
+        ("docs upkeep", "an agent that compares the documentation with the CLI: commands "
+                        "documented but gone, missing worker pages and stale README lines, out "
+                        "as suggestions or a draft pull request rather than a direct commit.",
+         "githubworkflowsandtools.md", "6.4 Documentation"),
+        ("issue triage", "an agent on a new issue: bug or request, the components it likely "
+                         "touches, near-duplicates, the reproduction it is missing and the "
+                         "labels to suggest; it comments and never closes.",
+         "githubworkflowsandtools.md", "6.1 Issue Triage"),
     ]
 
     for title, text, path, section_name in ideas:
