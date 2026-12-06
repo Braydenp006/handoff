@@ -5,6 +5,10 @@
 # Reads files and git only, so it stays well under a second: no `handoff
 # status`, no doctor, no quota, no network. The session hook prints it once at
 # startup, which is why it must never wait on anything.
+#
+# It is a snapshot of the moment it runs: the branch, the open and merged work
+# and the files still waiting are as they are now, and the first line says when
+# that moment was.
 
 # PASS when the acceptance starts with PASS, QUOTA when the run stopped on the
 # quota, FAIL otherwise.
@@ -16,6 +20,23 @@ _digest_verdict() {
   else
     printf 'FAIL'
   fi
+}
+
+# A branch name short enough for one line: no handoff/ prefix, 40 chars max.
+_digest_short() {
+  local name="${1:-}"
+  name="${name#handoff/}"
+  if [[ ${#name} -gt 40 ]]; then
+    name="${name:0:39}…"
+  fi
+  printf '%s' "$name"
+}
+
+# Finished means merged into HEAD, or the branch is gone (deleted after a merge
+# or a discard): either way there is nothing left to open, only a mark to give.
+_digest_merged() {
+  git rev-parse --verify --quiet "refs/heads/${1:-}" >/dev/null 2>&1 || return 0
+  git merge-base --is-ancestor "${1:-}" HEAD >/dev/null 2>&1
 }
 
 cmd_digest() {
@@ -42,14 +63,17 @@ cmd_digest() {
   dirty="$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
   sha="$(git log -1 --format=%h 2>/dev/null)"
   subject="$(git log -1 --format=%s 2>/dev/null)"
-  subject="${subject:0:50}"
+  if [[ ${#subject} -gt 50 ]]; then
+    subject="${subject:0:50}"
+    subject="${subject% *}…"
+  fi
   if [[ -n "$sha" ]]; then
     commit="last commit $sha $subject"
   else
     commit="no commits yet"
   fi
-  printf 'digest  %s · %s · %s uncommitted file(s) · %s\n' \
-    "$(basename "$root")" "$branch" "$dirty" "$commit"
+  printf 'digest  %s · %s · %s uncommitted file(s) · %s · as of %s\n' \
+    "$(basename "$root")" "$branch" "$dirty" "$commit" "$(date '+%F %H:%M')"
 
   local have_jq=0
   command -v jq >/dev/null 2>&1 && have_jq=1
@@ -129,56 +153,106 @@ cmd_digest() {
   fi
 
   # --- open: the newest unmarked row of each branch, newest first ---------
+  # A merged branch is not open work: it is finished and only waits for a mark.
   local n=${#r_br[@]} k shown=0
   local -A listed=()
-  for ((k = n - 1; k >= 0 && shown < 8; k--)); do
+  local -a merged_br=()
+  for ((k = n - 1; k >= 0; k--)); do
     branch="${r_br[k]}"
     [[ -n "$branch" ]] || continue
     [[ -n "${listed[$branch]:-}" ]] && continue
     listed[$branch]=1
     [[ -n "${mark_of[$branch]:-}" ]] && continue
-    printf 'open    %s  %s  not marked\n' "$branch" "${r_ver[k]}"
+    if _digest_merged "$branch"; then
+      merged_br+=("$branch")
+      continue
+    fi
+    [[ "$shown" -lt 8 ]] || continue
+    printf 'open    %s  %s  not marked\n' "$(_digest_short "$branch")" "${r_ver[k]}"
     shown=$((shown + 1))
   done
 
-  # --- recent: the last six rows, newest first ----------------------------
-  local ts
-  shown=0
-  for ((k = n - 1; k >= 0 && shown < 6; k--)); do
-    ts="${r_ts[k]:0:16}"
-    ts="${ts/T/ }"
-    printf 'recent  %s  %s  %s  %s steps  %s tok' \
-      "$ts" "${r_br[k]}" "${r_ver[k]}" "${r_steps[k]}" "${r_tok[k]}"
-    [[ -n "${mark_of[${r_br[k]}]:-}" ]] &&
-      printf '  [%s]' "${mark_of[${r_br[k]}]}"
-    printf '\n'
-    shown=$((shown + 1))
+  # --- merged: unmarked work that landed, named so it can be marked -------
+  local m=${#merged_br[@]}
+  if [[ "$m" -gt 0 ]]; then
+    local names="" more="" j
+    for ((j = 0; j < m && j < 3; j++)); do
+      names+="${names:+, }$(_digest_short "${merged_br[j]}")"
+    done
+    [[ "$m" -gt 3 ]] && more=", +$((m - 3)) more"
+    printf 'merged  %s unmarked (merged or deleted): %s%s  run: handoff mark <branch> clean|fixed|rejected "note"\n' \
+      "$m" "$names" "$more"
+  fi
+
+  # --- recent: the last six rows in one line, then the ones that went wrong
+  local ts first last_ts="" runs=0 pass=0 fail=0 quota=0 tok=0 t
+  local from=$((n > 6 ? n - 6 : 0))
+  for ((k = n - 1; k >= from; k--)); do
+    runs=$((runs + 1))
+    case "${r_ver[k]}" in
+    PASS) pass=$((pass + 1)) ;;
+    QUOTA) quota=$((quota + 1)) ;;
+    *) fail=$((fail + 1)) ;;
+    esac
+    [[ "${r_tok[k]}" =~ ^[0-9]+$ ]] && tok=$((tok + r_tok[k]))
+    [[ -n "$last_ts" ]] || last_ts="${r_ts[k]}"
   done
+  if [[ "$runs" -gt 0 ]]; then
+    ts="${last_ts:0:16}"
+    ts="${ts/T/ }"
+    printf 'recent  %s runs, %s PASS %s FAIL %s QUOTA, %s tok, last %s\n' \
+      "$runs" "$pass" "$fail" "$quota" "$tok" "$ts"
+    for ((k = n - 1; k >= from; k--)); do
+      [[ "${r_ver[k]}" == PASS ]] && continue
+      ts="${r_ts[k]:0:16}"
+      ts="${ts/T/ }"
+      printf 'recent  %s  %s  %s  %s steps  %s tok' \
+        "$ts" "$(_digest_short "${r_br[k]}")" "${r_ver[k]}" "${r_steps[k]}" "${r_tok[k]}"
+      [[ -n "${mark_of[${r_br[k]}]:-}" ]] &&
+        printf '  [%s]' "${mark_of[${r_br[k]}]}"
+      printf '\n'
+    done
+  fi
 
   # --- briefs: .handoff/*.md no run has a brief.path for, newest first ----
+  # Only briefs younger than the last run: an older one is history, not a job.
   local -a ran=() pending=()
-  local bp abs md skip j
+  local bp abs md skip j2 newest=0 mine ep
   for bp in "$root"/.handoff/runs/*/brief.path; do
     [[ -f "$bp" ]] || continue
     ran+=("$(head -n 1 "$bp")")
+  done
+  for ((k = 0; k < n; k++)); do
+    [[ -n "${r_ts[k]}" ]] || continue
+    ep="$(date -d "${r_ts[k]}" +%s 2>/dev/null)" || ep=""
+    [[ "$ep" =~ ^[0-9]+$ ]] || continue
+    [[ "$ep" -gt "$newest" ]] && newest=$ep
   done
   while IFS= read -r md; do
     [[ -n "$md" ]] || continue
     abs="$md"
     skip=0
-    for j in "${ran[@]:-}"; do
-      if [[ -n "$j" && "$j" == "$abs" ]]; then
+    for j2 in "${ran[@]:-}"; do
+      if [[ -n "$j2" && "$j2" == "$abs" ]]; then
         skip=1
         break
       fi
     done
     [[ "$skip" -eq 1 ]] && continue
+    if [[ "$newest" -gt 0 ]]; then
+      mine="$(stat -c %Y "$md" 2>/dev/null || stat -f %m "$md" 2>/dev/null)" || mine=""
+      if [[ "$mine" =~ ^[0-9]+$ && "$mine" -le "$newest" ]]; then
+        continue
+      fi
+    fi
     pending+=("$(basename "$md")")
   done < <(ls -t "$root"/.handoff/*.md 2>/dev/null)
   if [[ ${#pending[@]} -gt 0 ]]; then
     local joined
-    joined="$(printf '%s, ' "${pending[@]:0:8}")"
-    printf 'briefs  not run yet: %s\n' "${joined%, }"
+    joined="$(printf '%s, ' "${pending[@]:0:3}")"
+    joined="${joined%, }"
+    [[ ${#pending[@]} -gt 3 ]] && joined+=" (+$((${#pending[@]} - 3)) more)"
+    printf 'briefs  not run yet: %s\n' "$joined"
   fi
   return 0
 }

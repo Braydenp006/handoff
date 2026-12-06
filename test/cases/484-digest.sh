@@ -2,8 +2,9 @@
 # Sourced by test/run.sh after test/lib.sh; see share/tests.md.
 
 # --- Batch: handoff digest says what happened here --------------------------
-# One repo with three runs, one of them marked, and one brief that already ran
-# and one that never did. Nothing here calls a provider: every file is written
+# One repo with three runs, one of them marked, three real branches (two merged,
+# one with a commit main lacks), one brief that already ran, one that never did
+# and one too old to count. Nothing here calls a provider: every file is written
 # by hand, which is also what the digest reads.
 digest_repo="$(new_repo)"
 mkdir -p "$digest_repo/.handoff/runs/handoff_x"
@@ -17,20 +18,38 @@ printf 'timestamp,branch,verdict,note\n2026-01-03T10:00:00Z,handoff/a,clean,\n' 
   >"$digest_repo/.handoff/marks.csv"
 printf 'x\n' >"$digest_repo/.handoff/x.md"
 printf 'y\n' >"$digest_repo/.handoff/y.md"
+printf 'old\n' >"$digest_repo/.handoff/old.md"
+touch -d 2025-12-01 "$digest_repo/.handoff/old.md"
 printf '%s/.handoff/x.md\n' "$digest_repo" \
   >"$digest_repo/.handoff/runs/handoff_x/brief.path"
 
+# Real branches: a and b sit on HEAD, so they are merged; c carries a commit
+# main does not have, so it is open work. The side checkout returns first.
+unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+digest_base="$(git -C "$digest_repo" branch --show-current)"
+git -C "$digest_repo" branch handoff/a
+git -C "$digest_repo" branch handoff/b
+git -C "$digest_repo" checkout -q -b handoff/c
+git -C "$digest_repo" commit -q --allow-empty -m 'c work'
+git -C "$digest_repo" checkout -q "$digest_base"
+
 digest_out="$(cd "$digest_repo" && "$HANDOFF" digest 2>&1)"
 digest_open="$(grep -E '^open ' <<<"$digest_out")"
+digest_recent="$(grep -E '^recent ' <<<"$digest_out")"
 digest_briefs="$(grep -E '^briefs ' <<<"$digest_out")"
 if [[ "$(head -n 1 <<<"$digest_out")" == digest* ]] &&
-  grep -qF 'handoff/b' <<<"$digest_open" &&
-  grep -qF 'handoff/c' <<<"$digest_open" &&
-  ! grep -qF 'handoff/a' <<<"$digest_open" &&
-  grep -qF '[clean]' <<<"$digest_out" &&
-  grep -qF 'QUOTA' <<<"$digest_out" &&
+  grep -qF 'as of ' <<<"$(head -n 1 <<<"$digest_out")" &&
+  grep -qE '^open +c ' <<<"$digest_open" &&
+  ! grep -qE '^open +a ' <<<"$digest_open" &&
+  ! grep -qE '^open +b ' <<<"$digest_open" &&
+  grep -qE '^merged +1 unmarked \(merged or deleted\): b' <<<"$digest_out" &&
+  grep -qF 'recent  3 runs, 1 PASS 1 FAIL 1 QUOTA' <<<"$digest_out" &&
+  grep -qE '^recent .*  c  QUOTA' <<<"$digest_recent" &&
+  grep -qE '^recent .*  b  FAIL' <<<"$digest_recent" &&
+  ! grep -qE '^recent .*  a  ' <<<"$digest_recent" &&
   grep -qF 'not run yet: y.md' <<<"$digest_briefs" &&
-  ! grep -qF 'x.md' <<<"$digest_briefs"; then
+  ! grep -qF 'x.md' <<<"$digest_briefs" &&
+  ! grep -qF 'old.md' <<<"$digest_briefs"; then
   printf 'ok   %s\n' "digest sums up this repo: running, open, recent and never-run briefs"
   PASS=$((PASS + 1))
 else
