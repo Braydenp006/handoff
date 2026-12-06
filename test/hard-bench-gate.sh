@@ -6,7 +6,9 @@
 # 2. meta.json says difficulty "hard", and the brief names its category.
 # 3. The repo has 4+ files and solution.patch changes 2+ of them: one-file
 #    fixes are what easy and medium already cover.
-# 4. naive.patch, the tempting fix, applies and the check STILL fails: the
+# 4. brief.md is a realistic brief: 30 lines at most, with Scope:, Where to look:
+#    and Acceptance: lines, so token cost per fixture matches a real run.
+# 5. naive.patch, the tempting fix, applies and the check STILL fails: the
 #    visible tests alone cannot tell a worker it is done.
 set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,6 +20,12 @@ fail() { echo "hard-bench-gate: $id: $*" >&2; exit 1; }
 [[ "$(jq -r .difficulty "$f/meta.json")" == hard ]] || fail 'meta.json difficulty is not "hard"'
 grep -qiE "^Category: *${id%%/*}\b" "$f/brief.md" || fail "brief.md has no Category: ${id%%/*} line"
 grep -q '{{BENCH}}/check.sh' "$f/brief.md" || fail "brief.md Acceptance must run {{BENCH}}/check.sh"
+# A fixture's brief is what a real one looks like, so token use per fixture
+# compares with the briefs actually sent: short, with the usual lines.
+[[ "$(wc -l <"$f/brief.md")" -le 30 ]] || fail "brief.md is over 30 lines"
+for want in 'Scope:' 'Where to look:' 'Acceptance:'; do
+  grep -q "^$want" "$f/brief.md" || fail "brief.md has no '$want' line, as a real brief does"
+done
 [[ "$(find "$f/repo" -type f | wc -l)" -ge 4 ]] || fail "repo/ has fewer than 4 files"
 [[ "$(grep -c '^diff --git' "$f/solution.patch")" -ge 2 ]] || fail "solution.patch changes fewer than 2 files"
 [[ -f "$f/naive.patch" ]] || fail "naive.patch is missing"

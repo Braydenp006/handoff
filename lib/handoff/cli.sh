@@ -56,6 +56,7 @@ Usage: handoff [tui]                 open the management interface (a terminal)
                       [--repeat N] [--dry-run] [--json]
        handoff briefs [--json]
        handoff digest
+       handoff recommend [--category X] [--json]
        handoff mark <branch> clean|fixed|rejected [note]
        handoff mark --list [--json]
        handoff merge <branch> [--mark clean|fixed [note]] [--force]
@@ -293,6 +294,12 @@ if [[ $# -gt 0 ]]; then
     SUBCOMMAND=digest
     shift
     cmd_digest "$@"
+    exit $?
+    ;;
+  recommend)
+    SUBCOMMAND=recommend
+    shift
+    cmd_recommend "$@"
     exit $?
     ;;
   mark)

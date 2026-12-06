@@ -133,6 +133,11 @@ instead of code — today `handoff review <branch>`, which needs a branch with a
 diff. The CLI and the management interface read the same call, so a fixture added
 to `test/benchmarks/` appears in both.
 
+A fixture's `brief.md` is written like the briefs people actually send (a few files, one
+new test, one acceptance command, under 30 lines), because what a fixture costs in tokens
+is meant to compare with a real run, and the table reports that per fixture. Medium and
+hard fixtures can fail; there are no easy ones.
+
 `benchmark validate` is the check that keeps the fixtures honest, and it asks no
 worker: it copies the fixture's repo to a temp directory, runs `check.sh` (which
 must **fail** — a fixture whose check already passes proves nothing), applies
