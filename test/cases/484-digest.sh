@@ -171,3 +171,26 @@ else
   sed 's/^/    quota: /' <<<"$quota_merged" | head -5
   FAIL=$((FAIL + 1))
 fi
+
+# A run leaves its work uncommitted in a worktree, on a branch that is still an
+# ancestor of HEAD: that work is open, not merged, while the worktree exists.
+wt_repo="$(new_repo)"
+mkdir -p "$wt_repo/.handoff/worktrees/handoff_w"
+cat >"$wt_repo/.handoff/usage.csv" <<'CSV'
+timestamp,branch,acceptance,stop,steps,total_tokens
+2026-01-07T09:00:00Z,handoff/w,PASS 3/3,acceptance,5,500
+CSV
+git -C "$wt_repo" branch handoff/w
+wt_out="$(cd "$wt_repo" && "$HANDOFF" digest 2>&1)"
+rmdir "$wt_repo/.handoff/worktrees/handoff_w"
+gone_out="$(cd "$wt_repo" && "$HANDOFF" digest 2>&1)"
+if grep -qE '^open +w ' <<<"$wt_out" && ! grep -qE '^merged ' <<<"$wt_out" &&
+  grep -qE '^merged +1 unmarked' <<<"$gone_out" && ! grep -qE '^open ' <<<"$gone_out"; then
+  printf 'ok   %s\n' "a branch with a live worktree is open even when it sits inside HEAD"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL %s\n' "a branch with a live worktree is open even when it sits inside HEAD"
+  sed 's/^/    wt:   /' <<<"$wt_out" | head -6
+  sed 's/^/    gone: /' <<<"$gone_out" | head -6
+  FAIL=$((FAIL + 1))
+fi

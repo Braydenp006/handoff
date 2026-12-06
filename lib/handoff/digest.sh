@@ -32,11 +32,15 @@ _digest_short() {
   printf '%s' "$name"
 }
 
-# Finished means merged into HEAD, or the branch is gone (deleted after a merge
-# or a discard): either way there is nothing left to open, only a mark to give.
+# Finished: the branch is gone, or it has no worktree left and sits inside HEAD.
+# A run leaves its work uncommitted in .handoff/worktrees/<branch>, so a branch
+# can be an ancestor of HEAD while its work was never merged: a live worktree
+# means the work still waits for you.
 _digest_merged() {
-  git rev-parse --verify --quiet "refs/heads/${1:-}" >/dev/null 2>&1 || return 0
-  git merge-base --is-ancestor "${1:-}" HEAD >/dev/null 2>&1
+  local branch="${1:-}" root="${2:-}"
+  git rev-parse --verify --quiet "refs/heads/$branch" >/dev/null 2>&1 || return 0
+  [[ -d "$root/.handoff/worktrees/${branch//\//_}" ]] && return 1
+  git merge-base --is-ancestor "$branch" HEAD >/dev/null 2>&1
 }
 
 # The names under `## God Nodes` in the graph report, first four, as one list.
@@ -234,7 +238,7 @@ cmd_digest() {
     [[ -n "${listed[$branch]:-}" ]] && continue
     listed[$branch]=1
     [[ -n "${mark_of[$branch]:-}" ]] && continue
-    if _digest_merged "$branch"; then
+    if _digest_merged "$branch" "$root"; then
       merged_br+=("$branch")
       merged_ver+=("${r_ver[k]}")
       continue
