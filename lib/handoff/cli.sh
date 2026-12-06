@@ -55,8 +55,11 @@ Usage: handoff [tui]                 open the management interface (a terminal)
        handoff benchmark try <category/name> [--workers a,b] [--models x,y]
                       [--repeat N] [--dry-run] [--json]
        handoff briefs [--json]
+       handoff digest
        handoff mark <branch> clean|fixed|rejected [note]
        handoff mark --list [--json]
+       handoff merge <branch> [--mark clean|fixed [note]] [--force]
+       handoff wait [branch…] [--timeout S]
        handoff config [<action>]      read or edit .handoff.json
        handoff report [--json] [--since DATE] [--fails] [--top N]
        handoff doctor [--json]
@@ -188,6 +191,13 @@ Subcommands:
   prune                 remove the handoff worktrees whose work is committed.
                         A worktree with uncommitted changes is kept unless
                         --force says otherwise.
+  wait                  block until the runs going in this repo end, then one
+                        line per branch from its newest run: PASS, FAIL, QUOTA,
+                        STOP <stop>, the steps and the tokens. No branch waits
+                        for every run alive now; naming branches waits for those
+                        (one that is not running is already done). --timeout S
+                        (default 3600) gives up with exit 4. Exit 0 only when
+                        every line is PASS, 2 otherwise.
   config                read or edit .handoff.json (the TUI's worker screen
                         calls this; nothing else writes the config):
                           handoff config                    show it
@@ -277,16 +287,34 @@ if [[ $# -gt 0 ]]; then
     cmd_briefs "$@"
     exit $?
     ;;
+  digest)
+    SUBCOMMAND=digest
+    shift
+    cmd_digest "$@"
+    exit $?
+    ;;
   mark)
     SUBCOMMAND=mark
     shift
     cmd_mark "$@"
     exit $?
     ;;
+  merge)
+    SUBCOMMAND=merge
+    shift
+    cmd_merge "$@"
+    exit $?
+    ;;
   review)
     SUBCOMMAND=review
     shift
     cmd_review "$@"
+    exit $?
+    ;;
+  wait)
+    SUBCOMMAND=wait
+    shift
+    cmd_wait "$@"
     exit $?
     ;;
   prune)

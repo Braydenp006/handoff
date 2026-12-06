@@ -505,6 +505,12 @@ fi
 # collide. A revision reuses the same directory, which still holds the previous
 # round's uncommitted changes.
 mkdir -p "$RUN_DIR"
+# The two inputs a later `handoff merge` needs are the brief and the acceptance
+# that was actually used, which --accept can override; neither is rebuilt.
+if [[ "$DRY_RUN" -eq 0 ]]; then
+  printf '%s\n' "$(realpath "$TASK_FILE")" >"$RUN_DIR/brief.path"
+  printf '%s\n' "$ACCEPT" >"$RUN_DIR/accept.cmd"
+fi
 if [[ "$REVISION" -eq 0 ]]; then
   mkdir -p "$WORKTREE_ROOT"
   if ! git worktree add -b "$BRANCH" "$WT_PATH" "$BASE_SHA" >/dev/null 2>"$ART/worktree.err"; then

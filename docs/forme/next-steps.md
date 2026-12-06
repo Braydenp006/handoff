@@ -49,3 +49,22 @@ What the 2026-12-05 sessions still did in Claude's own context, by cost:
 
 Track each one's effect the same way as everything else: the run log, and the
 tokens Claude did not spend.
+
+## 3. Repo reconnaissance: use graphify, don't build a map
+
+The reconnaissance idea in automation.md §3.1 splits in two:
+
+- **Structure** (layout, languages, what defines and calls what): graphify
+  already builds this from the code alone, with no model and no tokens, and
+  `graphify --watch` keeps it current the same way. `graphify query "<question>"
+  --budget 1500` answers "where is X / what calls Y" inside a token cap, which is
+  the expensive part of writing a brief's `Where to look:`. Only its docs and
+  papers pass costs tokens (Gemini with an API key, else the host agent), so run
+  it on code.
+- **What changes by the minute** (git state, open runs, verdicts, briefs not yet
+  run): `handoff digest`, shown at session start per repo.
+
+So handoff builds no map of its own. Left to do: when `graphify-out/graph.json`
+exists, the brief skill says to query it before reading files, and the digest
+says the graph is there and how fresh it is. Check first whether graphify keeps
+line numbers per node: a brief needs them.

@@ -1,0 +1,154 @@
+# merge: land a run's diff in the main tree.
+#
+#   handoff merge <branch> [--mark clean|fixed [note...]] [--force]
+#
+# A run works in its own worktree and leaves the work uncommitted there (unless
+# it was run with --commit). This applies that work to the tree you are standing
+# in, copies the files git does not track yet, and re-runs the acceptance the run
+# recorded, so what lands here is what the run proved. Nothing is committed: the
+# result is a normal dirty tree you can read, fix, or git checkout.
+
+cmd_merge() {
+  local branch="" verdict="" force=0
+  local note=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --force) force=1 ;;
+    --mark)
+      shift
+      if [[ $# -gt 0 ]]; then
+        verdict="$1"
+        shift
+      fi
+      while [[ $# -gt 0 && "$1" != -* ]]; do
+        note+=("$1")
+        shift
+      done
+      continue
+      ;;
+    help | --help | -h)
+      usage
+      return 0
+      ;;
+    -*)
+      printf 'error: unknown option: %s\n' "$1" >&2
+      return 3
+      ;;
+    *)
+      if [[ -n "$branch" ]]; then
+        printf 'error: unexpected argument: %s\n' "$1" >&2
+        return 3
+      fi
+      branch="$1"
+      ;;
+    esac
+    shift
+  done
+  if [[ -z "$branch" ]]; then
+    printf 'error: merge needs a branch\n' >&2
+    return 3
+  fi
+
+  local root bkey wt rundir
+  root="$(git rev-parse --show-toplevel)"
+  bkey="${branch//\//_}" # the branch with / as _, as the run named its artifacts
+  wt="$root/.handoff/worktrees/$bkey"
+  rundir="$root/.handoff/runs/$bkey"
+  if [[ ! -d "$wt" ]]; then
+    printf 'error: no worktree for branch: %s\n' "$branch" >&2
+    return 3
+  fi
+
+  # The gate is the run's own verdict, read from its newest usage row. Columns
+  # move as the ledger grows, so the acceptance column is found by name.
+  local csv="$root/.handoff/usage.csv" value=""
+  if [[ -f "$csv" ]]; then
+    value="$(awk -F, -v b="$branch" '
+      NR == 1 {
+        for (i = 1; i <= NF; i++) {
+          if ($i == "branch") c = i
+          if ($i == "acceptance") a = i
+        }
+        next
+      }
+      c && a && $c == b { v = $a }
+      END { if (v != "") print v }
+    ' "$csv")"
+  fi
+  if [[ "$value" != PASS* ]]; then
+    if [[ "$force" -eq 0 ]]; then
+      printf 'error: %s did not pass its acceptance (%s); --force merges it anyway\n' \
+        "$branch" "${value:-no usage row}" >&2
+      return 3
+    fi
+  fi
+
+  # The files git does not track are the ones a patch cannot carry. A path that
+  # is already here with other content would be overwritten, so every one of
+  # them is checked before anything is applied.
+  local untracked=() path
+  while IFS= read -r path; do
+    [[ -n "$path" ]] && untracked+=("$path")
+  done < <(git -C "$wt" ls-files --others --exclude-standard)
+  for path in "${untracked[@]+"${untracked[@]}"}"; do
+    [[ -e "$root/$path" ]] || continue
+    cmp -s "$wt/$path" "$root/$path" && continue
+    printf 'error: %s exists in the main tree\n' "$path" >&2
+    return 1
+  done
+
+  # Against the run's base, not the worktree's HEAD: a run made with --commit
+  # has its work in commits there, and HEAD would show nothing.
+  local base out
+  base="$(cat "$rundir/base" 2>/dev/null)"
+  [[ -n "$base" ]] || base=HEAD
+  if ! out="$(git -C "$wt" diff --binary "$base" | git -C "$root" apply -3 2>&1)"; then
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  for path in "${untracked[@]+"${untracked[@]}"}"; do
+    mkdir -p "$(dirname "$root/$path")"
+    cp "$wt/$path" "$root/$path"
+  done
+
+  # The acceptance is re-run here, not trusted: the diff landed on a different
+  # tree, so passing there is evidence, not proof.
+  local accepted="PASS"
+  if [[ -s "$rundir/accept.cmd" ]]; then
+    local log rc=0
+    log="$(mktemp)"
+    (cd "$root" && bash -o pipefail -c "$(cat "$rundir/accept.cmd")") >"$log" 2>&1 || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+      tail -15 "$log"
+      rm -f "$log"
+      printf 'error: acceptance failed; the change stays applied; fix it or git checkout the files\n' >&2
+      return 2
+    fi
+    rm -f "$log"
+  else
+    accepted="not recorded"
+    printf 'note: no acceptance recorded for this run\n' >&2
+  fi
+
+  local files=0 added=0 removed=0 a b _
+  while read -r a b _; do
+    [[ -n "${a:-}" ]] || continue
+    [[ "$a" == "-" ]] && a=0
+    [[ "$b" == "-" ]] && b=0
+    files=$((files + 1))
+    added=$((added + a))
+    removed=$((removed + b))
+  done < <(git -C "$wt" diff --numstat "$base")
+
+  local marked=""
+  if [[ -n "$verdict" ]]; then
+    # cmd_mark is the one writer of marks.csv, so its own line is dropped to
+    # keep this command's report to a single line.
+    cmd_mark "$branch" "$verdict" "${note[@]+"${note[@]}"}" >/dev/null || return $?
+    marked=", marked $verdict"
+  fi
+
+  printf 'merged %s: %s file(s) +%s -%s, %s new, acceptance %s%s\n' \
+    "$branch" "$files" "$added" "$removed" "${#untracked[@]}" "$accepted" "$marked"
+  return 0
+}

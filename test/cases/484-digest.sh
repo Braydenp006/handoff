@@ -1,0 +1,71 @@
+# shellcheck shell=bash
+# Sourced by test/run.sh after test/lib.sh; see share/tests.md.
+
+# --- Batch: handoff digest says what happened here --------------------------
+# One repo with three runs, one of them marked, and one brief that already ran
+# and one that never did. Nothing here calls a provider: every file is written
+# by hand, which is also what the digest reads.
+digest_repo="$(new_repo)"
+mkdir -p "$digest_repo/.handoff/runs/handoff_x"
+cat >"$digest_repo/.handoff/usage.csv" <<'CSV'
+timestamp,branch,acceptance,stop,steps,total_tokens
+2026-01-01T09:00:00Z,handoff/a,PASS 3/3,acceptance,12,1000
+2026-01-02T09:00:00Z,handoff/b,FAIL 1/3,acceptance,9,900
+2026-01-03T09:00:00Z,handoff/c,PASS 2/3,quota_limit,4,400
+CSV
+printf 'timestamp,branch,verdict,note\n2026-01-03T10:00:00Z,handoff/a,clean,\n' \
+  >"$digest_repo/.handoff/marks.csv"
+printf 'x\n' >"$digest_repo/.handoff/x.md"
+printf 'y\n' >"$digest_repo/.handoff/y.md"
+printf '%s/.handoff/x.md\n' "$digest_repo" \
+  >"$digest_repo/.handoff/runs/handoff_x/brief.path"
+
+digest_out="$(cd "$digest_repo" && "$HANDOFF" digest 2>&1)"
+digest_open="$(grep -E '^open ' <<<"$digest_out")"
+digest_briefs="$(grep -E '^briefs ' <<<"$digest_out")"
+if [[ "$(head -n 1 <<<"$digest_out")" == digest* ]] &&
+  grep -qF 'handoff/b' <<<"$digest_open" &&
+  grep -qF 'handoff/c' <<<"$digest_open" &&
+  ! grep -qF 'handoff/a' <<<"$digest_open" &&
+  grep -qF '[clean]' <<<"$digest_out" &&
+  grep -qF 'QUOTA' <<<"$digest_out" &&
+  grep -qF 'not run yet: y.md' <<<"$digest_briefs" &&
+  ! grep -qF 'x.md' <<<"$digest_briefs"; then
+  printf 'ok   %s\n' "digest sums up this repo: running, open, recent and never-run briefs"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL %s\n' "digest sums up this repo: running, open, recent and never-run briefs"
+  sed 's/^/    /' <<<"$digest_out" | head -20
+  FAIL=$((FAIL + 1))
+fi
+
+# A repo with no usage.csv has no history yet, and says so in one line.
+no_run_out="$(cd "$(new_repo)" && "$HANDOFF" digest 2>&1)"
+if grep -qxF 'no runs yet' <<<"$no_run_out"; then
+  printf 'ok   %s\n' "a repo with no runs says no runs yet"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL %s\n' "a repo with no runs says no runs yet"
+  sed 's/^/    /' <<<"$no_run_out" | head -10
+  FAIL=$((FAIL + 1))
+fi
+
+# SessionStart prints the digest after the hint, and session.hint off turns
+# both off: the machine config below is the test's own.
+digest_hook="$(dirname "$HANDOFF")/handoff-session-hint"
+digest_cfg="$digest_repo/cfg-home"
+hint_on="$(cd "$digest_repo" && XDG_CONFIG_HOME="$digest_cfg" "$digest_hook" 2>&1)"
+(cd "$digest_repo" && XDG_CONFIG_HOME="$digest_cfg" \
+  "$HANDOFF" config --user set session.hint false >/dev/null 2>&1) || true
+hint_off="$(cd "$digest_repo" && XDG_CONFIG_HOME="$digest_cfg" "$digest_hook" 2>&1)"
+if grep -qF 'handoff digest' <<<"$hint_on" &&
+  grep -qE '^    digest ' <<<"$hint_on" &&
+  [[ -z "$hint_off" ]]; then
+  printf 'ok   %s\n' "the session hook prints the digest, and stays off with session.hint"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL %s\n' "the session hook prints the digest, and stays off with session.hint"
+  sed 's/^/    on:  /' <<<"$hint_on" | head -20
+  sed 's/^/    off: /' <<<"$hint_off" | head -10
+  FAIL=$((FAIL + 1))
+fi

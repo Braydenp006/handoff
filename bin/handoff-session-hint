@@ -35,4 +35,16 @@ if [[ ! -f "$top/.handoff.json" ]]; then
   starter config; run it only once the user agrees.
 TEXT
 fi
+
+# What this repo already went through before the session, in one block: the
+# digest reads files only, so a 2s cap is a guard against a sick disk, not a
+# wait. No runs here means nothing to say.
+if [[ -n "${top:-}" && -f "$top/.handoff/usage.csv" ]]; then
+  here="$(dirname "$(readlink -f "$0")")"
+  digest="$(timeout 2 "$here/handoff" digest 2>/dev/null)" || exit 0
+  if [[ -n "$digest" ]]; then
+    printf -- '- What happened in this repo before this session (handoff digest):\n'
+    printf '%s\n' "$digest" | sed 's/^/    /'
+  fi
+fi
 exit 0
