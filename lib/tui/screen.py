@@ -6,7 +6,7 @@ import os
 import threading
 import time
 
-from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_ON, S_OVER, S_PICK, S_STRONG, S_TIGHT, S_WARN, S_WORSE, clip, plain
+from .style import MARKS, PALETTES, S_BAD, S_DIM, S_HEAD, S_OK, S_ON, S_OVER, S_PICK, S_STRONG, S_TIGHT, S_WARN, S_WORSE, clip, plain
 from .core import brief_candidates, handoff, handoff_live, plan, status
 from .quota import QUOTA_REFRESH_S
 from .run import (bench_runs, busy_label, default_command, load_defaults,
@@ -181,6 +181,17 @@ class Screen:
                 curses.use_default_colors()
             except curses.error:
                 pass
+            # A named palette owns the whole screen: a background too, which no
+            # other theme sets. Without 256 colours the numbers mean nothing, so
+            # it falls back to the terminal's own colours like the rest.
+            palette = None
+            if getattr(curses, "COLORS", 0) >= 256:
+                palette = PALETTES.get(theme)
+            if palette is None:
+                try:
+                    self.stdscr.bkgd(" ", 0)
+                except curses.error:
+                    pass
             if os.environ.get("NO_COLOR") or theme == "mono":
                 return style
             slots = {"head": (1, curses.COLOR_CYAN), "ok": (2, curses.COLOR_GREEN),
@@ -221,10 +232,33 @@ class Screen:
                     slots["bad"] = (3, 196)
                     slots["warn"] = (4, 226)
                     slots["strong"] = (5, 201)
+            if palette is not None:
+                ground = palette["bg"] if palette["bg"] is not None else -1
+                ink = palette["fg"] if palette["fg"] is not None else -1
+                # The banner is background = bg or 16, on the palette's ok/bad.
+                bar = palette["bg"] if palette["bg"] is not None else 16
+                slots = {
+                    "head": (1, palette["head"], ground),
+                    "ok": (2, palette["ok"], ground),
+                    "bad": (3, palette["bad"], ground),
+                    "warn": (4, palette["warn"], ground),
+                    "strong": (5, palette["strong"], ground),
+                    # The pace bands are 256-colour anyway: keep their shades.
+                    "tight": (6, 118, ground), "on": (7, 226, ground),
+                    "over": (8, 214, ground), "worse": (9, 196, ground),
+                    "banner_on": (10, bar, palette["ok"]),
+                    "banner_off": (11, bar, palette["bad"]),
+                    # Not a mark: the ground the whole screen is painted on.
+                    "text": (12, ink, ground)}
             for name, (slot, color, *bg) in slots.items():
                 try:
                     curses.init_pair(slot, color, bg[0] if bg else -1)
                     style[name] = curses.color_pair(slot)
+                except curses.error:
+                    pass
+            if palette is not None:
+                try:
+                    self.stdscr.bkgd(" ", curses.color_pair(12))
                 except curses.error:
                     pass
         except curses.error:
@@ -284,7 +318,13 @@ class Screen:
         screen.erase()
         doc = self.state["doc"]
         run = self.state["run"]
-        theme = (doc or {}).get("theme") or "default"
+        setup = self.state.get("setup")
+        if setup is not None:
+            # On Settings the row under the cursor is a live preview: moving down
+            # the list repaints the screen before space picks anything.
+            theme = setup.preview_theme()
+        else:
+            theme = (doc or {}).get("theme") or "default"
         if self.state.get("style") is None or theme != self.state.get("theme_applied"):
             # A theme changed in the setup screen or by `handoff config` lands on
             # the next frame, without restarting the screen.
@@ -348,9 +388,18 @@ class Screen:
             # than one that says how much is left.
             body = setup.lines(block, room=max(6, height - 3))[: max(1, height - 3)]
             top = max(1, (height - len(body)) // 2)
+            # Where the form was put, so a click on the screen finds the line and
+            # the column the form itself drew there.
+            self.state["setup_origin"] = (top, left)
+            hover = self.state.get("setup_hover")
             for i, line in enumerate(body):
                 mark = line[0] if line[:1] in MARKS else ""
-                self.put(top + i, left, plain(line), block, attr_for(mark))
+                attr = attr_for(mark)
+                # Hovering has to look like what clicking does: only a row a
+                # click would pick is underlined.
+                if i in setup.hits and i == hover:
+                    attr |= curses.A_UNDERLINE
+                self.put(top + i, left, plain(line), block, attr)
         elif doc is None:
             if self.state.get("loading"):
                 self.put(2, 2, "reading status…", cols, curses.A_DIM)
@@ -1290,6 +1339,25 @@ class Screen:
             if self.state.get("quit"):
                 return
             if self.state.get("setup") is not None:
+                if key == curses.KEY_MOUSE:
+                    # The wheel moves the form's cursor, a click picks a stage
+                    # or a row, and a motion says which line the pointer is
+                    # over, so that line is underlined on the next frame.
+                    try:
+                        _id, x, y, _z, bstate = curses.getmouse()
+                    except curses.error:
+                        continue
+                    setup = self.state["setup"]
+                    top, left = self.state.get("setup_origin") or (0, 0)
+                    line, col = y - top, x - left
+                    if bstate & curses.BUTTON4_PRESSED:
+                        setup.wheel(-1)
+                    elif bstate & getattr(curses, "BUTTON5_PRESSED", 0x200000):
+                        setup.wheel(1)
+                    elif mouse.clicked(bstate, curses):
+                        setup.click(line, col)
+                    self.state["setup_hover"] = line
+                    continue
                 self.setup_keys(key)
                 if self.state.get("quit"):
                     # The wizard was the whole job (--setup): leave now, rather

@@ -842,6 +842,42 @@ def view_planned(doc, state=None, width=100):
                       "choosing them at merge; worth building only if that manual choice starts "
                       "missing breakages.",
          "possibleoptimizations.md", "Other parked items"),
+        ("model workers", "partly built: a worker is a CLI adapter in share/workers/, so only "
+                          "agents run today; left: a model-worker adapter through OmniRoute's "
+                          "OpenAI-compatible API, with provider/model choice, catalog and "
+                          "capability discovery, usage and cost, fallback, and providers kept "
+                          "apart from worker adapters so each kind is benchmarked on its own.",
+         "omniroute.md", "New model workers"),
+        ("recon", "one deterministic look at the repo that Claude can read instead of exploring: "
+                  "git status and recent commits, modified and untracked files, layout, "
+                  "languages and frameworks, the test and build commands, out as a short "
+                  "context report.",
+         "automation.md", "3.1 Repository Reconnaissance"),
+        ("context snap", "partly built: the run history holds what each assignment did and "
+                         "cost; left: a compact project and session snapshot Claude can ask "
+                         "for \— past assignments, failed attempts, test results, decisions "
+                         "\— instead of opening the same repository files again.",
+         "automation.md", "3.5 Context and Session Management"),
+        ("opencode use", "partly built: quota stops and the usage lines come from our own runs; "
+                         "left: `opencode stats --days 0 --json` summed over the free models, "
+                         "with an explicitly rough remaining estimate, time to exhaustion and "
+                         "the 00:15 UTC reset countdown, labelled this device only.",
+         "opencodeusage.md", "Estimation logic"),
+        ("free tier", "partly built: any model works as a worker once its adapter file exists; "
+                      "left: the four free models added as a separate experimental tier and run "
+                      "on the same tasks against DeepSeek 1017 as the baseline, so a free model "
+                      "is promoted on passes and not on price.",
+         "opencode.md", "2. Initial Worker Architecture"),
+        ("scope drift", "partly built: preflight warns about a brief with no `Read only:` line and "
+                        "the run keeps its diff; left: verification that names the files a worker "
+                        "changed outside the brief's `Scope:`, next to structured check results "
+                        "rather than a wall of terminal output.",
+         "automation.md", "3.2 Automated Verification"),
+        ("new metrics", "partly built: suites and the global stats count passes, cost, time and "
+                        "tokens saved; left: per-worker regression rate, false-positive rate from "
+                        "`handoff review stats`, and the human intervention a run needed, so "
+                        "automation is judged on quality as well as on tokens.",
+         "automation.md", "7. New Benchmark Metrics"),
     ]
 
     for title, text, path, section_name in ideas:

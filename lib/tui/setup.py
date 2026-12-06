@@ -111,6 +111,13 @@ class Setup:
         self.shape = None         # what the cursor rows were built from
         self.typing = None        # {"worker": name, "text": "..."} while a box is open
         self.rows = []            # the flattened list the cursor moves over
+        # What the mouse needs: the stage line the cursor row is drawn on, the
+        # stage line each row is drawn on, the output line a click picks, and
+        # where each tab sits on the tab line.
+        self.cursor_line = 0
+        self.row_line = {}
+        self.hits = {}
+        self.tab_spans = []
         self.retry()
 
     # --- the model catalogues ------------------------------------------------
@@ -247,6 +254,17 @@ class Setup:
             return [("theme", name, "") for name, _what in THEMES]
         return []
 
+    def preview_theme(self):
+        """The theme the screen should paint with right now.
+
+        On Settings the cursor row is a preview, so the palette changes as the
+        cursor moves and space is what keeps it; any other stage shows the theme
+        the plan has already chosen.
+        """
+        if STAGES[self.stage] == "Settings" and 0 <= self.index < len(self.rows):
+            return self.rows[self.index][1]
+        return self.facts.get("theme") or "default"
+
     def retry(self, keep=False):
         """Rebuild the cursor rows, staying on the same line when it survived."""
         before = None
@@ -288,6 +306,34 @@ class Setup:
             else:
                 self.start_models()
         self.retry()
+
+    # --- the mouse -----------------------------------------------------------
+
+    def click(self, line, col):
+        """A click at a screen line and column of the last frame.
+
+        Line 1 is the tab row, and the tab under the column is the stage; any
+        other line a row was drawn on puts the cursor on that row. Returns True
+        when the frame has something new to draw.
+        """
+        if line == 1:
+            for x0, x1, stage in self.tab_spans:
+                if x0 <= col < x1:
+                    self.go(stage)
+                    return True
+            return False
+        if line in self.hits:
+            self.index = self.hits[line]
+            self.message = ""
+            return True
+        return False
+
+    def wheel(self, step):
+        """The wheel moves the cursor, one notch at a time, inside the rows."""
+        if not self.rows:
+            return False
+        self.index = max(0, min(self.index + step, len(self.rows) - 1))
+        return True
 
     # --- keys ----------------------------------------------------------------
 
@@ -535,15 +581,35 @@ class Setup:
         for i, name in enumerate(STAGES):
             tabs.append(f" {i + 1} {name} " if i == self.stage else f"  {name}  ")
         out.append(S_HEAD + "  SETUP " + " ".join(tabs))
+        # The tabs a click can pick: "  SETUP " is eight columns, then each tab
+        # text and the one space that separates it from the next.
+        self.tab_spans = []
+        x = 8
+        for i, tab in enumerate(tabs):
+            self.tab_spans.append((x, x + len(tab), i))
+            x += len(tab) + 1
 
         stage = STAGES[self.stage]
+        self.row_line = {}
         body = getattr(self, f"stage_{stage.lower()}", None)
         stage_lines = body(width) if body else []
-        cursor = getattr(self, "cursor_line", 0)
+        cursor = self.cursor_line
+        start = 0
         if room:
             # head(2) + the blank under it + the blank above the count + the
             # count + the hint
-            stage_lines = self.window(stage_lines, cursor, room - 6)
+            stage_lines, start = self.window(stage_lines, cursor, room - 6)
+        # Which output line a click picks which row on: out is the blank, the
+        # tab line and one blank, so the first stage line is line 3.
+        self.hits = {}
+        for at, row in self.row_line.items():
+            rel = at - start
+            if not 0 <= rel < len(stage_lines):
+                continue
+            if "line(s) above" in stage_lines[rel] or "line(s) below" in stage_lines[rel]:
+                # The window's own count of what is off screen: no row is there.
+                continue
+            self.hits[3 + rel] = row
         out += [""] + stage_lines
         out.append("")
 
@@ -557,9 +623,9 @@ class Setup:
 
     @staticmethod
     def window(body, cursor, room):
-        """The slice of `body` that holds the cursor, and how much is left over."""
+        """The slice of `body` that holds the cursor, and where it starts."""
         if room <= 0 or len(body) <= room:
-            return body
+            return body, 0
         cursor = max(0, min(cursor, len(body) - 1))
         above = cursor >= room - 1
         below = len(body) - cursor > room
@@ -570,7 +636,7 @@ class Setup:
             out[0] = S_DIM + f"    … {start} line(s) above"
         if start + room < len(body):
             out[-1] = S_DIM + f"    … {len(body) - start - room} line(s) below"
-        return out
+        return out, start
 
     def hint(self):
         stage = STAGES[self.stage]
@@ -659,6 +725,7 @@ class Setup:
             return [S_WARN + "    no adapter files found in share/workers/"]
         # header and rule come first, so the selected row is that much lower.
         self.cursor_line = 2 + self.index
+        self.row_line = {2 + i: i for i in range(len(self.order))}
         return table(["worker", "use", "on PATH", "model", "what it says about itself"],
                      rows, aligns="lllll", width=width)
 
@@ -676,6 +743,9 @@ class Setup:
                 # cursor actually lands on — including the first line of a block
                 # of instructions, which is several lines tall.
                 self.cursor_line = len(out)
+            if row_kind != "waiting":
+                # A waiting row draws nothing: its first line is the next row's.
+                self.row_line[len(out)] = i
             if row_kind == "worker":
                 entry = self.catalogue(row_name) if row_name in self.models else {}
                 source = entry.get("source") or ("asking" if row_name in self.asking else "")
@@ -733,6 +803,7 @@ class Setup:
                          [(f"{mark_tri()} {label}" if here else f"   {label}"),
                           clip(str(value), 40)]))
         self.cursor_line = 2 + self.index
+        self.row_line = {2 + i: i for i in range(len(rows))}
         out = table(["setting", "value"], rows, aligns="ll", width=width)
         # What the highlighted setting does, in one line: a table of key names is
         # not a question a person can answer.
@@ -758,6 +829,7 @@ class Setup:
                 label += " (chosen)"
             rows.append((S_PICK if here else S_DIM, [label, clip(what, 60)]))
         self.cursor_line = 2 + self.index
+        self.row_line = {2 + i: i for i in range(len(rows))}
         return table(["theme", "what it looks like"], rows, aligns="ll", width=width)
 
     def _field_at_cursor(self):

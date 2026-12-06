@@ -458,14 +458,14 @@ cmd_config() {
         echo "error: ui.theme is a setting for this machine; add --user" >&2
         exit 3
       }
-      case "$value" in
-      default | high-contrast | colour-blind | mono)
-        write_cfg --arg v "$value" '.ui = ((.ui // {}) + {theme: $v})' ;;
-      *)
-        echo "error: ui.theme takes default, high-contrast, colour-blind or mono, got: $value" >&2
+      # The names live in the interface (lib/tui/style.py THEMES); it draws an
+      # unknown one as default, so this only refuses what cannot be a name.
+      [[ "$value" =~ ^[a-z0-9][a-z0-9-]*$ ]] || {
+        echo "error: ui.theme takes a theme name such as default, gruvbox-dark or mono, got: $value" >&2
         exit 3
-        ;;
-      esac
+      }
+      write_cfg --arg v "$value" '.ui = ((.ui // {}) + {theme: $v})'
+
       ;;
     models.presets)
       # The pinned list the picker shows: comma-separated, each entry a bare
@@ -614,7 +614,7 @@ cmd_config() {
       echo "             models.free_only (true or false), models.presets" >&2
       echo "               (worker or worker:model, comma separated)," >&2
       echo "             setup.completed_at (--user), session.hint (--user, true or false)," >&2
-      echo "             ui.theme (--user: default, high-contrast, colour-blind, mono)," >&2
+      echo "             ui.theme (--user: a theme name, see the setup screen)," >&2
       echo "             prices.<model>.{in,out,cache_read} (--user, usd per Mtok)," >&2
       echo "             currency.code, currency.per_usd (--user)," >&2
       echo "             credits.<worker|provider>.{monthly_usd,used_usd,reset_day,note}" >&2

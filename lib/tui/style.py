@@ -35,7 +35,52 @@ THEMES = (
     ("high-contrast", "brighter colours, for a dim screen or a projector"),
     ("colour-blind", "blue for ok and orange for bad, never red against green"),
     ("mono", "no colour at all; the layout carries the meaning"),
+    # Named palettes: a background, a foreground and the semantic colours, from
+    # editors people already look at all day. See PALETTES for the numbers.
+    ("tokyo-night", "cool blue night; soft cyan headings on a dark ground"),
+    ("gruvbox-dark", "warm retro dark; aqua headings, amber warnings on dark brown"),
+    ("gruvbox-light", "warm retro light; deep blue headings on cream"),
+    ("dracula", "purple night; cyan headings, pink highlights on dark grey"),
+    ("nord", "arctic blue-grey; frost-blue headings on a slate ground"),
+    ("solarized-dark", "low-glare dark; blue headings on a near-black ground"),
+    ("solarized-light", "low-glare light; blue headings on cream"),
+    ("catppuccin-mocha", "soft pastel dark; blue headings, mauve highlights"),
+    ("catppuccin-latte", "soft pastel light; blue headings on near-white"),
+    ("monokai", "saturated dark; cyan headings, lime ok, hot pink bad on charcoal"),
+    ("one-dark", "Atom's dark; muted blue headings on a grey ground"),
+    ("fruit-salad", "the terminal's own background; pink, lime, orange, banana, grape"),
 )
+
+
+# The named themes, as xterm-256 indexes: background, foreground, heading, ok,
+# bad, warn, strong. bg and fg are None where the terminal's own colour is the
+# answer — "fruit-salad" is the one that keeps whatever ground the terminal has.
+PALETTES = {
+    "tokyo-night": {"bg": 234, "fg": 189, "head": 111, "ok": 149,
+                    "bad": 204, "warn": 179, "strong": 141},
+    "gruvbox-dark": {"bg": 235, "fg": 223, "head": 109, "ok": 142,
+                     "bad": 167, "warn": 214, "strong": 175},
+    "gruvbox-light": {"bg": 229, "fg": 237, "head": 24, "ok": 100,
+                      "bad": 88, "warn": 136, "strong": 96},
+    "dracula": {"bg": 236, "fg": 255, "head": 117, "ok": 84,
+                "bad": 203, "warn": 228, "strong": 212},
+    "nord": {"bg": 236, "fg": 253, "head": 110, "ok": 144,
+             "bad": 131, "warn": 222, "strong": 139},
+    "solarized-dark": {"bg": 234, "fg": 244, "head": 33, "ok": 64,
+                       "bad": 160, "warn": 136, "strong": 125},
+    "solarized-light": {"bg": 230, "fg": 240, "head": 33, "ok": 64,
+                        "bad": 160, "warn": 136, "strong": 125},
+    "catppuccin-mocha": {"bg": 234, "fg": 189, "head": 111, "ok": 151,
+                         "bad": 211, "warn": 223, "strong": 183},
+    "catppuccin-latte": {"bg": 255, "fg": 240, "head": 27, "ok": 70,
+                         "bad": 161, "warn": 172, "strong": 98},
+    "monokai": {"bg": 235, "fg": 231, "head": 81, "ok": 148,
+                "bad": 197, "warn": 186, "strong": 141},
+    "one-dark": {"bg": 235, "fg": 249, "head": 75, "ok": 114,
+                 "bad": 204, "warn": 180, "strong": 176},
+    "fruit-salad": {"bg": None, "fg": None, "head": 213, "ok": 118,
+                    "bad": 202, "warn": 226, "strong": 135},
+}
 
 
 # Colour by pace band, not by what is left: which of the two matters depends on
