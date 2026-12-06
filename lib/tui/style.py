@@ -28,6 +28,16 @@ MARKS = (S_HEAD, S_OK, S_BAD, S_WARN, S_DIM, S_STRONG,
          S_TIGHT, S_ON, S_OVER, S_WORSE, S_PICK)
 
 
+# The colour themes, as the setup screen offers them: name, then the one line
+# that says what choosing it does to the screen.
+THEMES = (
+    ("default", "the terminal's own colours: cyan headings, green ok, red bad"),
+    ("high-contrast", "brighter colours, for a dim screen or a projector"),
+    ("colour-blind", "blue for ok and orange for bad, never red against green"),
+    ("mono", "no colour at all; the layout carries the meaning"),
+)
+
+
 # Colour by pace band, not by what is left: which of the two matters depends on
 # how far into the window the reading was taken.
 PACE_MARKS = {"comfortable": S_OK, "tight": S_TIGHT, "on-time": S_ON,

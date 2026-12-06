@@ -246,6 +246,10 @@ cmd_status() {
 
   # Whether the plugin's SessionStart hook tells Claude to plan and delegate.
   # A machine setting, on unless it was turned off.
+  # The interface's colour theme, a machine setting; "default" when unset.
+  local theme
+  theme="$(jq -r '.ui.theme // "default"' "$USER_CONFIG" 2>/dev/null || true)"
+  [[ -n "$theme" ]] || theme=default
   local session_hint=true
   if jq -e '.session.hint == false' "$USER_CONFIG" >/dev/null 2>&1; then
     session_hint=false
@@ -260,6 +264,7 @@ cmd_status() {
     --argjson currency "$currency_json" --argjson prices "$prices_json" \
     --argjson running "$running" \
     --argjson session_hint "$session_hint" \
+    --arg theme "$theme" \
     --argjson workers "$(printf '%s' "$workers_tsv" | jq -Rn '
       [inputs | select(length > 0) | split("\u001f")
        | {name: .[0], provider: (.[1] // ""), command: .[2], installed: (.[3] == "true"),
@@ -272,7 +277,7 @@ cmd_status() {
       config: $config, workers: $workers, git: $git,
       usage: $usage, usage_global: $usage_global, quota: $quota, diagnostics: $diagnostics, setup: $setup,
       currency: $currency, prices: $prices, running: $running,
-      session_hint: $session_hint}')"
+      session_hint: $session_hint, theme: $theme}')"
 
   if [[ "$json" -eq 1 ]]; then
     printf '%s\n' "$doc"

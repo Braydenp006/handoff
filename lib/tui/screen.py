@@ -158,11 +158,13 @@ class Screen:
 
     # --- drawing -------------------------------------------------------------
 
-    def init_style(self):
+    def init_style(self, theme="default"):
         """The terminal's own colours, on its own background.
 
-        Nothing here sets a background colour, so the theme shows through;
-        NO_COLOR turns the whole thing off and the layout still stands.
+        Nothing here sets a background colour, so the terminal's theme shows
+        through; NO_COLOR turns the whole thing off and the layout still stands.
+        `theme` is the saved ui.theme: mono is the same as NO_COLOR, and the other
+        two replace a few slots — the layout is identical in all four.
         """
         style = {}
         try:
@@ -173,7 +175,7 @@ class Screen:
                 curses.use_default_colors()
             except curses.error:
                 pass
-            if os.environ.get("NO_COLOR"):
+            if os.environ.get("NO_COLOR") or theme == "mono":
                 return style
             slots = {"head": (1, curses.COLOR_CYAN), "ok": (2, curses.COLOR_GREEN),
                      "bad": (3, curses.COLOR_RED), "warn": (4, curses.COLOR_YELLOW),
@@ -186,6 +188,13 @@ class Screen:
                      # The session banner: a solid bar, so it is a background.
                      "banner_on": (10, curses.COLOR_BLACK, curses.COLOR_GREEN),
                      "banner_off": (11, curses.COLOR_WHITE, curses.COLOR_RED)}
+            if theme == "colour-blind":
+                # Blue against orange, so the pair survives every common form of
+                # colour blindness; eight colours have no orange, so yellow.
+                slots["ok"] = (2, curses.COLOR_BLUE)
+                slots["bad"] = (3, curses.COLOR_YELLOW)
+                slots["banner_on"] = (10, curses.COLOR_BLACK, curses.COLOR_BLUE)
+                slots["banner_off"] = (11, curses.COLOR_BLACK, curses.COLOR_YELLOW)
             if getattr(curses, "COLORS", 0) >= 256:
                 slots["tight"] = (6, 118)     # green-yellow
                 slots["on"] = (7, 226)        # yellow
@@ -193,6 +202,19 @@ class Screen:
                 slots["worse"] = (9, 196)     # red
                 slots["banner_on"] = (10, 16, 46)     # black on bright green
                 slots["banner_off"] = (11, 231, 196)  # white on bright red
+                if theme == "colour-blind":
+                    slots["head"] = (1, 117)
+                    slots["ok"] = (2, 33)         # blue
+                    slots["bad"] = (3, 208)       # orange
+                    slots["warn"] = (4, 220)
+                    slots["banner_on"] = (10, 16, 33)
+                    slots["banner_off"] = (11, 16, 208)
+                elif theme == "high-contrast":
+                    slots["head"] = (1, 51)
+                    slots["ok"] = (2, 46)
+                    slots["bad"] = (3, 196)
+                    slots["warn"] = (4, 226)
+                    slots["strong"] = (5, 201)
             for name, (slot, color, *bg) in slots.items():
                 try:
                     curses.init_pair(slot, color, bg[0] if bg else -1)
@@ -256,8 +278,12 @@ class Screen:
         screen.erase()
         doc = self.state["doc"]
         run = self.state["run"]
-        if self.state.get("style") is None:
-            self.state["style"] = self.init_style()
+        theme = (doc or {}).get("theme") or "default"
+        if self.state.get("style") is None or theme != self.state.get("theme_applied"):
+            # A theme changed in the setup screen or by `handoff config` lands on
+            # the next frame, without restarting the screen.
+            self.state["style"] = self.init_style(theme)
+            self.state["theme_applied"] = theme
         style = self.state["style"]
 
         def attr_for(mark):

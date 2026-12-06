@@ -452,6 +452,21 @@ cmd_config() {
         ;;
       esac
       ;;
+    ui.theme)
+      # The management interface's colours: a machine setting, like the hint.
+      [[ "$user" -eq 1 ]] || {
+        echo "error: ui.theme is a setting for this machine; add --user" >&2
+        exit 3
+      }
+      case "$value" in
+      default | high-contrast | colour-blind | mono)
+        write_cfg --arg v "$value" '.ui = ((.ui // {}) + {theme: $v})' ;;
+      *)
+        echo "error: ui.theme takes default, high-contrast, colour-blind or mono, got: $value" >&2
+        exit 3
+        ;;
+      esac
+      ;;
     models.presets)
       # The pinned list the picker shows: comma-separated, each entry a bare
       # worker (its configured model) or worker:model. An empty value deletes
@@ -599,6 +614,7 @@ cmd_config() {
       echo "             models.free_only (true or false), models.presets" >&2
       echo "               (worker or worker:model, comma separated)," >&2
       echo "             setup.completed_at (--user), session.hint (--user, true or false)," >&2
+      echo "             ui.theme (--user: default, high-contrast, colour-blind, mono)," >&2
       echo "             prices.<model>.{in,out,cache_read} (--user, usd per Mtok)," >&2
       echo "             currency.code, currency.per_usd (--user)," >&2
       echo "             credits.<worker|provider>.{monthly_usd,used_usd,reset_day,note}" >&2

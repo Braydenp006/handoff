@@ -713,14 +713,15 @@ def view_history(doc, state=None, width=100):
     index = max(0, min(review.get("index") or 0, len(recent) - 1))
     rows = []
     for i, run in enumerate(recent):
+        quota = (run.get("stop") or "") == "quota_limit"
         ok = (run.get("acceptance") or "").startswith("PASS")
-        rows.append(("" if ok else S_BAD, [
+        rows.append((S_WARN if quota else ("" if ok else S_BAD), [
             g["tri"] if i == index else " ",
             when(run.get("timestamp")),
             *([clip(os.path.basename(run.get("repo") or "") or "-", 18)] if everywhere else []),
             branch_short(run.get("branch"), 34),
             clip(run.get("model") or "-", 26),
-            "PASS" if ok else "FAIL",
+            "QUOTA" if quota else ("PASS" if ok else "FAIL"),
             human(run.get("total_tokens")),
             seconds(run.get("duration_s")),
             money(run.get("cost"), (run.get("cost") or 0) > 0),
@@ -736,35 +737,93 @@ def view_history(doc, state=None, width=100):
 
 
 def view_planned(doc, state=None, width=100):
-    return [
+    """What the docs propose and the code does not do, read off the docs.
+
+    Each block names the gap in one sentence, then the file that proposes it, so
+    a reader can open the section rather than take the line on trust. Nothing
+    built is listed here: the sections that describe built things are the other
+    tabs.
+    """
+    lines = [
         "",
         section("not built yet", width),
         S_DIM + "    listed so the gap is visible instead of implied",
         "",
-        "  Marketplace     built: tab 5 says what each model is best for, per",
-        "                  category. Still a gap: discovering and installing new",
-        "                  workers (where a catalogue lives, how its adapter",
-        "                  scripts are trusted). Today: drop a file in",
-        "                  share/workers/, then `handoff config add-worker`.",
-        "  Savings         built: the overview counts the tokens delegated to",
-        "                  other workers and those sent to claude, and a sweep's",
-        "                  saved column estimates (~$) a side with no reported",
-        "                  cost from the typed price table. Still to come: the",
-        "                  running money tally. docs/savingsnext.md §2.",
-        "  Recommend       built as a read-out: tab 5 picks the most reliable,",
-        "                  fastest, leanest and cheapest worker:model from 3+ runs,",
-        "                  and a pick per category that s turns into routing.",
-        "",
-        "  Quotas are built: see the quota section of tab 1 (and tab 2 for the",
-        "  selected worker). It shows only what a CLI actually reports. vibe and",
-        "  opencode answer with the keys their CLIs already store (Mistral billing,",
-        "  OpenRouter credits), claude with its usage endpoint. agy needs the",
-        "  antigravity-usage helper installed and logged in; copilot reads",
-        "  GitHub's copilot_internal/user with the gh login under --live.",
-        S_DIM + "    The layout is the design's; what is left of the content is",
-        S_DIM + "    above. `handoff init` (or w, the setup screen) is the wizard, and",
-        S_DIM + "    tab 5 is the per-model view (tab 4 runs the benchmarks).",
     ]
+
+    def source(path, section_name=""):
+        """The attribution line: the file, and the section when the file is long."""
+        text = f"from docs/forme/{path}"
+        if section_name:
+            text += f" \u00a7{section_name}"
+        indent = " " * 18
+        if section_name and 4 + len(text) > width:
+            text = f"from docs/forme/{path}"   # the file matters more than the section
+        if len(indent) + len(text) > width:
+            # A narrow terminal cannot hold both the indent and the whole path,
+            # and a path cut in half is not a path: give up the indent instead.
+            indent = " " * max(4, width - len(text))
+        return S_DIM + indent + text
+
+    ideas = [
+        ("recommend", "`handoff recommend [--category X] [--json]`: per category and "
+                      "worker:model, pass rate first, then cost per passed sample, then "
+                      "median steps and time. It reads suite results and repo sweeps, never "
+                      "usage.csv, and says `not enough samples (1 of 3)` instead of guessing. "
+                      "It prints the config command and writes no config.",
+         "recommendations-and-suites.md", "3"),
+        ("best for", "the Workers tab gains one line per worker: `best for: tests (3/3, "
+                     "~$0.00/pass)` or `not enough samples yet`, read from the same "
+                     "aggregation as `handoff recommend` so the tab cannot drift from the CLI.",
+         "recommendations-and-suites.md", "3"),
+        ("categories", "partly built: a brief's `Category:` line labels the run and routes it "
+                       "(`routing.<category>`); left: `workers.<name>.categories`, the "
+                       "per-worker claim a recommendation names, written only by you (or by "
+                       "`handoff config` when you accept its printed command), and comparisons "
+                       "kept inside one category.",
+         "savingsnext.md", "3"),
+        ("templates", "a brief template per category, so the kind sets the run up instead of "
+                      "only labelling it: `review` with the no-edit acceptance, `tests` with the "
+                      "mutant check, `ui` with the design-system file under `Read only:`.",
+         "recommendations-and-suites.md", "1"),
+        ("run line", "the Run plan prints one line when the brief's category has a "
+                     "recommendation that is not the default worker: `recommended for tests: "
+                     "vibe:deepseek-\u2026 (suite 2026-12-03)`. The run still uses the default "
+                     "unless `--worker` says otherwise.",
+         "recommendations-and-suites.md", "3"),
+        ("verdict", "partly built: the suite table and its `n/a \u00b7 <reason>` lines exist; "
+                    "left: the cross-model verdict, which needs `handoff recommend` reading suite "
+                    "results and a real-quota suite run rather than a fake worker, so claude is "
+                    "still the only baseline.",
+         "batch5-plans.md", "Status, 2026-12-04"),
+        ("registry", "a catalogue for workers: where its index lives (a URL, a bundled list, a "
+                     "git repo) and how the adapter scripts it hands you are trusted. Until that "
+                     "decision a worker is a file in share/workers/ plus `handoff config "
+                     "add-worker`.",
+         "savingsnext.md", "3"),
+        ("claude hooks", "Claude Code lifecycle hooks, the PostToolUse reducer first: cut a "
+                         "handoff report to verdict, warnings, diffstat and files before Claude "
+                         "reads it; SessionStart would print the status digest. Parked because "
+                         "every hook adds tokens to Claude's context, so it pays only if reading "
+                         "a report costs more than about 2K.",
+         "possibleoptimizations.md", "Claude Code hooks"),
+        ("CI", "`.github/workflows/ci.yml` on push and pull request: `bash -n` over every script, "
+               "`py_compile`, then `test/run.sh`. ShellCheck only after a local pass, so the first "
+               "run is not a wall of pre-existing warnings.",
+         "possibleoptimizations.md", "CI workflow"),
+        ("test pick", "map a diff to the test files worth running, instead of the reviewer "
+                      "choosing them at merge; worth building only if that manual choice starts "
+                      "missing breakages.",
+         "possibleoptimizations.md", "Other parked items"),
+    ]
+
+    for title, text, path, section_name in ideas:
+        block = wrap_line(text, width, " " * 18)
+        # The first line carries the title in place of the wrap indent.
+        block[0] = "  " + title.ljust(16) + block[0][18:]
+        lines += block + [source(path, section_name), ""]
+
+    return lines
 
 
 def view_run(doc, state=None, width=100):

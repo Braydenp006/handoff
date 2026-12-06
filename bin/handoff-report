@@ -277,6 +277,14 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
     {
       m = field("model"); if (m == "") m = "unknown"
+      st = field("stop")
+      if (st == "") {
+        if (field("acceptance") ~ /^PASS/) st = "passed"
+        else if (field("acceptance") ~ /^FAIL/) st = "failed_check"
+        else st = "unknown"
+      }
+      # A run stopped by the free quota never ran the task: no pass, no fail.
+      if (st == "quota_limit") { group[m] = 1; stq[m]++; next }
       group[m] = 1; runs[m]++
       if (field("acceptance") ~ /^PASS/) pass[m]++
       cache[m] += number("cache_read_tokens")
@@ -290,18 +298,11 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
         k = (field("repo") != "" ? field("repo") "|" b : b)
         mdl_by_branch[k] = m
       }
-      st = field("stop")
-      if (st == "") {
-        if (field("acceptance") ~ /^PASS/) st = "passed"
-        else if (field("acceptance") ~ /^FAIL/) st = "failed_check"
-        else st = "unknown"
-      }
       if (st == "passed") stp[m]++
       else if (st == "failed_check") stf[m]++
       else if (st == "turn_limit") stt[m]++
       else if (st == "timeout") sto[m]++
       else if (st == "error") ste[m]++
-      else if (st == "quota_limit") stq[m]++
       else stu[m]++
     }
     END {
@@ -333,6 +334,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
   # category (older ones, empty ones) count as `general`.
   categories_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
+    field("stop") == "quota_limit" { next }
     {
       c = field("category"); if (c == "") c = "general"
       m = field("model"); if (m == "") m = "unknown"
@@ -357,6 +359,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
   # `reason` string.
   picks_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
+    field("stop") == "quota_limit" { next }
     {
       c = field("category"); if (c == "") c = "general"
       m = field("model"); if (m == "") m = "unknown"
@@ -408,6 +411,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       return civil_from_days(d - wd)
     }
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
+    field("stop") == "quota_limit" { next }
     {
       m = field("model"); if (m == "") m = "unknown"
       ts = field("timestamp")
@@ -427,11 +431,12 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
     suites != "" && index(field("repo"), suites) == 1 { next }
     {
-      printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n",
+      printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
         field("timestamp"), field("branch"), field("model"), field("worker_status"),
         field("agy_status"), field("acceptance"), number("total_tokens"),
         field("cost_usd"), field("duration_s"), number("files_changed"),
-        field("rounds"), field("model_used"), field("category"), field("repo")
+        field("rounds"), field("model_used"), field("category"), field("repo"),
+        field("stop")
     }' "$CSV" | tail -n 50 | tac 2>/dev/null || true)"
 
   # Tokens claude never saw because a run went to another worker: a fact, not
@@ -526,7 +531,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
           files_changed: (.[9] | num), rounds: ((.[10] | num) // 1),
           model_used: (.[11] // ""),
           category: ((.[12] // "") | if . == "" then "general" else . end),
-          repo: (.[13] // "")}]')" \
+          repo: (.[13] // ""), stop: (.[14] // "")}]')" \
     --argjson savings "$(printf '%s' "$savings_tsv" | jq -Rn '
       inputs | split("\t")
       | {delegated: (.[0] | tonumber), sent_to_claude: (.[1] | tonumber),
@@ -541,7 +546,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       totals: (($groups | map(.runs) | add // 0) as $r
                | ($groups | map(.passed) | add // 0) as $p
                | {runs: $r, passed: $p, failed: ($r - $p),
-                  pass_rate: (if $r > 0 then (($p * 100 / $r) | floor) else 0 end)}),
+                  pass_rate: (if $r > 0 then (($p * 100 / $r) | floor) else 0 end),
+                  quota: ($groups | map(.stops.quota_limit // 0) | add // 0)}),
       cost: {known: (($groups | map(select(.cost_known)) | length) > 0),
              total: ($groups | map(.cost) | add // 0)},
       recent: $recent,
@@ -555,6 +561,7 @@ if [[ "$FAILS" -eq 1 ]]; then
   awk -F, -v since="$SINCE" "$AWK_LIB"'
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
     field("acceptance") ~ /^PASS/ { next }
+    field("stop") == "quota_limit" { next }
     {
       printf "%s|%s|%s|%s|%s\n", field("timestamp"), field("model"),
         field("agy_status"), field("acceptance"), field("branch")
@@ -571,6 +578,7 @@ fi
 
 awk -F, -v since="$SINCE" "$AWK_LIB"'
   since != "" && substr(field("timestamp"), 1, 10) < since { next }
+  field("stop") == "quota_limit" { next }
   {
     m = field("model")
     if (m == "") m = "unknown"
@@ -695,6 +703,7 @@ FAILURES="$(
   awk -F, -v since="$SINCE" "$AWK_LIB"'
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
     field("acceptance") ~ /^PASS/ { next }
+    field("stop") == "quota_limit" { next }
     {
       printf "%s|%s|%s|%s|%s\n", field("timestamp"), field("model"),
         field("agy_status"), field("acceptance"), field("branch")

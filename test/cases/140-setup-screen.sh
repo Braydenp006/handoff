@@ -27,7 +27,7 @@ if setup_dump | grep -qF 'SETUP' &&
   setup_dump --stage 4 | grep -qF 'a run may never write' &&
   setup_dump --stage 4 | grep -qF 'resume budget (s)' &&
   setup_dump --stage 4 | grep -qF 'the worker a run uses when the brief' &&
-  setup_dump --stage 5 | grep -qF 'press enter to mark this machine set up' &&
+  setup_dump --stage 6 | grep -qF 'press enter to mark this machine set up' &&
   ! setup_dump --stage 4 | grep -qF 'Safety'; then
   printf 'ok   %s\n' "the setup screen renders every stage without a terminal"
   PASS=$((PASS + 1))
@@ -197,7 +197,7 @@ for i, (kind, name, value) in enumerate(form.rows):
         form.key(ord(" "))       # pick it
         form.key(ord("d"))       # and make it the default
         break
-form.go(4)                      # Review (five stages: 1..5)
+form.go(5)                      # Review (six stages: 1..6)
 form.key(13)                    # apply
 print(json.dumps({"setup": (form.finished or {}).get("setup"),
                   "changes": form.changes,

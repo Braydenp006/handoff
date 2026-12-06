@@ -5,9 +5,11 @@ have no screen. This is the same interview for a person at a terminal: the worke
 list is a list, the models are the ids the CLI itself publishes, and nothing is
 written until the review stage is confirmed.
 
-Five stages, not six: environment, workers, models, execution, review. What a run
+Six stages: environment, workers, models, execution, settings, review. What a run
 may write and how it behaves are one question — the Execution stage holds both,
-one row per setting and one line saying what the selected setting does.
+one row per setting and one line saying what the selected setting does. Settings
+is the screen's own look: a theme, written to the user config like any other
+setting and read back by the screen on the next frame.
 
 Two rules carry over unchanged from the line version:
 
@@ -29,9 +31,10 @@ import json
 import threading
 
 from .fmt import table
-from .style import S_BAD, S_DIM, S_HEAD, S_OK, S_PICK, S_STRONG, S_WARN, clip, glyphs
+from .style import (S_BAD, S_DIM, S_HEAD, S_OK, S_PICK, S_STRONG, S_WARN, THEMES,
+                    clip, glyphs)
 
-STAGES = ("Environment", "Workers", "Models", "Execution", "Review")
+STAGES = ("Environment", "Workers", "Models", "Execution", "Settings", "Review")
 
 # Run behaviour and guardrails, in the order a person thinks about them: who
 # runs, how long, how often, then what no run may touch.
@@ -94,6 +97,8 @@ class Setup:
         self.applying = False
 
         self.facts = _facts(self.doc)
+        # The theme the screen is drawn with: a saved name, never empty.
+        self.facts["theme"] = self.doc.get("theme") or "default"
         self.workers = {w.get("name", ""): w for w in (self.doc.get("workers") or [])}
         self.order = [w.get("name", "") for w in (self.doc.get("workers") or [])]
         # What the screen shows, not what is written: a toggle is a wish until
@@ -238,6 +243,8 @@ class Setup:
             return rows
         if stage == "Execution":
             return [("field", field, "") for field, _label, _what in self.execution()]
+        if stage == "Settings":
+            return [("theme", name, "") for name, _what in THEMES]
         return []
 
     def retry(self, keep=False):
@@ -365,6 +372,11 @@ class Setup:
                 self.make_default(name, value)
             return True
 
+        if stage == "Settings":
+            if kind == "theme" and code in (ord(" "), 10, 13, curses_enter):
+                self.facts["theme"] = name
+            return True
+
         if stage == "Execution":
             if name == "default_worker":
                 if code in (ord(" "), 10, 13, curses_enter):
@@ -468,6 +480,10 @@ class Setup:
         if "vibe" in self.workers and slim != _facts(self.doc).get("vibe_slim", "off"):
             out.append((["config", "set", "workers.vibe.slim", "true" if slim == "on" else "false"],
                         f"workers.vibe.slim = {'true' if slim == 'on' else 'false'}"))
+        theme = self.facts.get("theme") or "default"
+        if theme != (self.doc.get("theme") or "default"):
+            out.append((["config", "--user", "set", "ui.theme", theme],
+                        f"ui.theme = {theme}"))
         for key in sorted(self.changes):
             value = self.changes[key]
             out.append((["config", "set", key, value], f"{key} = {value or '(cleared)'}"))
@@ -566,6 +582,7 @@ class Setup:
             "Models": "space pick · d default · type over a box to name an id · "
                       "r re-ask the CLI · enter next",
             "Execution": "↑/↓ move · space cycles the default worker · e edit · enter next",
+            "Settings": "↑/↓ move · space picks a theme · → next · esc back",
             "Review": "enter apply · esc back · q close",
         }[stage]
 
@@ -725,6 +742,23 @@ class Setup:
             out.append(S_DIM + "    " + clip(what, width - 6))
         out.append(S_DIM + "    resume rounds only work for a worker that can resume a session")
         return out
+
+    def stage_settings(self, width):
+        """The colour themes, one row each, the chosen one marked.
+
+        The screen reads the theme back from `handoff status`, so this stage only
+        moves the choice into the plan; nothing is written until review.
+        """
+        chosen = self.facts.get("theme") or "default"
+        rows = []
+        for i, (name, what) in enumerate(THEMES):
+            here = i == self.index
+            label = f"{mark_tri()} {name}" if here else f"   {name}"
+            if name == chosen:
+                label += " (chosen)"
+            rows.append((S_PICK if here else S_DIM, [label, clip(what, 60)]))
+        self.cursor_line = 2 + self.index
+        return table(["theme", "what it looks like"], rows, aligns="ll", width=width)
 
     def _field_at_cursor(self):
         if not self.rows:
