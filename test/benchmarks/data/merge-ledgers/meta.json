@@ -1,0 +1,7 @@
+{
+  "category": "data",
+  "name": "merge-ledgers",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "trap: the tempting fix keeps the first duplicate row and rounds half-even (and drops the zone offsets), so a one-file dedupe fix still fails"
+}

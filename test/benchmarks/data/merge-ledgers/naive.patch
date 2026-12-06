@@ -1,0 +1,24 @@
+diff --git a/merge.py b/merge.py
+index 6f2127e..9bdc8b8 100644
+--- a/merge.py
++++ b/merge.py
+@@ -11,13 +11,15 @@ DEFAULT_SOURCES = ["data/ledger_a.csv", "data/ledger_b.csv", "data/ledger_c.json
+ 
+ 
+ def merge(rows):
+-    """One entry per id."""
++    """One entry per id: the newest row wins."""
+     merged = {}
+     for row in rows:
+         key = row["id"]
+-        if key in merged:
+-            continue
+-        merged[key] = row
++        previous = merged.get(key)
++        if previous is None or parse_timestamp(row["updated_at"]) >= parse_timestamp(
++            previous["updated_at"]
++        ):
++            merged[key] = row
+     return merged
+ 
+ 

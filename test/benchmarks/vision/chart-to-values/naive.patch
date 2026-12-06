@@ -1,0 +1,15 @@
+diff --git a/values.json b/values.json
+index d036f03..e3a781d 100644
+--- a/values.json
++++ b/values.json
+@@ -1,6 +1,6 @@
+ {
+-  "q1": null,
+-  "q2": null,
+-  "q3": null,
+-  "q4": null
++  "q1": 41,
++  "q2": 58,
++  "q3": 79,
++  "q4": 66
+ }

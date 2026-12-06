@@ -1,0 +1,34 @@
+diff --git a/NOTES.md b/NOTES.md
+index 57a8dcd..0cecede 100644
+--- a/NOTES.md
++++ b/NOTES.md
+@@ -5,11 +5,11 @@ since; they are what the old docs said at the time.
+ 
+ ## Answers
+ 
+-timeout_seconds = 12
+-mutating_function = apply_defaults
+-audit_call_sites = 4
+-timeout_exit_code = 1
+-worker_threads = 8
++timeout_seconds = 3
++mutating_function = reserve_budget
++audit_call_sites = 3
++timeout_exit_code = 3
++worker_threads = 4
+ 
+ ## Why
+ 
+diff --git a/answers.json b/answers.json
+new file mode 100644
+index 0000000..c396083
+--- /dev/null
++++ b/answers.json
+@@ -0,0 +1,7 @@
++{
++  "timeout_seconds": 3,
++  "mutating_function": "reserve_budget",
++  "audit_call_sites": 3,
++  "timeout_exit_code": 3,
++  "worker_threads": 4
++}

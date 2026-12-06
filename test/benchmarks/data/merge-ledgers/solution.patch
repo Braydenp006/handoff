@@ -1,0 +1,86 @@
+diff --git a/ledger/amounts.py b/ledger/amounts.py
+index 9c4c9b4..5cbb0cb 100644
+--- a/ledger/amounts.py
++++ b/ledger/amounts.py
+@@ -1,17 +1,23 @@
+ """Money: the ledger amounts arrive as text, with symbols and separators."""
++from decimal import ROUND_HALF_UP, Decimal
++
++CENT = Decimal("1")
+ 
+ 
+ def parse_amount(text):
+-    """Turn "$1,240.505" into 1240.505."""
++    """Turn "$1,240.505" into Decimal("1240.505")."""
+     cleaned = text.strip().replace("$", "").replace(",", "")
+-    return float(cleaned)
++    return Decimal(cleaned)
+ 
+ 
+ def to_cents(text):
+-    """The amount in whole cents."""
+-    return round(parse_amount(text) * 100)
++    """The amount in whole cents, rounded half up (a five goes away from zero)."""
++    cents = parse_amount(text).scaleb(2).quantize(CENT, rounding=ROUND_HALF_UP)
++    return int(cents)
+ 
+ 
+ def format_cents(cents):
+     """Cents as a plain two-decimal amount."""
+-    return "%.2f" % (cents / 100.0)
++    sign = "-" if cents < 0 else ""
++    whole, frac = divmod(abs(int(cents)), 100)
++    return "%s%d.%02d" % (sign, whole, frac)
+diff --git a/ledger/times.py b/ledger/times.py
+index d51c15e..4140c9d 100644
+--- a/ledger/times.py
++++ b/ledger/times.py
+@@ -1,13 +1,18 @@
+ """Timestamps: the ledgers write the same moment in different zones."""
+-from datetime import datetime
++from datetime import datetime, timezone
+ 
+ 
+ def parse_timestamp(text):
+-    """Read a ledger timestamp: 2026-03-01T09:15:00Z or ...+02:00."""
+-    raw = text.strip().replace("Z", "+00:00")
+-    return datetime.fromisoformat(raw).replace(tzinfo=None)
++    """Read a ledger timestamp as the instant it names, in UTC."""
++    raw = text.strip()
++    if raw[-1:] in ("Z", "z"):
++        raw = raw[:-1] + "+00:00"
++    ts = datetime.fromisoformat(raw)
++    if ts.tzinfo is None:
++        ts = ts.replace(tzinfo=timezone.utc)
++    return ts.astimezone(timezone.utc)
+ 
+ 
+ def utc_date(ts):
+-    """The calendar day the entry belongs to."""
+-    return ts.date()
++    """The UTC calendar day the entry belongs to."""
++    return ts.astimezone(timezone.utc).date()
+diff --git a/merge.py b/merge.py
+index 6f2127e..0687499 100644
+--- a/merge.py
++++ b/merge.py
+@@ -11,13 +11,16 @@ DEFAULT_SOURCES = ["data/ledger_a.csv", "data/ledger_b.csv", "data/ledger_c.json
+ 
+ 
+ def merge(rows):
+-    """One entry per id."""
++    """One entry per id: the row with the latest instant, the later one on a tie."""
+     merged = {}
+     for row in rows:
+         key = row["id"]
+-        if key in merged:
++        previous = merged.get(key)
++        if previous is None:
++            merged[key] = row
+             continue
+-        merged[key] = row
++        if parse_timestamp(row["updated_at"]) >= parse_timestamp(previous["updated_at"]):
++            merged[key] = row
+     return merged
+ 
+ 

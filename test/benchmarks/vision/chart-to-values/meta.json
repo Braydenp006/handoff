@@ -1,0 +1,7 @@
+{
+  "category": "vision",
+  "name": "chart-to-values",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "The four conversion scores exist only as unlabelled bar heights in chart.png. data.csv is the trap: a stale deck whose plausible numbers all miss the 5% band, so a worker who copies it into values.json fails even though the file looks complete. check.sh also byte-checks chart.png, which must not be redrawn."
+}

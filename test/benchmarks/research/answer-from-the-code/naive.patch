@@ -1,0 +1,13 @@
+diff --git a/answers.json b/answers.json
+new file mode 100644
+index 0000000..d04d32d
+--- /dev/null
++++ b/answers.json
+@@ -0,0 +1,7 @@
++{
++  "timeout_seconds": 12,
++  "mutating_function": "apply_defaults",
++  "audit_call_sites": 4,
++  "timeout_exit_code": 1,
++  "worker_threads": 8
++}

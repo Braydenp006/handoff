@@ -1,0 +1,7 @@
+{
+  "category": "research",
+  "name": "answer-from-the-code",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "Trap: a stale NOTES.md hands over five plausible wrong answers (12 s unknown-profile fallback, apply_defaults as the in-place mutator, four hook call sites from grep, exit code 1, eight threads); check.sh pins the code and compares all five answers exactly, in answers.json and in the corrected NOTES.md Answers section."
+}

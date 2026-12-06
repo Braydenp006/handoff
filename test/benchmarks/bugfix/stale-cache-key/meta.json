@@ -1,0 +1,7 @@
+{
+  "category": "bugfix",
+  "name": "stale-cache-key",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "trap: clearing the cache on every call makes the visible leak test pass, but check.sh counts app.render.render calls and requires repeat calls of identical (name, locale) inputs to be answered without recomposing"
+}

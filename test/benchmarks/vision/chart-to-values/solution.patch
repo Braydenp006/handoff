@@ -1,0 +1,26 @@
+diff --git a/data.csv b/data.csv
+deleted file mode 100644
+index 9e1d24a..0000000
+--- a/data.csv
++++ /dev/null
+@@ -1,5 +0,0 @@
+-quarter,score,export
+-Q1,41,deck-2023
+-Q2,58,deck-2023
+-Q3,79,deck-2023
+-Q4,66,deck-2023
+diff --git a/values.json b/values.json
+index d036f03..fd9b193 100644
+--- a/values.json
++++ b/values.json
+@@ -1,6 +1,6 @@
+ {
+-  "q1": null,
+-  "q2": null,
+-  "q3": null,
+-  "q4": null
++  "q1": 47,
++  "q2": 62,
++  "q3": 88,
++  "q4": 71
+ }

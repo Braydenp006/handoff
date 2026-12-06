@@ -1,0 +1,24 @@
+diff --git a/app/keys.py b/app/keys.py
+index 4522e4e..d41b9a0 100644
+--- a/app/keys.py
++++ b/app/keys.py
+@@ -5,7 +5,7 @@ passed to `build_key` is assumed not to change the composed string, so two
+ calls that differ only in those parameters share one entry.
+ """
+ 
+-KEYED_PARAMS = ("name",)
++KEYED_PARAMS = ("name", "locale")
+ 
+ 
+ def build_key(operation, **params):
+diff --git a/app/service.py b/app/service.py
+index 8e32f66..6dbf61b 100644
+--- a/app/service.py
++++ b/app/service.py
+@@ -13,5 +13,5 @@ class Greeter:
+     def greet(self, name, locale="en"):
+         if locale not in CATALOGS:
+             raise ValueError("unknown locale: %s" % (locale,))
+-        key = build_key("greeting", name=name)
++        key = build_key("greeting", name=name, locale=locale)
+         return self.cache.get_or_compute(key, lambda: render(locale, name))
