@@ -39,6 +39,66 @@ _digest_merged() {
   git merge-base --is-ancestor "${1:-}" HEAD >/dev/null 2>&1
 }
 
+# The names under `## God Nodes` in the graph report, first four, as one list.
+# awk stops at the next heading or after four names, so the report is never read
+# whole.
+_digest_core() {
+  awk '
+    /^## God Nodes/ { inside = 1; next }
+    inside && /^## / { exit }
+    inside && match($0, /`[^`]+`/) {
+      printf "%s%s", (n++ ? ", " : ""), substr($0, RSTART + 1, RLENGTH - 2)
+      if (n >= 4) exit
+    }
+  ' "${1:-}" 2>/dev/null
+}
+
+# Where we left off: the newest run's brief title, its branch, verdict and day.
+# The title is the brief's `# Task: ` line; without a brief that still exists,
+# or without that line, the branch's short name stands in for it.
+_digest_left() {
+  local root="${1:-}" file hdr i i_ts=999 i_br=999 i_acc=999 i_stop=999
+  file="$root/.handoff/usage.csv"
+  [[ -f "$file" ]] || return 0
+  IFS=, read -r -a hdr <<<"$(head -n 1 "$file")"
+  for ((i = 0; i < ${#hdr[@]}; i++)); do
+    case "${hdr[i]}" in
+    timestamp) i_ts=$i ;;
+    branch) i_br=$i ;;
+    acceptance) i_acc=$i ;;
+    stop) i_stop=$i ;;
+    esac
+  done
+  [[ "$i_ts" -eq 999 || "$i_br" -eq 999 ]] && return 0
+  local -a last=() f=()
+  local line
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    f=()
+    IFS=, read -r -a f <<<"$line"
+    last=("${f[@]}")
+  done < <(tail -n +2 "$file")
+  local br="${last[i_br]:-}" ts="${last[i_ts]:-}"
+  [[ -n "$br" ]] || return 0
+  local brief bp first title
+  brief="$root/.handoff/runs/${br//\//_}/brief.path"
+  title=""
+  if [[ -f "$brief" ]]; then
+    bp="$(head -n 1 "$brief")"
+    if [[ -n "$bp" && -f "$bp" ]]; then
+      first="$(head -n 1 "$bp")"
+      [[ "$first" == '# Task: '* ]] && title="${first#\# Task: }"
+    fi
+  fi
+  [[ -n "$title" ]] || title="$(_digest_short "$br")"
+  if [[ ${#title} -gt 80 ]]; then
+    title="${title:0:79}…"
+  fi
+  printf 'left    %s (%s, %s, %s)\n' \
+    "$title" "$(_digest_short "$br")" \
+    "$(_digest_verdict "${last[i_acc]:-}" "${last[i_stop]:-}")" "${ts:0:10}"
+}
+
 cmd_digest() {
   case "${1:-}" in
   help | --help | -h)
@@ -80,11 +140,22 @@ cmd_digest() {
 
   # A graphify graph, when one exists: the brief skill queries it before reading
   # source, so say it is there and how old, newest source file aside.
-  local graph="$root/graphify-out/graph.json" age
+  local graph="$root/graphify-out/graph.json" report age core
   if [[ -f "$graph" ]]; then
     age=$((($(date +%s) - $(stat -c %Y "$graph" 2>/dev/null || stat -f %m "$graph")) / 86400))
-    printf 'graph   graphify-out/graph.json, %sd old: graphify query "<question>" before reading source\n' "$age"
+    report="$root/graphify-out/GRAPH_REPORT.md"
+    core=""
+    [[ -f "$report" ]] && core="$(_digest_core "$report")"
+    if [[ -n "$core" ]]; then
+      printf 'graph   graphify-out/graph.json, %sd old, core: %s: graphify query "<question>" before reading source\n' \
+        "$age" "$core"
+    else
+      printf 'graph   graphify-out/graph.json, %sd old: graphify query "<question>" before reading source\n' "$age"
+    fi
   fi
+
+  # --- where we left off: right under the graph, before anything else ------
+  _digest_left "$root"
 
   # --- runs still going: a state.json whose pid answers kill -0 -----------
   if [[ "$have_jq" -eq 1 ]]; then

@@ -22,6 +22,10 @@ printf 'old\n' >"$digest_repo/.handoff/old.md"
 touch -d 2025-12-01 "$digest_repo/.handoff/old.md"
 printf '%s/.handoff/x.md\n' "$digest_repo" \
   >"$digest_repo/.handoff/runs/handoff_x/brief.path"
+mkdir -p "$digest_repo/.handoff/runs/handoff_c"
+printf '# Task: Do the c thing\n' >"$digest_repo/.handoff/c.md"
+printf '%s/.handoff/c.md\n' "$digest_repo" \
+  >"$digest_repo/.handoff/runs/handoff_c/brief.path"
 
 # Real branches: a and b sit on HEAD, so they are merged; c carries a commit
 # main does not have, so it is open work. The side checkout returns first.
@@ -49,12 +53,31 @@ if [[ "$(head -n 1 <<<"$digest_out")" == digest* ]] &&
   ! grep -qE '^recent .*  a  ' <<<"$digest_recent" &&
   grep -qF 'not run yet: y.md' <<<"$digest_briefs" &&
   ! grep -qF 'x.md' <<<"$digest_briefs" &&
-  ! grep -qF 'old.md' <<<"$digest_briefs"; then
+  ! grep -qF 'old.md' <<<"$digest_briefs" &&
+  grep -qE '^left +Do the c thing \(c, QUOTA, 2026-01-03\)$' <<<"$digest_out"; then
   printf 'ok   %s\n' "digest sums up this repo: running, open, recent and never-run briefs"
   PASS=$((PASS + 1))
 else
   printf 'FAIL %s\n' "digest sums up this repo: running, open, recent and never-run briefs"
   sed 's/^/    /' <<<"$digest_out" | head -20
+  FAIL=$((FAIL + 1))
+fi
+
+# A run whose branch kept no brief.path still says where we left off: the
+# branch name stands in for the title.
+no_brief_repo="$(new_repo)"
+mkdir -p "$no_brief_repo/.handoff"
+cat >"$no_brief_repo/.handoff/usage.csv" <<'CSV'
+timestamp,branch,acceptance,stop,steps,total_tokens
+2026-01-04T09:00:00Z,handoff/d,PASS 3/3,acceptance,5,500
+CSV
+no_brief_out="$(cd "$no_brief_repo" && "$HANDOFF" digest 2>&1)"
+if grep -qE '^left    d \(' <<<"$no_brief_out"; then
+  printf 'ok   %s\n' "a run without a brief.path names the branch where we left off"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL %s\n' "a run without a brief.path names the branch where we left off"
+  sed 's/^/    /' <<<"$no_brief_out" | head -10
   FAIL=$((FAIL + 1))
 fi
 
@@ -89,14 +112,32 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# A graphify graph in the repo is announced with its age; without one, no line.
+# A graphify graph in the repo is announced with its age, and named by the core
+# nodes of its report when there is one; without one, no line (or no names).
 no_graph="$(cd "$digest_repo" && "$HANDOFF" digest 2>&1)"
 mkdir -p "$digest_repo/graphify-out" && echo '{}' >"$digest_repo/graphify-out/graph.json"
 with_graph="$(cd "$digest_repo" && "$HANDOFF" digest 2>&1)"
-if ! grep -q '^graph ' <<<"$no_graph" && grep -q '^graph   graphify-out/graph.json, 0d old' <<<"$with_graph"; then
-  printf 'ok   %s\n' "the digest announces a graphify graph and its age"
+cat >"$digest_repo/graphify-out/GRAPH_REPORT.md" <<'MD'
+# Graph report
+
+## God Nodes
+1. `A` - 45 edges
+2. `B` - 12 edges
+3. `C` - 3 edges
+
+## Communities
+1. `D` - 2 edges
+MD
+with_report="$(cd "$digest_repo" && "$HANDOFF" digest 2>&1)"
+if ! grep -q '^graph ' <<<"$no_graph" &&
+  grep -q '^graph   graphify-out/graph.json, 0d old' <<<"$with_graph" &&
+  ! grep -q 'core:' <<<"$with_graph" &&
+  grep -qF 'core: A, B, C: graphify query "<question>" before reading source' <<<"$with_report"; then
+  printf 'ok   %s\n' "the digest announces a graphify graph, its age and its core nodes"
   PASS=$((PASS + 1))
 else
-  printf 'FAIL %s\n' "the digest announces a graphify graph and its age"
+  printf 'FAIL %s\n' "the digest announces a graphify graph, its age and its core nodes"
+  sed 's/^/    graph:  /' <<<"$with_graph" | head -10
+  sed 's/^/    report: /' <<<"$with_report" | head -10
   FAIL=$((FAIL + 1))
 fi
