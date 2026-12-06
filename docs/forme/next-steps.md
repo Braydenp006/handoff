@@ -54,17 +54,24 @@ tokens Claude did not spend.
 
 The reconnaissance idea in automation.md §3.1 splits in two:
 
-- **Structure** (layout, languages, what defines and calls what): graphify
-  already builds this from the code alone, with no model and no tokens, and
-  `graphify --watch` keeps it current the same way. `graphify query "<question>"
-  --budget 1500` answers "where is X / what calls Y" inside a token cap, which is
-  the expensive part of writing a brief's `Where to look:`. Only its docs and
-  papers pass costs tokens (Gemini with an API key, else the host agent), so run
-  it on code.
+- **Structure** (layout, languages, what defines and calls what): graphify.
+  Code is parsed with no model (`--code-only`, or `graphify update .`, which also
+  runs offline). Docs, papers and images go through a model: run from a Claude
+  session that spends Claude's tokens, so use the headless route instead,
+  `GEMINI_API_KEY=... graphify extract . --backend gemini`, which spends the
+  Gemini key's quota. Measured 2026-12-05 on this repo: 156 code files and 34
+  docs in 10 s, 1042 nodes, about 40K tokens in (a full first pass was 90K; use
+  `--token-budget 12000` or the model skips half the docs). Put fixtures in
+  `.graphifyignore` (here `test/benchmarks/`) and `graphify-out/` in `.gitignore`.
+  Nodes carry `source_location` (`L78`), so a brief's `Where to look:` can be
+  filled from `graphify query "<question>" --budget 1500`. Queries are noisy:
+  they return related functions, not the single answer, so read the hit's lines.
 - **What changes by the minute** (git state, open runs, verdicts, briefs not yet
   run): `handoff digest`, shown at session start per repo.
 
-So handoff builds no map of its own. Left to do: when `graphify-out/graph.json`
-exists, the brief skill says to query it before reading files, and the digest
-says the graph is there and how fresh it is. Check first whether graphify keeps
-line numbers per node: a brief needs them.
+So handoff builds no map of its own. Done 2026-12-06: the brief and tests skills
+query `graphify-out/` first, the digest says the graph is there and how old it is,
+and graphs exist for handoff and the five other public or code-heavy repos under
+~/Projects (the private one, bike&hammer, was built code-only, so nothing left the
+machine). The key lives in `~/.config/graphify/gemini.key`
+(mode 600), read at run time and never printed.

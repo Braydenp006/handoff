@@ -793,11 +793,6 @@ def view_planned(doc, state=None, width=100):
                           "`Where to look:`, a first-pass review, docs research and test "
                           "triage can go to cheap workers, saving time and Claude's usage.",
          "next-steps.md", "2"),
-        ("graphify", "use graphify for the repo's structure rather than building a map: it reads "
-                     "code with no model and no tokens; left: the brief skill queries "
-                     "graphify-out/ before reading files, and the digest says the graph exists "
-                     "and how fresh it is.",
-         "next-steps.md", "3"),
         ("recommend", "`handoff recommend [--category X] [--json]`: per category and "
                       "worker:model, pass rate first, then cost per passed sample, then "
                       "median steps and time. It reads suite results and repo sweeps, never "

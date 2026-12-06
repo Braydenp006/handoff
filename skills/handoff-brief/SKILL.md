@@ -33,6 +33,25 @@ command that proves it worked. Do it yourself when:
 - **the path is protected** (sync, merging, deletes, pairing, keys, TLS,
   login, or whatever `.handoff.json` forbids).
 
+## Finding `Where to look:`: graphify first
+
+Scouting is where a brief's tokens go, and graphify has already read the repo.
+When `graphify-out/graph.json` exists (the session digest mentions it, or
+`ls graphify-out`), query it before opening or grepping source:
+
+    graphify query "<what the change touches>" --budget 1500
+    graphify explain "<function>"        # what it connects to
+    graphify path "<A>" "<B>"            # how two things link
+
+Each hit prints `src=<file> loc=L<line>`. Take the file and line, read only
+that function (a ranged Read), and put them on `Where to look:`. A query
+returns related functions, not one answer: check the hit with a ranged read
+before you trust it. No graph: one targeted grep is fine, but do not build a
+graph in this session. Docs extraction run from a Claude session spends Claude
+tokens; ask the user to run `graphify extract . --backend gemini` (their Gemini
+key) or `graphify update .` (code only, offline, no key). After merging a brief
+that adds or moves functions, `graphify update .` refreshes it for free.
+
 ## The shape
 
 ```markdown

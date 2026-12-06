@@ -61,6 +61,8 @@ opens about 100 lines and runs one file in seconds.
     environment, and confirm it passes or fails cleanly for the right reason.
 11. After merging, run only what the change can break: the batch's new test
     files, plus the existing files that cover the modules the diffs touched
-    (`grep -l` the changed command or file name in the test directory). Run the
+    (`grep -l` the changed command or file name in the test directory, or
+    `graphify query "<function>"` when `graphify-out/` exists: test files that
+    reference it show up as neighbours). Run the
     full suite once before a push or a release, not after every merge. With one
     file per feature, parallel runs never conflict in the tests.

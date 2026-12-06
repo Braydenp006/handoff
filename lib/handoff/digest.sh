@@ -54,6 +54,14 @@ cmd_digest() {
   local have_jq=0
   command -v jq >/dev/null 2>&1 && have_jq=1
 
+  # A graphify graph, when one exists: the brief skill queries it before reading
+  # source, so say it is there and how old, newest source file aside.
+  local graph="$root/graphify-out/graph.json" age
+  if [[ -f "$graph" ]]; then
+    age=$((($(date +%s) - $(stat -c %Y "$graph" 2>/dev/null || stat -f %m "$graph")) / 86400))
+    printf 'graph   graphify-out/graph.json, %sd old: graphify query "<question>" before reading source\n' "$age"
+  fi
+
   # --- runs still going: a state.json whose pid answers kill -0 -----------
   if [[ "$have_jq" -eq 1 ]]; then
     local now st pid live_branch stage round started elapsed

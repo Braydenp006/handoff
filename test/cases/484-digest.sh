@@ -69,3 +69,15 @@ else
   sed 's/^/    off: /' <<<"$hint_off" | head -10
   FAIL=$((FAIL + 1))
 fi
+
+# A graphify graph in the repo is announced with its age; without one, no line.
+no_graph="$(cd "$digest_repo" && "$HANDOFF" digest 2>&1)"
+mkdir -p "$digest_repo/graphify-out" && echo '{}' >"$digest_repo/graphify-out/graph.json"
+with_graph="$(cd "$digest_repo" && "$HANDOFF" digest 2>&1)"
+if ! grep -q '^graph ' <<<"$no_graph" && grep -q '^graph   graphify-out/graph.json, 0d old' <<<"$with_graph"; then
+  printf 'ok   %s\n' "the digest announces a graphify graph and its age"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL %s\n' "the digest announces a graphify graph and its age"
+  FAIL=$((FAIL + 1))
+fi
