@@ -13,6 +13,7 @@ from .run import (bench_runs, busy_label, default_command, load_defaults,
                   new_defaults, new_run, run_brief, run_is_busy, run_rows, start_core)
 from .bench import BENCH_REFRESH_S, bench_fetch, group_rows, model_rows, models_doc, new_bench, pair_key, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers
 from .setup import Setup
+from . import mouse
 from .views import VIEWS, models_rows, render, review_default, session_banner, usage_scope
 
 # The setup form is drawn as one centred column of this width at most: wide
@@ -42,6 +43,11 @@ class Screen:
                      "bench": new_bench(initial_brief), "setup": None,
                      "defaults": new_defaults(),
                      "setup_reloaded": False,
+                     # What the mouse needs: the rows a click can pick (recorded
+                     # by the view as it draws), the line the pointer is over,
+                     # and the row the keys have selected.
+                     "hits": [], "hover": None, "selected_line": None,
+                     "selected_seen": None,
                      "review": {"stage": "browse", "index": 0, "branch": "",
                                 "dry": None, "run": None}}
 
@@ -355,6 +361,27 @@ class Screen:
             body = render(doc, view, cols, self.state)
             # Run scrolls its own log; every other view scrolls the whole body.
             offset = 0 if view == "run" else self.state["offset"]
+            visible = height - 4
+            # A selection that moved — by a key or by a click — must be on
+            # screen, and moving offset by the least that shows it keeps the
+            # rest of the list where the reader left it.
+            selected = self.state.get("selected_line")
+            if selected is not None and selected != self.state.get("selected_seen"):
+                if selected < offset:
+                    offset = selected
+                elif selected >= offset + visible:
+                    offset = selected - visible + 1
+                self.state["offset"] = offset
+                self.state["selected_seen"] = selected
+            if view != "run":
+                # Nothing past the end of the body: the wheel may ask for more,
+                # the frame cannot give it.
+                offset = max(0, min(offset, max(0, len(body) - visible)))
+                self.state["offset"] = offset
+            # Hovering has to look like what clicking does: only a row a click
+            # would pick is underlined, not every line under the pointer.
+            hover = self.state.get("hover")
+            pickable = {hit["line"] for hit in self.state.get("hits") or []}
             # Row 1 is the session banner, on every view: whether Claude is
             # told to plan and delegate must never be a thing to go and find.
             on, text = session_banner(doc, cols - 1)
@@ -363,7 +390,10 @@ class Screen:
             self.put(1, 0, text, cols, banner | curses.A_BOLD)
             for i, line in enumerate(body[offset: offset + max(1, height - 4)]):
                 mark = line[0] if line[:1] in MARKS else ""
-                self.put(2 + i, 0, plain(line), cols, attr_for(mark))
+                attr = attr_for(mark)
+                if offset + i == hover and offset + i in pickable:
+                    attr |= curses.A_BOLD | curses.A_UNDERLINE
+                self.put(2 + i, 0, plain(line), cols, attr)
 
         # Navigation: the active view inverted, the rest dim.
         x = 1
@@ -1183,6 +1213,17 @@ class Screen:
             # emulators) is ugly here, not broken: draw on and leave it visible.
             pass
         screen.keypad(True)
+        # The mouse, all of it: the wheel scrolls, a click picks, a motion
+        # hovers. A terminal that reports none of it makes these no-ops rather
+        # than errors, which is why they are wrapped.
+        try:
+            curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION)
+            curses.mouseinterval(0)
+        except curses.error:
+            pass
+        # Everything, motion included, said in the terminal's own words: curses
+        # masks report presses only, and hovering is a motion.
+        print("\033[?1003h", end="", flush=True)
         self.load_now()
         if self.open_setup_on_start and self.state.get("setup") is None:
             # Opened with --setup or --first-run (a first run): the wizard is the
@@ -1191,6 +1232,13 @@ class Screen:
             self.open_setup_on_start = False
             self.state["setup_only"] = self.setup_only
             self.open_setup()
+        try:
+            self.key_loop(screen)
+        finally:
+            print("\033[?1003l", end="", flush=True)
+
+    def key_loop(self, screen):
+        """The keys, until q: the frame, one getch, then whoever owns that key."""
         while True:
             # While a worker runs, wake up every 200ms so the log keeps moving;
             # while a load is in flight, 50ms so the first frame fills in almost
@@ -1244,6 +1292,17 @@ class Screen:
                     # than drawing an interface frame and waiting for a second
                     # keystroke to dismiss it.
                     return
+                continue
+            if key == curses.KEY_MOUSE:
+                # The wheel scrolls this view, a click picks the row or the tab
+                # under it. A terminal whose report disagrees with this frame is
+                # not an error: drop the event and wait for the next one.
+                try:
+                    _id, x, y, _z, bstate = curses.getmouse()
+                except curses.error:
+                    continue
+                mouse.on_mouse(self.state, x, y, bstate, screen.getmaxyx()[0],
+                               VIEWS, curses)
                 continue
             view = VIEWS[self.state["view"]]
             if view in ("Overview", "Workers", "History") and key == ord("g"):

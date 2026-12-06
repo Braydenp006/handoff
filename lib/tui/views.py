@@ -589,6 +589,7 @@ def view_workers(doc, state=None, width=100):
     recent = usage.get("recent") or []
 
     state = state or {}
+    hits = state.setdefault("hits", []) if state is not None else []
     index = state.get("worker", 0)
     index = max(0, min(index, len(workers) - 1)) if workers else 0
 
@@ -613,8 +614,15 @@ def view_workers(doc, state=None, width=100):
         ]
         mark = "" if worker_state(worker) == "ready" else S_DIM
         rows.append((mark, cells))
+    start = len(lines)
     lines += table(["worker", "state", "provider", "model", "runs", "pass", "cost"],
                    rows, aligns="llllrrr", width=width)
+    # A row is a thing a click can pick: the table is a header, a rule, then
+    # one line per row, so each row's line is where it is drawn.
+    for i in range(len(workers)):
+        hits.append({"line": start + 2 + i, "kind": "worker", "value": i})
+    if state is not None and workers:
+        state["selected_line"] = start + 2 + index
 
     if not workers:
         return lines + ["", S_DIM + "  no adapter files found; they live in share/workers/."]
@@ -701,6 +709,7 @@ def view_history(doc, state=None, width=100):
                   "    n or esc cancels — nothing has run yet"]
         return lines
 
+    hits = state.setdefault("hits", []) if state is not None else []
     scope, usage = usage_scope(doc, state)
     everywhere = scope == "global"
     recent = usage.get("recent") or []
@@ -726,9 +735,14 @@ def view_history(doc, state=None, width=100):
             seconds(run.get("duration_s")),
             money(run.get("cost"), (run.get("cost") or 0) > 0),
         ]))
+    start = len(lines)
     lines += table(["", "when", *(["repo"] if everywhere else []), "branch", "worker:model",
                     "accept", "tokens", "took", "cost"], rows,
                    aligns="lll" + ("l" if everywhere else "") + "lrrrr", width=width)
+    # The runs are the rows: a click on one reviews that run, as ↑/↓ would.
+    for i in range(len(recent)):
+        hits.append({"line": start + 2 + i, "kind": "history", "value": i})
+    state["selected_line"] = start + 2 + index
     lines += ["", S_DIM + ("    ↑/↓ picks a run · v reviews runs of this repo only: g goes back"
                            if everywhere else
                            "    ↑/↓ picks a run · v sends it for review (asks first)"),
@@ -1352,6 +1366,11 @@ def session_banner(doc, width):
 
 
 def render(doc, view, width=100, state=None):
+    if state is not None:
+        # Every frame starts with nothing under the pointer: a view with
+        # selectable rows records them again as it draws.
+        state["hits"] = []
+        state["selected_line"] = None
     if doc is None:
         return ["", "  handoff status failed. Is this a git repository with handoff?"]
     body = RENDER[view](doc, state, width)
