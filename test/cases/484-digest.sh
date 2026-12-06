@@ -46,8 +46,9 @@ if [[ "$(head -n 1 <<<"$digest_out")" == digest* ]] &&
   grep -qE '^open +c ' <<<"$digest_open" &&
   ! grep -qE '^open +a ' <<<"$digest_open" &&
   ! grep -qE '^open +b ' <<<"$digest_open" &&
-  grep -qE '^merged +1 unmarked \(merged or deleted\): b' <<<"$digest_out" &&
+  grep -qE '^merged +1 unmarked \(merged or deleted; 1 FAIL\): b' <<<"$digest_out" &&
   grep -qF 'recent  3 runs, 1 PASS 1 FAIL 1 QUOTA' <<<"$digest_out" &&
+  grep -qF 'heaviest a 12 steps 1k tok' <<<"$digest_out" &&
   grep -qE '^recent .*  c  QUOTA' <<<"$digest_recent" &&
   grep -qE '^recent .*  b  FAIL' <<<"$digest_recent" &&
   ! grep -qE '^recent .*  a  ' <<<"$digest_recent" &&
@@ -139,5 +140,34 @@ else
   printf 'FAIL %s\n' "the digest announces a graphify graph, its age and its core nodes"
   sed 's/^/    graph:  /' <<<"$with_graph" | head -10
   sed 's/^/    report: /' <<<"$with_report" | head -10
+  FAIL=$((FAIL + 1))
+fi
+
+# Unmarked merged work that all passed says so plainly, with no verdict counts
+# in the parenthesis. A QUOTA branch among them is counted, and named first.
+pass_repo="$(new_repo)"
+mkdir -p "$pass_repo/.handoff"
+cat >"$pass_repo/.handoff/usage.csv" <<'CSV'
+timestamp,branch,acceptance,stop,steps,total_tokens
+2026-01-05T09:00:00Z,handoff/e,PASS 3/3,acceptance,3,300
+CSV
+unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+git -C "$pass_repo" branch handoff/e
+pass_out="$(cd "$pass_repo" && "$HANDOFF" digest 2>&1)"
+pass_merged="$(grep -E '^merged ' <<<"$pass_out")"
+cat >>"$pass_repo/.handoff/usage.csv" <<'CSV'
+2026-01-06T09:00:00Z,handoff/f,PASS 2/3,quota_limit,4,400
+CSV
+git -C "$pass_repo" branch handoff/f
+quota_merged="$(cd "$pass_repo" && "$HANDOFF" digest 2>&1 | grep -E '^merged ')"
+if grep -qE '^merged +1 unmarked \(merged or deleted\): e' <<<"$pass_merged" &&
+  ! grep -q 'FAIL' <<<"$pass_merged" &&
+  grep -qE '^merged +2 unmarked \(merged or deleted; 1 QUOTA\): f, e' <<<"$quota_merged"; then
+  printf 'ok   %s\n' "the merged line names failing work first and stays plain when all passed"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL %s\n' "the merged line names failing work first and stays plain when all passed"
+  sed 's/^/    pass:  /' <<<"$pass_merged" | head -5
+  sed 's/^/    quota: /' <<<"$quota_merged" | head -5
   FAIL=$((FAIL + 1))
 fi

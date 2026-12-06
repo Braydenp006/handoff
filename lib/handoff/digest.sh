@@ -227,7 +227,7 @@ cmd_digest() {
   # A merged branch is not open work: it is finished and only waits for a mark.
   local n=${#r_br[@]} k shown=0
   local -A listed=()
-  local -a merged_br=()
+  local -a merged_br=() merged_ver=()
   for ((k = n - 1; k >= 0; k--)); do
     branch="${r_br[k]}"
     [[ -n "$branch" ]] || continue
@@ -236,6 +236,7 @@ cmd_digest() {
     [[ -n "${mark_of[$branch]:-}" ]] && continue
     if _digest_merged "$branch"; then
       merged_br+=("$branch")
+      merged_ver+=("${r_ver[k]}")
       continue
     fi
     [[ "$shown" -lt 8 ]] || continue
@@ -243,20 +244,42 @@ cmd_digest() {
     shown=$((shown + 1))
   done
 
-  # --- merged: unmarked work that landed, named so it can be marked -------
+  # --- merged: unmarked work that landed, failing ones first so they show --
   local m=${#merged_br[@]}
   if [[ "$m" -gt 0 ]]; then
-    local names="" more="" j
+    local names="" more="" j nfail=0 nquota=0 detail="merged or deleted"
+    local -a order=()
+    for ((j = 0; j < m; j++)); do
+      case "${merged_ver[j]}" in
+      FAIL) order+=("$j"); nfail=$((nfail + 1)) ;;
+      QUOTA) order+=("$j"); nquota=$((nquota + 1)) ;;
+      esac
+    done
+    for ((j = 0; j < m; j++)); do
+      case "${merged_ver[j]}" in
+      FAIL | QUOTA) ;;
+      *) order+=("$j") ;;
+      esac
+    done
+    if [[ "$nfail" -gt 0 || "$nquota" -gt 0 ]]; then
+      detail+="; "
+      [[ "$nfail" -gt 0 ]] && detail+="$nfail FAIL"
+      if [[ "$nquota" -gt 0 ]]; then
+        [[ "$nfail" -gt 0 ]] && detail+=", "
+        detail+="$nquota QUOTA"
+      fi
+    fi
     for ((j = 0; j < m && j < 3; j++)); do
-      names+="${names:+, }$(_digest_short "${merged_br[j]}")"
+      names+="${names:+, }$(_digest_short "${merged_br[${order[j]}]}")"
     done
     [[ "$m" -gt 3 ]] && more=", +$((m - 3)) more"
-    printf 'merged  %s unmarked (merged or deleted): %s%s  run: handoff mark <branch> clean|fixed|rejected "note"\n' \
-      "$m" "$names" "$more"
+    printf 'merged  %s unmarked (%s): %s%s  run: handoff mark <branch> clean|fixed|rejected "note"\n' \
+      "$m" "$detail" "$names" "$more"
   fi
 
   # --- recent: the last six rows in one line, then the ones that went wrong
-  local ts first last_ts="" runs=0 pass=0 fail=0 quota=0 tok=0 t
+  local ts first last_ts="" runs=0 pass=0 fail=0 quota=0 tok=0 t heavy=""
+  local h_i=-1 h_tok=-1
   local from=$((n > 6 ? n - 6 : 0))
   for ((k = n - 1; k >= from; k--)); do
     runs=$((runs + 1))
@@ -265,14 +288,24 @@ cmd_digest() {
     QUOTA) quota=$((quota + 1)) ;;
     *) fail=$((fail + 1)) ;;
     esac
-    [[ "${r_tok[k]}" =~ ^[0-9]+$ ]] && tok=$((tok + r_tok[k]))
+    if [[ "${r_tok[k]}" =~ ^[0-9]+$ ]]; then
+      tok=$((tok + r_tok[k]))
+      # Ties go to the newer row, and this loop starts at the newest one.
+      if [[ "${r_tok[k]}" -gt "$h_tok" ]]; then
+        h_tok="${r_tok[k]}"
+        h_i=$k
+      fi
+    fi
     [[ -n "$last_ts" ]] || last_ts="${r_ts[k]}"
   done
   if [[ "$runs" -gt 0 ]]; then
     ts="${last_ts:0:16}"
     ts="${ts/T/ }"
-    printf 'recent  %s runs, %s PASS %s FAIL %s QUOTA, %s tok, last %s\n' \
-      "$runs" "$pass" "$fail" "$quota" "$tok" "$ts"
+    if [[ "$h_i" -ge 0 ]]; then
+      heavy="heaviest $(_digest_short "${r_br[h_i]}") ${r_steps[h_i]} steps $((h_tok / 1000))k tok, "
+    fi
+    printf 'recent  %s runs, %s PASS %s FAIL %s QUOTA, %s tok, %slast %s\n' \
+      "$runs" "$pass" "$fail" "$quota" "$tok" "$heavy" "$ts"
     for ((k = n - 1; k >= from; k--)); do
       [[ "${r_ver[k]}" == PASS ]] && continue
       ts="${r_ts[k]:0:16}"
