@@ -780,6 +780,19 @@ def view_planned(doc, state=None, width=100):
         return S_DIM + indent + text
 
     ideas = [
+        ("orchestrators", "codex and agy planning, briefing, reviewing and merging as well "
+                          "as Claude does: the brief and tests skills in their own format "
+                          "(agy converts the plugin; codex needs AGENTS.md), the plan-and-"
+                          "delegate rule, the working rules Claude keeps in memory, a notice "
+                          "when a run ends, then the same planning request given to each and "
+                          "measured by first-try passes and merges that needed a fix.",
+         "next-steps.md", "1"),
+        ("hand off more", "find what Claude still does itself that a worker or a plain "
+                          "command could: `handoff merge` (apply, copy tests, run them, "
+                          "mark) and `handoff wait` need no model; scouting a brief's "
+                          "`Where to look:`, a first-pass review, docs research and test "
+                          "triage can go to cheap workers, saving time and Claude's usage.",
+         "next-steps.md", "2"),
         ("recommend", "`handoff recommend [--category X] [--json]`: per category and "
                       "worker:model, pass rate first, then cost per passed sample, then "
                       "median steps and time. It reads suite results and repo sweeps, never "
