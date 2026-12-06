@@ -101,7 +101,7 @@ on a new session only:
 - copilot: `--excluded-tools` for web, sub-agents, workflows, SQL, docs and
   semantic search; `--disable-builtin-mcps`; `--no-custom-instructions`.
 
-Measured on `bugfix/fix-the-off-by-one`, two runs each, all passing
+Measured on an early bugfix fixture (since retired), two runs each, all passing
 (2026-12-04): codex fell from ~58.8K to ~24.7K tokens a run (-58%), and its
 fixed cost per request from 13.4K to 6.0K input tokens; copilot fell from
 63-81K to 31-39K input tokens for the same 4-5 steps (-51%). Copilot's quota

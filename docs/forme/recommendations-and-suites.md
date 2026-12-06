@@ -215,3 +215,6 @@ Two things to know about them:
   "0 preflight warnings" rule is not enforced by `test/cases/400`: trimming them
   means telling the worker less about a multi-part task, so they are left as
   written. `400` validates everything else — 28 of 28 pass.
+
+
+**2026-12-06:** the easy fixtures (one per category, every worker passed them) were removed. Fixtures are now built to be able to fail: medium ones stay, and each category gains a `hard` one that `test/hard-bench-gate.sh` checks (4+ repo files, a fix across 2+ files, hidden cases only in check.sh, and a naive fix that must still fail).

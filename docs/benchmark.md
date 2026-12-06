@@ -121,8 +121,8 @@ compare workers on before you have written a brief of your own:
 handoff briefs                     # everything this install can run, two kinds
 handoff briefs --json              # the same list as one object
 handoff benchmark suites           # the fixtures, by category and difficulty
-handoff benchmark try data/csv-to-json --workers agy       # one sample of one fixture
-handoff benchmark validate data/csv-to-json                # is its check honest?
+handoff benchmark try database/migration-backfill --workers agy       # one sample of one fixture
+handoff benchmark validate database/migration-backfill                # is its check honest?
 handoff benchmark validate all                             # every fixture
 ```
 

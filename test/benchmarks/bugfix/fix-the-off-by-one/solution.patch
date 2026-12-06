@@ -1,9 +1,0 @@
-diff --git a/paginate.py b/paginate.py
---- a/paginate.py
-+++ b/paginate.py
-@@ -3,4 +3,4 @@
- 
- def page(items, n, size):
-     """Return page `n` of `items` when pages hold `size` items each."""
--    return items[n * size + 1:(n + 1) * size]
-+    return items[n * size:(n + 1) * size]

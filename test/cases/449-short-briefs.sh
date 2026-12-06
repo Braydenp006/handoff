@@ -35,12 +35,12 @@ fi
 # with solution.patch applied. It asks no worker, so it costs nothing.
 # `cmd && rc=0 || rc=$?` on purpose: under `set -e` a bare failing command would
 # end the case file instead of being measured.
-briefs_val="$( { "$HANDOFF" benchmark validate data/csv-to-json 2>&1; } )" \
+briefs_val="$( { "$HANDOFF" benchmark validate database/migration-backfill 2>&1; } )" \
   && briefs_val_rc=0 || briefs_val_rc=$?
-briefs_val_json="$("$HANDOFF" benchmark validate data/csv-to-json --json 2>/dev/null)"
+briefs_val_json="$("$HANDOFF" benchmark validate database/migration-backfill --json 2>/dev/null)"
 if [[ "$briefs_val_rc" -eq 0 ]] &&
   grep -qF "nothing is spent" <<<"$briefs_val" &&
-  grep -qE '^  ok    data/csv-to-json' <<<"$briefs_val" &&
+  grep -qE '^  ok    database/migration-backfill' <<<"$briefs_val" &&
   [[ "$(jq -r '.checked, .passed, .benchmarks[0].ok' <<<"$briefs_val_json" | tr '\n' ' ')" == "1 1 true " ]]; then
   printf 'ok   %s\n' "benchmark validate proves one fixture's check without a worker"
   PASS=$((PASS + 1))
@@ -66,7 +66,7 @@ fi
 # `try` is one fixture through the ordinary run path: the plan must name one
 # benchmark and one run, and must spend nothing.
 briefs_try="$( { cd "$(new_repo)" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" \
-  benchmark try data/csv-to-json --dry-run --json 2>&1; } )" \
+  benchmark try database/migration-backfill --dry-run --json 2>&1; } )" \
   && briefs_try_rc=0 || briefs_try_rc=$?
 if [[ "$briefs_try_rc" -eq 0 ]] &&
   [[ "$(jq -r '.dry_run, (.benchmarks | length), .runs, .repeat' <<<"$briefs_try" | tr '\n' ' ')" == "true 1 1 1 " ]]; then
@@ -88,9 +88,9 @@ from tui import views
 from tui.run import new_run
 from tui.screen import Screen
 
-rows = [{"kind": "benchmark", "id": "data/csv-to-json", "category": "data",
-         "name": "csv-to-json", "difficulty": "easy",
-         "command": "handoff benchmark try data/csv-to-json",
+rows = [{"kind": "benchmark", "id": "database/migration-backfill", "category": "database",
+         "name": "migration-backfill", "difficulty": "medium",
+         "command": "handoff benchmark try database/migration-backfill",
          "needs": "nothing: the fixture brings its own repo",
          "why": "a task with a check that decides pass or fail from the code alone"},
         {"kind": "tool", "id": "review", "command": "handoff review <branch>",
@@ -135,12 +135,12 @@ PYEOF
 )"
 
 if grep -qF "BENCHMARKS (1)" <<<"$briefs_view" &&
-  grep -qF "data (1 benchmark(s))" <<<"$briefs_view" &&
+  grep -qF "database (1 benchmark(s))" <<<"$briefs_view" &&
   grep -qF "review · handoff review <branch>" <<<"$briefs_view" &&
   grep -qF "PREVIOUS RUNS (0)" <<<"$briefs_view" &&
   grep -qF "CURSOR 4" <<<"$briefs_view" &&
-  grep -qF "ENTER confirm_default try data/csv-to-json" <<<"$briefs_view" &&
-  grep -qF "VALIDATE validate data/csv-to-json" <<<"$briefs_view" &&
+  grep -qF "ENTER confirm_default try database/migration-backfill" <<<"$briefs_view" &&
+  grep -qF "VALIDATE validate database/migration-backfill" <<<"$briefs_view" &&
   grep -qF "TOOL select browse no branch to review" <<<"$briefs_view"; then
   printf 'ok   %s\n' "the Run view folds the shipped briefs and confirms before running one"
   PASS=$((PASS + 1))

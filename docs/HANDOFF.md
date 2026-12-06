@@ -1204,7 +1204,7 @@ was ended the same day: it passed ~40% and twice stopped with nothing written.
     and denies webfetch/websearch/task; `OPENCODE_DISABLE_CLAUDE_CODE=1` keeps
     `~/.claude` out. ARGS now starts with `NAME=value` entries (run behind `env`).
 - **Slim workers** (`workers.<name>.slim`, like vibe's), measured on
-  `bugfix/fix-the-off-by-one`, 2 runs before/after, all passing:
+  an early bugfix fixture (since retired), 2 runs before/after, all passing:
   - codex −58% (~58.8K → ~24.7K tokens a run; 13.4K → 6.0K fixed input per
     request): `--disable` 12 unused features, `web_search="disabled"`,
     `project_doc_max_bytes=0`, `model_instructions_file` = `vibe-system.md`.

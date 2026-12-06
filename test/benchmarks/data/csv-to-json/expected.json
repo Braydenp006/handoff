@@ -1,6 +1,0 @@
-[
-  {"id": 1, "customer": "Ada", "amount": 12.5},
-  {"id": 3, "customer": "Linus", "amount": 7.25},
-  {"id": 4, "customer": "Barbara", "amount": 99.99},
-  {"id": 6, "customer": "Margaret", "amount": 3.75}
-]
