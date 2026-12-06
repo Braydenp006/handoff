@@ -146,7 +146,8 @@ per worker:model and the picks those numbers support (3+ runs, 80%+ passing).
 
 Keys: 1-6 or ←/→ switch views · ↑/↓ move · r refresh · d doctor · p prune ·
 ? what is not built. In Overview: h turns the session hint (Claude plans and
-delegates through handoff) on or off. In Run: two columns of fold-down sections (your briefs,
+delegates through handoff) on or off. In Overview, Workers and History: g
+switches between this repo's runs and every repo's. In Run: two columns of fold-down sections (this repo's briefs,
 benchmarks by category, tools | previous runs, sweeps found); j/k move, h/l
 switch column, space folds, enter runs the row (a category is a preset: pick a
 worker:model, confirm, y runs it), v validates a benchmark's own check or

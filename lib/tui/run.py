@@ -83,7 +83,7 @@ def run_rows(state, col):
 
     if col == 0:
         briefs = run.get("briefs") or []
-        if head("briefs", "your briefs", len(briefs)):
+        if head("briefs", "this repo's briefs", len(briefs)):
             rows += [{"kind": "brief", "path": p, "label": p, "depth": 1} for p in briefs]
         shipped = (state.get("defaults") or {}).get("rows") or []
         fixtures = [r for r in shipped if r.get("kind") == "benchmark"]

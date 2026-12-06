@@ -13,7 +13,7 @@ from .run import (bench_runs, busy_label, default_command, load_defaults,
                   new_defaults, new_run, run_brief, run_is_busy, run_rows, start_core)
 from .bench import BENCH_REFRESH_S, bench_fetch, group_rows, model_rows, models_doc, new_bench, pair_key, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers
 from .setup import Setup
-from .views import VIEWS, models_rows, render, review_default, session_banner
+from .views import VIEWS, models_rows, render, review_default, session_banner, usage_scope
 
 # The setup form is drawn as one centred column of this width at most: wide
 # enough for a model id and its instructions, narrow enough to read as a form.
@@ -843,7 +843,7 @@ class Screen:
         """
         review = self.state["review"]
         stage = review.get("stage") or "browse"
-        recent = ((self.state.get("doc") or {}).get("usage") or {}).get("recent") or []
+        recent = usage_scope(self.state.get("doc") or {}, self.state)[1].get("recent") or []
         run = review.get("run") or {}
 
         if stage == "confirm":
@@ -880,6 +880,9 @@ class Screen:
             review["index"] = max(0, index - 1)
             return True
         if key == ord("v") and recent:
+            if self.state.get("scope") == "global":
+                self.state["message"] = "v reviews a run of this repo: press g first"
+                return True
             return self.start_review(recent[index].get("branch") or "")
         return False
 
@@ -1217,6 +1220,16 @@ class Screen:
                     return
                 continue
             view = VIEWS[self.state["view"]]
+            if view in ("Overview", "Workers", "History") and key == ord("g"):
+                if not (self.state.get("doc") or {}).get("repo"):
+                    self.state["message"] = "not in a repo: these are already every repo's runs"
+                    continue
+                wide = self.state.get("scope") != "global"
+                self.state["scope"] = "global" if wide else "repo"
+                self.state["review"]["index"] = 0
+                self.state["message"] = ("showing every repo's runs" if wide
+                                         else "showing this repo's runs")
+                continue
             if view == "Overview" and key == ord("h"):
                 # A machine setting, written by the core like every other one.
                 on = (self.state.get("doc") or {}).get("session_hint", True)

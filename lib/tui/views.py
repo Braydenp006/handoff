@@ -1,5 +1,6 @@
 """the seven views, each a rendering of the core's JSON."""
 
+import os
 import time
 
 from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_STRONG, S_WARN, clip, glyphs, plain
@@ -341,11 +342,30 @@ def sweep_detail(detail, width):
     return lines
 
 
+def usage_scope(doc, state):
+    """("repo", usage) inside a repo unless g chose global; ("global", usage_global) otherwise."""
+    if (doc or {}).get("repo") and (state or {}).get("scope") != "global":
+        return "repo", doc.get("usage") or {}
+    return "global", (doc or {}).get("usage_global") or {}
+
+
+def scope_hint(doc, scope, what):
+    """The line under a toggled section: which runs these are, and what g does."""
+    if scope == "repo":
+        return S_DIM + f"    {what} in this repo {glyphs()['dot']} g shows {what} globally"
+    if (doc or {}).get("repo"):
+        return S_DIM + f"    {what} globally {glyphs()['dot']} g shows this repo"
+    return S_DIM + f"    {what} globally: not in a repo, so this is every repo's runs"
+
+
 def view_overview(doc, state=None, width=100):
     """Everything a first look needs: system, workers, usage, recent runs."""
+    def runs_text(n):
+        return f"{n} run" if n == 1 else f"{n} runs"
+
     cfg = doc.get("config") or {}
     git = doc.get("git") or {}
-    usage = doc.get("usage") or {}
+    scope, usage = usage_scope(doc, state)
     diag = doc.get("diagnostics") or {}
     workers = doc.get("workers") or []
     quota = quota_of(doc, state)
@@ -355,6 +375,28 @@ def view_overview(doc, state=None, width=100):
     stats = worker_stats(groups)
 
     lines = [""]
+    # The whole point of the tool, said first: what delegation has saved across
+    # every repo (a fact the core counts), or that there is nothing yet.
+    if "usage_global" in doc:
+        saved = doc.get("usage_global") or {}
+        tally = (saved.get("savings") or {}).get("tokens") or {}
+        delegated_runs = int(tally.get("delegated_runs") or 0)
+        lines.append(section("tokens saved", width))
+        if delegated_runs > 0:
+            repos = int(saved.get("repos") or 0)
+            lines.append(S_STRONG + clip(
+                f"    {human(tally.get('delegated'))} tokens saved across "
+                f"{repos} {'repo' if repos == 1 else 'repos'}", width))
+            said = f"    {runs_text(delegated_runs)} done by cheaper workers instead of claude"
+            priced = (saved.get("savings") or {}).get("money") or {}
+            if priced.get("usd") is not None:
+                said += (f" {glyphs()['dot']} ~{money(priced['usd'])} saved "
+                         f"vs {priced.get('baseline_model')}")
+            lines.append(S_DIM + clip(said, width))
+        else:
+            lines.append(S_DIM + clip("    nothing saved yet: every passed run on a "
+                                      "worker other than claude counts", width))
+        lines.append("")
     lines.append(section("system", width))
     config_state = ("valid" if cfg.get("valid") else
                     "invalid JSON" if cfg.get("exists") else "missing → handoff init")
@@ -411,7 +453,13 @@ def view_overview(doc, state=None, width=100):
 
     lines += quota_section(quota, width)
 
-    lines += ["", section("usage", width)]
+    lines += ["", section("usage in this repo" if scope == "repo" else "usage globally", width)]
+    if scope == "repo":
+        lines.append(S_DIM + "    g shows usage globally")
+    elif doc.get("repo"):
+        lines.append(S_DIM + "    g shows usage in this repo")
+    else:
+        lines.append(S_DIM + "    global: not in a repo, so this is every repo's runs")
     if not groups:
         lines += [S_DIM + "    no runs yet — press 4 to run a brief"]
     else:
@@ -443,8 +491,6 @@ def view_overview(doc, state=None, width=100):
     tally = savings.get("tokens") or {}
     delegated_runs = int(tally.get("delegated_runs") or 0)
     claude_runs = int(tally.get("claude_runs") or 0)
-    def runs_text(n):
-        return f"{n} run" if n == 1 else f"{n} runs"
 
     if savings and (delegated_runs or claude_runs):
         label = "saved     "
@@ -537,7 +583,7 @@ def view_workers(doc, state=None, width=100):
     """The worker list, the selected worker in full, and what can be done to it."""
     cfg = doc.get("config") or {}
     workers = doc.get("workers") or []
-    usage = doc.get("usage") or {}
+    scope, usage = usage_scope(doc, state)
     groups = usage.get("groups") or []
     stats = worker_stats(groups)
     recent = usage.get("recent") or []
@@ -550,7 +596,7 @@ def view_workers(doc, state=None, width=100):
     if not cfg.get("valid"):
         lines += [S_WARN + "  the config is not readable yet; "
                            "worker edits need it (handoff init writes one)", ""]
-    lines.append(section("workers", width))
+    lines += [section("workers", width), scope_hint(doc, scope, "stats")]
     rows = []
     for i, worker in enumerate(workers):
         stat = stats.get(worker.get("name")) or {}
@@ -655,9 +701,11 @@ def view_history(doc, state=None, width=100):
                   "    n or esc cancels — nothing has run yet"]
         return lines
 
-    usage = doc.get("usage") or {}
+    scope, usage = usage_scope(doc, state)
+    everywhere = scope == "global"
     recent = usage.get("recent") or []
-    lines = ["", section("history", width),
+    lines = ["", section("history globally" if everywhere else "history in this repo", width),
+             scope_hint(doc, scope, "history"),
              S_DIM + f"    the last {len(recent)} run(s), newest first {g['dot']} "
                      "a branch is a run: the diff lives in its worktree"]
     if not recent:
@@ -669,6 +717,7 @@ def view_history(doc, state=None, width=100):
         rows.append(("" if ok else S_BAD, [
             g["tri"] if i == index else " ",
             when(run.get("timestamp")),
+            *([clip(os.path.basename(run.get("repo") or "") or "-", 18)] if everywhere else []),
             branch_short(run.get("branch"), 34),
             clip(run.get("model") or "-", 26),
             "PASS" if ok else "FAIL",
@@ -676,9 +725,12 @@ def view_history(doc, state=None, width=100):
             seconds(run.get("duration_s")),
             money(run.get("cost"), (run.get("cost") or 0) > 0),
         ]))
-    lines += table(["", "when", "branch", "worker:model", "accept", "tokens", "took",
-                    "cost"], rows, aligns="llllrrrr", width=width)
-    lines += ["", S_DIM + "    ↑/↓ picks a run · v sends it for review (asks first)",
+    lines += table(["", "when", *(["repo"] if everywhere else []), "branch", "worker:model",
+                    "accept", "tokens", "took", "cost"], rows,
+                   aligns="lll" + ("l" if everywhere else "") + "lrrrr", width=width)
+    lines += ["", S_DIM + ("    ↑/↓ picks a run · v reviews runs of this repo only: g goes back"
+                           if everywhere else
+                           "    ↑/↓ picks a run · v sends it for review (asks first)"),
               S_DIM + "    git -C .handoff/worktrees/<branch> diff shows what a run did"]
     return lines
 
@@ -935,7 +987,7 @@ def models_rows(doc):
     so the view can draw both tables from this list and the key loop can move
     over exactly what was drawn.
     """
-    usage = (doc or {}).get("usage") or {}
+    usage = (doc or {}).get("usage_global") or (doc or {}).get("usage") or {}
     picked = {pick.get("category") or "": pick.get("model") or ""
               for pick in usage.get("picks") or []}
     categories = sorted({entry.get("category") or ""
@@ -1017,11 +1069,13 @@ def merges_text(group):
 
 def view_models(doc, state=None, width=100):
     """Every worker:model the ledger has measured, and what the numbers point to."""
-    usage = doc.get("usage") or {}
+    usage = doc.get("usage_global") or doc.get("usage") or {}
     groups = usage.get("groups") or []
     g = glyphs()
     lines = ["", section("recommendations", width),
-             S_DIM + f"    read from usage.csv{' since ' + usage['since'] if usage.get('since') else ''}"
+             S_DIM + f"    read from every repo's runs ({usage.get('repos') or 0} repo"
+                     f"{'' if usage.get('repos') == 1 else 's'})"
+                     f"{' since ' + usage['since'] if usage.get('since') else ''}"
                      f" {g['dot']} a pick needs {MIN_RUNS}+ runs of the same worker:model, "
                      "and passing means 80%+"]
     picks = recommend(groups)

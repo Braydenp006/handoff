@@ -12,7 +12,7 @@ sys.path.insert(0, os.environ["LIB"])
 from tui.style import plain
 from tui.views import view_overview
 
-doc = {"usage": {"totals": {"runs": 2, "passed": 2, "failed": 0, "pass_rate": 100},
+doc = {"repo": "/r", "usage": {"totals": {"runs": 2, "passed": 2, "failed": 0, "pass_rate": 100},
                 "savings": json.loads(os.environ["SAVINGS"])}}
 for line in view_overview(doc, width=int(os.environ["WIDTH"])):
     print(plain(line))

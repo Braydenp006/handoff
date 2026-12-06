@@ -68,6 +68,18 @@ rather than by what is left) — and refresh themselves while the screen is open
 row already merges its usage; a run's row is one line in *recent*, and the whole
 log is one keypress away in History.
 
+It opens on **tokens saved**: the tokens passed runs on cheaper workers took
+instead of claude, summed across every repo on this machine (benchmark suites
+excluded), from `handoff-report --global`, which merges each repo's `usage.csv`
+using the repos the machine ledger (`~/.local/state/handoff/spend.csv`) names.
+
+**This repo or every repo.** Overview's usage section, Workers' stats and History
+show this repo's runs inside a repo and every repo's outside one; the line under
+each section says which. `g` switches between the two. In History's global view a
+repo column appears and `v` (review) is refused: a review runs in its own repo.
+Models and its recommendations always read every repo, benchmark suites
+included, so each run anywhere improves the picks everywhere.
+
 **Workers** is where a worker is configured, not just described. Pick a row and:
 
 | key | does | runs |
@@ -85,7 +97,7 @@ that CLI's own stored token in-process to ask the provider what is left; it is
 never printed, logged or written anywhere.
 
 **Run** is the view that spends anything. It is two columns of fold-down
-sections: on the left **your briefs** (`.handoff/*.md`, newest first; folded
+sections: on the left **this repo's briefs** (`.handoff/*.md`, newest first; folded
 when there are more than 8), **benchmarks** (`all`, then one row per category,
 each unfolding with `space` into its fixtures) and **tools** (the review); on
 the right **previous runs** (usage.csv) and **sweeps found** (stored sweeps).
@@ -117,7 +129,7 @@ force anything. Quitting mid-run does not kill the worker — its output goes to
 log file, so the run finishes and the artifacts land where the CLI would put
 them.
 
-**Models** is every worker:model usage.csv has measured — runs, passes, pass
+**Models** is every worker:model any repo's usage.csv has measured — runs, passes, pass
 rate, median tokens, cache reads, median time, cost and cost per run — with the
 picks those numbers support above it: most reliable, fastest that passes,
 fewest tokens, cheapest per run, and any to avoid. A pick needs 3 runs of the

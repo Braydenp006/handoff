@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # handoff-report — summarize .handoff/usage.csv.
 #
-# Usage: handoff-report [--since YYYY-MM-DD] [--fails] [--top N]
+# Usage: handoff-report [--global] [--since YYYY-MM-DD] [--fails] [--top N]
 #
 # The CSV is written by bin/handoff. Columns are looked up by header name,
 # so rows written before cache_read_tokens, steps or rounds existed still
@@ -13,6 +13,7 @@ SINCE=""
 FAILS=0
 TOP=5
 JSON_MODE=0
+GLOBAL=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -22,6 +23,10 @@ while [[ $# -gt 0 ]]; do
     ;;
   --fails)
     FAILS=1
+    shift
+    ;;
+  --global)
+    GLOBAL=1
     shift
     ;;
   --json)
@@ -36,6 +41,7 @@ while [[ $# -gt 0 ]]; do
     cat <<'EOF'
 Usage: handoff-report [options]
 
+  --global             every repo in the machine ledger, not only this one
   --since YYYY-MM-DD   only runs on or after this date
   --top N              heaviest runs to show (default: 5)
   --fails              list failed runs instead of the summary
@@ -64,15 +70,99 @@ if [[ -n "$SINCE" && ! "$SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
   exit 3
 fi
 
-REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
-  echo "error: not inside a git repository" >&2
-  exit 3
+ST="${XDG_STATE_HOME:-$HOME/.local/state}/handoff"
+SUITES=""
+TMP_REPORT=""
+cleanup_report() {
+  if [[ -n "$TMP_REPORT" ]]; then rm -rf "$TMP_REPORT"; fi
 }
-CSV="$REPO_ROOT/.handoff/usage.csv"
-[[ -f "$CSV" ]] || {
-  echo "no runs yet: $CSV" >&2
-  exit 3
-}
+trap cleanup_report EXIT
+
+# The columns the rest of this script reads, in the order they are merged.
+COLS='timestamp,branch,model,agy_status,worker_status,duration_s,input_tokens,output_tokens,thinking_tokens,total_tokens,files_changed,acceptance,cache_read_tokens,steps,rounds,provider,model_requested,model_used,cost_usd,category,stop,repo'
+
+if [[ "$GLOBAL" -eq 1 ]]; then
+  # Every repo the machine ledger knows, plus this one, kept only when it has
+  # runs to report. Suites teach models rather than save time, so they are
+  # marked for the tallies that would otherwise count them as history.
+  REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  SUITES="$ST/suites/"
+  repos=()
+  if [[ -n "$REPO_ROOT" && -f "$REPO_ROOT/.handoff/usage.csv" ]]; then
+    repos+=("$REPO_ROOT")
+  fi
+  if [[ -f "$ST/spend.csv" ]]; then
+    while IFS= read -r path; do
+      if [[ -z "$path" || ! -f "$path/.handoff/usage.csv" ]]; then continue; fi
+      seen=0
+      for r in "${repos[@]+"${repos[@]}"}"; do
+        if [[ "$r" == "$path" ]]; then seen=1; fi
+      done
+      if [[ "$seen" -eq 0 ]]; then repos+=("$path"); fi
+    done < <(awk -F, 'NR > 1 && $2 != "" { print $2 }' "$ST/spend.csv" | sort -u)
+  fi
+  if [[ ${#repos[@]} -eq 0 ]]; then
+    echo "no runs yet: $ST/spend.csv" >&2
+    exit 3
+  fi
+  TMP_REPORT="$(mktemp -d)"
+  CSV="$TMP_REPORT/usage.csv"
+  MARKS="$TMP_REPORT/marks.csv"
+  printf '%s\n' "$COLS" >"$CSV"
+  : >"$MARKS"
+  for r in "${repos[@]}"; do
+    # Remap by header name, so a repo written before a column existed still
+    # merges; the repo column says where the row came from.
+    awk -F, -v cols="$COLS" -v repo="$r" '
+      BEGIN { n = split(cols, C, ",") }
+      NR == 1 {
+        for (i = 1; i <= NF; i++) { h = $i; gsub(/\r/, "", h); col[h] = i }
+        next
+      }
+      NF == 0 { next }
+      {
+        out = ""
+        for (i = 1; i <= n; i++) {
+          if (C[i] == "repo") v = repo
+          else if (C[i] in col) v = $(col[C[i]])
+          else v = ""
+          gsub(/,/, " ", v)
+          gsub(/\t/, " ", v)
+          out = out (i > 1 ? "," : "") v
+        }
+        print out
+      }' "$r/.handoff/usage.csv" >>"$CSV"
+    if [[ -f "$r/.handoff/marks.csv" ]]; then
+      awk -F, -v repo="$r" '
+        NR == 1 { next }
+        NF < 2 { next }
+        {
+          out = $1 "," repo "|" $2
+          for (i = 3; i <= NF; i++) out = out "," $i
+          print out
+        }' "$r/.handoff/marks.csv" >>"$MARKS"
+    fi
+  done
+  # Repos people work in: a suite's throwaway repo teaches models but is not one.
+  NREPOS=0
+  for r in "${repos[@]}"; do
+    [[ "$r/" == "$SUITES"* ]] || NREPOS=$((NREPOS + 1))
+  done
+  SCOPE="global"
+else
+  REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+    echo "error: not inside a git repository" >&2
+    exit 3
+  }
+  CSV="$REPO_ROOT/.handoff/usage.csv"
+  if [[ ! -f "$CSV" ]]; then
+    echo "no runs yet: $CSV" >&2
+    exit 3
+  fi
+  MARKS="$REPO_ROOT/.handoff/marks.csv"
+  NREPOS=1
+  SCOPE="repo"
+fi
 
 # Shared awk prologue: column lookup by header name, thousands separators,
 # and an insertion-sort median (small files, and no dependency on gawk).
@@ -119,13 +209,19 @@ NR == 1 {
 # cost. Prices come from `handoff prices`, so there is one table, not two.
 money_json() {
   # shortcut: repo config only, not --user; use handoff config when it can print merged
-  local baseline prices rows
+  local baseline prices rows conf
   baseline="$(jq -r '.workers.claude.default // .workers.claude.model // empty' \
     "$REPO_ROOT/.handoff.json" 2>/dev/null || true)"
+  if [[ -z "$baseline" ]]; then
+    conf="${XDG_CONFIG_HOME:-$HOME/.config}/handoff/config.json"
+    baseline="$(jq -r '.workers.claude.default // .workers.claude.model // empty' \
+      "$conf" 2>/dev/null || true)"
+  fi
   prices="$("$(dirname "$0")/handoff" prices --json --usd 2>/dev/null || true)"
   [[ -n "$prices" ]] || prices='{"models": []}'
-  rows="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
+  rows="$(awk -F, -v since="$SINCE" -v suites="$SUITES" "$AWK_LIB"'
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
+    suites != "" && index(field("repo"), suites) == 1 { next }
     {
       w = field("model"); sub(/:.*/, "", w)
       if (w == "claude") { next }
@@ -177,7 +273,7 @@ money_json() {
 
 if [[ "$JSON_MODE" -eq 1 ]]; then
   # TSV out of awk, jq for the shape: jq does the escaping, awk does the maths.
-  groups_tsv="$(awk -F, -v since="$SINCE" -v marksfile="$REPO_ROOT/.handoff/marks.csv" "$AWK_LIB"'
+  groups_tsv="$(awk -F, -v since="$SINCE" -v marksfile="$MARKS" "$AWK_LIB"'
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
     {
       m = field("model"); if (m == "") m = "unknown"
@@ -190,7 +286,10 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       toksum[m] += number("total_tokens")
       dursum[m] += number("duration_s")
       b = field("branch")
-      if (b != "") mdl_by_branch[b] = m
+      if (b != "") {
+        k = (field("repo") != "" ? field("repo") "|" b : b)
+        mdl_by_branch[k] = m
+      }
       st = field("stop")
       if (st == "") {
         if (field("acceptance") ~ /^PASS/) st = "passed"
@@ -324,20 +423,22 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       }
     }' "$CSV")"
 
-  recent_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
+  recent_tsv="$(awk -F, -v since="$SINCE" -v suites="$SUITES" "$AWK_LIB"'
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
+    suites != "" && index(field("repo"), suites) == 1 { next }
     {
-      printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\t%s\n",
+      printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n",
         field("timestamp"), field("branch"), field("model"), field("worker_status"),
         field("agy_status"), field("acceptance"), number("total_tokens"),
         field("cost_usd"), field("duration_s"), number("files_changed"),
-        field("rounds"), field("model_used"), field("category")
+        field("rounds"), field("model_used"), field("category"), field("repo")
     }' "$CSV" | tail -n 50 | tac 2>/dev/null || true)"
 
   # Tokens claude never saw because a run went to another worker: a fact, not
   # an estimate, so no prices here. The worker is the model column's prefix.
-  savings_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
+  savings_tsv="$(awk -F, -v since="$SINCE" -v suites="$SUITES" "$AWK_LIB"'
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
+    suites != "" && index(field("repo"), suites) == 1 { next }
     {
       w = field("model")
       sub(/:.*/, "", w)
@@ -352,6 +453,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
   money="$(money_json)"
 
   jq -n --arg since "$SINCE" \
+    --arg scope "$SCOPE" \
+    --argjson repos "$NREPOS" \
     --argjson money "$money" \
     --argjson groups "$(printf '%s' "$groups_tsv" | jq -Rn '
       [inputs | select(length > 0) | split("\t")
@@ -422,12 +525,15 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
           cost: (.[7] | num), duration_s: (.[8] | num),
           files_changed: (.[9] | num), rounds: ((.[10] | num) // 1),
           model_used: (.[11] // ""),
-          category: ((.[12] // "") | if . == "" then "general" else . end)}]')" \
+          category: ((.[12] // "") | if . == "" then "general" else . end),
+          repo: (.[13] // "")}]')" \
     --argjson savings "$(printf '%s' "$savings_tsv" | jq -Rn '
       inputs | split("\t")
       | {delegated: (.[0] | tonumber), sent_to_claude: (.[1] | tonumber),
          delegated_runs: (.[2] | tonumber), claude_runs: (.[3] | tonumber)}')" \
     '{since: (if $since == "" then null else $since end),
+      scope: $scope,
+      repos: $repos,
       groups: ($groups | sort_by(-.runs)),
       categories: $categories,
       picks: $picks,

@@ -114,6 +114,11 @@ cmd_status() {
     usage="$(cd "$repo" && "$BIN_DIR/handoff-report" --json 2>/dev/null || printf 'null')"
     [[ -n "$usage" ]] || usage='null'
   fi
+  # Every repo's runs, from the machine ledger: what the views show outside a
+  # repo, and the pool Models and its recommendations read.
+  local usage_global
+  usage_global="$("$BIN_DIR/handoff-report" --global --json 2>/dev/null || true)"
+  [[ -n "$usage_global" ]] || usage_global='null'
   # doctor recomputes on purpose: its answer depends on this repo, and a cache
   # keyed by time alone served one repo's checks to another. It costs ~100ms now
   # that its own quota check reads the cache instead of the provider.
@@ -250,7 +255,7 @@ cmd_status() {
   doc="$(jq -n \
     --arg version "$version" --arg repo "$repo" \
     --argjson config "$config_json" --argjson git "$git_json" \
-    --argjson usage "$usage" --argjson diagnostics "$diagnostics" \
+    --argjson usage "$usage" --argjson usage_global "$usage_global" --argjson diagnostics "$diagnostics" \
     --argjson quota "$quota" --argjson setup "$setup_json" \
     --argjson currency "$currency_json" --argjson prices "$prices_json" \
     --argjson running "$running" \
@@ -265,7 +270,7 @@ cmd_status() {
     '{version: $version,
       repo: (if $repo == "" then null else $repo end),
       config: $config, workers: $workers, git: $git,
-      usage: $usage, quota: $quota, diagnostics: $diagnostics, setup: $setup,
+      usage: $usage, usage_global: $usage_global, quota: $quota, diagnostics: $diagnostics, setup: $setup,
       currency: $currency, prices: $prices, running: $running,
       session_hint: $session_hint}')"
 
