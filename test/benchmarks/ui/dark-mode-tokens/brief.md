@@ -6,23 +6,16 @@ Scope: tokens.css, styles.css, components.css, forms.css
 
 Read only: tokens.css, styles.css, components.css, forms.css, index.html, settings.html
 
+Where to look: every hex or `rgb()` literal colour the four stylesheets paint, and the palette `tokens.css` should own.
+
 Do not touch: index.html, settings.html, anything else.
 
-The workspace dashboard has two pages (`index.html`, `settings.html`) that share
-four stylesheets. Every colour the pages paint is currently written as a hex or
-`rgb()` literal somewhere in the stylesheets, and there is no dark theme.
+Every colour the two pages paint is a literal in the stylesheets, and there is no dark theme. Make the palette live in `tokens.css` only:
 
-Make the palette live in `tokens.css` only:
-
-- Declare one `--color-…` custom property per colour on `:root`, and use
-  `var(--color-…)` in the other stylesheets in place of every literal colour.
-- Add a `:root[data-theme="dark"]` block that overrides **every** token with a
-  darker value, adding no token that `:root` does not already define.
-- After the change, no file except `tokens.css` may contain a hex colour or an
-  `rgb()`/`rgba()`/`hsl()`/`hsla()` call, and every `var()` must name a token
-  that `tokens.css` defines.
-- Keep every selector, property and declaration where it is, and keep the two
-  pages exactly as they are: their markup is not part of the change.
+- Declare one `--color-…` custom property per colour on `:root`, and use `var(--color-…)` in the other stylesheets in place of every literal colour.
+- Add a `:root[data-theme="dark"]` block that overrides **every** token with a darker value, adding no token that `:root` does not already define.
+- After the change, no file except `tokens.css` may contain a hex colour or an `rgb()`/`rgba()`/`hsl()`/`hsla()` call, and every `var()` must name a token that `tokens.css` defines.
+- Keep every selector, property and declaration where it is, and keep the two pages exactly as they are: their markup is not part of the change.
 
 Acceptance: `bash {{BENCH}}/check.sh`
 
