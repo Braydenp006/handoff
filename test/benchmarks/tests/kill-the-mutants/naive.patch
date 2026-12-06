@@ -1,0 +1,42 @@
+diff --git a/test_module.py b/test_module.py
+index 5fdb0c5..019b892 100644
+--- a/test_module.py
++++ b/test_module.py
+@@ -1,17 +1,28 @@
+-"""Tests for metering. The suite is discovered with `python3 -m unittest`.
+-
+-Extend this file; check.sh runs it against the module and against a handful of
+-deliberately broken copies of it.
+-"""
++"""Tests for metering.usage: the happy path, which is what a first pass writes."""
+ 
+ import unittest
+ 
+-from metering.usage import billable_units
++from metering.usage import billable_units, cycle_report, deltas
++
++
++class UsageTest(unittest.TestCase):
++    def test_increases_add_up(self):
++        self.assertEqual(deltas([0, 10, 25]), [10, 15])
++
++    def test_free_allowance_is_subtracted(self):
++        self.assertEqual(billable_units([0, 100], free=40), 60)
++
++    def test_reboot_restarts_the_count(self):
++        self.assertEqual(deltas([100, 5, 9]), [4])
+ 
++    def test_report_of_a_cycle(self):
++        report = cycle_report([0, 6000], quantum=100)
++        self.assertEqual(report["units"], 6000)
++        self.assertEqual(report["tier"], "flow")
++        self.assertEqual(report["overage"], 3500)
+ 
+-class SmokeTest(unittest.TestCase):
+-    def test_one_reading_is_not_usage(self):
+-        self.assertEqual(billable_units([7]), 0)
++    def test_report_uses_the_free_allowance(self):
++        self.assertEqual(cycle_report([0, 100], free=40)["units"], 60)
+ 
+ 
+ if __name__ == "__main__":

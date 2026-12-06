@@ -1,0 +1,138 @@
+diff --git a/components.css b/components.css
+index 82c3d25..2b4c4d6 100644
+--- a/components.css
++++ b/components.css
+@@ -1,22 +1,22 @@
+ .button {
+-  background: #2563eb;
+-  color: #ffffff;
+-  border: 1px solid #1d4ed8;
++  background: var(--color-accent);
++  color: var(--color-on-accent);
++  border: 1px solid var(--color-accent-strong);
+   border-radius: 6px;
+   padding: 8px 14px;
+ }
+ 
+ .card {
+-  background: #ffffff;
+-  border: 1px solid #e2e2e8;
+-  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);
++  background: var(--color-surface);
++  border: 1px solid var(--color-border);
++  box-shadow: 0 1px 2px var(--color-shadow);
+   border-radius: 8px;
+   padding: 16px;
+ }
+ 
+ .badge-danger {
+-  background: #b91c1c;
+-  color: #ffffff;
++  background: var(--color-danger);
++  color: var(--color-on-accent);
+   border-radius: 999px;
+   padding: 2px 10px;
+ }
+diff --git a/forms.css b/forms.css
+index c4d5c34..2236244 100644
+--- a/forms.css
++++ b/forms.css
+@@ -1,19 +1,19 @@
+ .field input {
+-  background: #ffffff;
+-  border: 1px solid #c9cbd3;
+-  color: #1b1d21;
++  background: var(--color-surface);
++  border: 1px solid var(--color-field-border);
++  color: var(--color-text);
+   padding: 6px 10px;
+ }
+ 
+ .field input::placeholder {
+-  color: #6b7280;
++  color: var(--color-placeholder);
+ }
+ 
+ .field input:disabled {
+-  background: #eceef2;
+-  color: #8a90a0;
++  background: var(--color-disabled);
++  color: var(--color-disabled-text);
+ }
+ 
+ .field .hint {
+-  color: #5b6270;
++  color: var(--color-muted);
+ }
+diff --git a/styles.css b/styles.css
+index 67786b3..7e25082 100644
+--- a/styles.css
++++ b/styles.css
+@@ -1,18 +1,18 @@
+ body {
+   margin: 0;
+-  background: #f7f7f9;
+-  color: #1b1d21;
++  background: var(--color-canvas);
++  color: var(--color-text);
+   font-family: system-ui, sans-serif;
+ }
+ 
+ .site-header {
+-  background: #ffffff;
+-  border-bottom: 1px solid #e2e2e8;
++  background: var(--color-surface);
++  border-bottom: 1px solid var(--color-border);
+   padding: 16px 24px;
+ }
+ 
+ .site-footer {
+-  background: #eef0f4;
+-  color: #5b6270;
++  background: var(--color-footer);
++  color: var(--color-muted);
+   padding: 16px 24px;
+ }
+diff --git a/tokens.css b/tokens.css
+index 7ab34d0..d19e081 100644
+--- a/tokens.css
++++ b/tokens.css
+@@ -1,2 +1,36 @@
+-/* Design tokens for the workspace dashboard.
+-   No palette is defined yet: the stylesheets still name colours directly. */
++/* Design tokens: this file is the only place a colour value may live. */
++:root {
++  --color-canvas: #f7f7f9;
++  --color-text: #1b1d21;
++  --color-surface: #ffffff;
++  --color-border: #e2e2e8;
++  --color-footer: #eef0f4;
++  --color-muted: #5b6270;
++  --color-accent: #2563eb;
++  --color-accent-strong: #1d4ed8;
++  --color-on-accent: #ffffff;
++  --color-danger: #b91c1c;
++  --color-shadow: rgb(15 23 42 / 8%);
++  --color-field-border: #c9cbd3;
++  --color-placeholder: #6b7280;
++  --color-disabled: #eceef2;
++  --color-disabled-text: #8a90a0;
++}
++
++:root[data-theme="dark"] {
++  --color-canvas: #101218;
++  --color-text: #e6e8ef;
++  --color-surface: #1a1d25;
++  --color-border: #2c313d;
++  --color-footer: #161922;
++  --color-muted: #9aa2b4;
++  --color-accent: #4f8cff;
++  --color-accent-strong: #2f6fe4;
++  --color-on-accent: #0b0d12;
++  --color-danger: #f2706b;
++  --color-shadow: rgb(0 0 0 / 55%);
++  --color-field-border: #3a4150;
++  --color-placeholder: #7f8798;
++  --color-disabled: #232732;
++  --color-disabled-text: #6b7385;
++}

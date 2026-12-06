@@ -1,0 +1,7 @@
+{
+  "category": "shell",
+  "name": "rotate-logs-safely",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "Log rotation under a cron that may overlap itself. The trap: quoting the loop variable and adding the flock looks like the whole fix, but `for f in $(ls)` still splits names on whitespace, an unquoted bare name is read as an option by gzip, and a truncated log is re-rotated on the second run, pushing real history up behind an empty .1.gz. check.sh builds logs/ with spaces, a newline and a leading dash, snapshots the archive for the idempotency test, and holds rotate.lock with flock to prove the refusal path."
+}

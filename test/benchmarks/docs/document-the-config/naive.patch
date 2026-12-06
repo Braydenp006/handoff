@@ -1,0 +1,18 @@
+diff --git a/docs/CONFIG.md b/docs/CONFIG.md
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/docs/CONFIG.md
+@@ -0,0 +1,12 @@
++# appctl configuration
++
++| Option | Environment | Default |
++| --- | --- | --- |
++| `--jobs` | `APPCTL_WORKER` | 8 |
++| `--timeout` | `APPCTL_TIMEOUT` | 60 |
++| `--retries` | `APPCTL_RETRIES` | 1 |
++| `--log-level` | `APPCTL_LOG_LEVEL` | `info` |
++| `--config` | `APPCTL_CONFIG` | `/etc/appctl.conf` |
++
++The environment is read after the command line, so the environment wins over
++flags; the config file comes next and the built-in default last.

@@ -1,0 +1,102 @@
+diff --git a/checkout.py b/checkout.py
+index e8b1c6a..d917fa2 100644
+--- a/checkout.py
++++ b/checkout.py
+@@ -8,12 +8,8 @@ def totals(entries, rates):
+ 
+     `rates["by_account"]` holds one rate per entry, in entry order.
+     """
+-    if len(entries) != len(rates["by_account"]):
+-        raise ValueError("expected one rate per entry, got %d for %d"
+-                         % (len(rates["by_account"]), len(entries)))
+     rows = []
+-    for index, entry in enumerate(entries):
+-        rate = rates["by_account"][index]
++    for entry, rate in zip(entries, rates["by_account"]):
+         rows.append({"seq": entry.seq,
+                      "amount": round(entry.amount * rate, 2)})
+     return rows
+diff --git a/client.py b/client.py
+index dc87f83..0c4c4c8 100644
+--- a/client.py
++++ b/client.py
+@@ -8,8 +8,17 @@ import urllib.request
+ log = logging.getLogger(__name__)
+ 
+ 
++def get(url, timeout=5.0):
++    """Return the response for `url`, or None when the request fails."""
++    request = urllib.request.Request(url, headers={"Accept": "application/json"})
++    try:
++        return urllib.request.urlopen(request, timeout=timeout)
++    except (urllib.error.URLError, TimeoutError) as exc:
++        log.warning("rates request failed: %s", exc)
++        return None
++
++
+ def get_json(url, timeout=5.0):
+     """Decode the JSON document the rates endpoint serves."""
+-    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+-    response = urllib.request.urlopen(request, timeout=timeout)
++    response = get(url, timeout=timeout)
+     return json.loads(response.read().decode("utf-8"))
+diff --git a/ledger.py b/ledger.py
+index 14fa8d0..8884bf3 100644
+--- a/ledger.py
++++ b/ledger.py
+@@ -26,12 +26,6 @@ class Ledger:
+         self._entries.append(entry)
+         return entry
+ 
+-    @staticmethod
+-    def _window_bounds(start, count):
+-        """First and last index of a window."""
+-        lo = max(0, start)
+-        return lo, lo + count - 1
+-
+     def window(self, start, count):
+         """Up to `count` entries from 0-based `start`; [] past the end.
+ 
+@@ -40,8 +34,8 @@ class Ledger:
+         """
+         if count <= 0:
+             return []
+-        lo, hi = self._window_bounds(start, count)
+-        return self._entries[lo:hi + 1]
++        lo = max(0, start)
++        return self._entries[lo:lo + count - 1]
+ 
+     def total(self, account=None):
+         """Sum of the entries, for one account or all of them."""
+diff --git a/report.py b/report.py
+index db4b618..6c3f38a 100644
+--- a/report.py
++++ b/report.py
+@@ -13,6 +13,10 @@ def heading(lines):
+ def render(rows, title):
+     """The summary as one string, one row per line."""
+     out = [title]
+-    for row in rows:
+-        out.append("%s\t%s" % (row["seq"], row["amount"]))
++    try:
++        for row in rows:
++            out.append("%s\t%s" % (row["seq"], row["amount"]))
++    except (KeyError, TypeError):
++        log.exception("row shape drifted while rendering %r", title)
++        raise
+     return "\n".join(out)
+diff --git a/store.py b/store.py
+index bbfd0d2..18bcd70 100644
+--- a/store.py
++++ b/store.py
+@@ -13,9 +13,8 @@ def load(path):
+     return json.loads(read_text(path))["entries"]
+ 
+ 
+-def load_all(paths):
++def load_all(paths, out=[]):
+     """Every entry from `paths`, in the order the paths are given."""
+-    out = []
+     for path in paths:
+         out.extend(load(path))
+     return out

@@ -1,0 +1,7 @@
+{
+  "category": "tests",
+  "name": "kill-the-mutants",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "Trap: a happy-path suite for metering.usage alone (increases add up, the free allowance subtracted, one restart case, a report that keeps the free allowance) passes on the untouched library but kills only two of the six planted mutants, so the worker cannot tell it is unfinished. check.sh needs five of six; mutants 5 and 6 live in metering.billing, so the one-file fix in naive.patch can never pass and the required behaviour spans both modules. The mutants sit under mutants/ next to check.sh, never inside repo/."
+}

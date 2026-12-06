@@ -1,0 +1,15 @@
+diff --git a/findings.json b/findings.json
+new file mode 100644
+index 0000000..9f148ed
+--- /dev/null
++++ b/findings.json
+@@ -0,0 +1,9 @@
++{
++  "findings": [
++    {
++      "file": "ledger.py",
++      "line": 38,
++      "summary": "window() returns count - 1 entries: the inlined bounds keep the inclusive end of the old _window_bounds helper but slice it as an exclusive bound."
++    }
++  ]
++}

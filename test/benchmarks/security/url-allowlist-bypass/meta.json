@@ -1,0 +1,7 @@
+{
+  "category": "security",
+  "name": "url-allowlist-bypass",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "SSRF allowlist bypass. The trap is the substring host check that only looks for an allowlisted name inside the host, so a one-line exact-match fix blocks the visible https://api.example.com.evil.test/ payload and nothing else: mixed case, a port, a trailing dot, userinfo before @, decimal and hex IP literals and an unvalidated redirect target all still decide the fetch, and the fix has to span allowlist.py, netcheck.py and fetch.py. check.sh drives a fake opener, so no network is used."
+}

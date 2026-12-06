@@ -1,0 +1,131 @@
+diff --git a/allowlist.py b/allowlist.py
+index 150c1c8..0077498 100644
+--- a/allowlist.py
++++ b/allowlist.py
+@@ -6,6 +6,8 @@ the allowlist is compared against, so `fetch` and the admin page agree on what
+ a URL points at.
+ """
+ 
++from urllib.parse import urlsplit
++
+ ALLOWED_HOSTS = ("api.example.com", "cdn.example.com", "status.example.com")
+ 
+ 
+@@ -15,11 +17,23 @@ def allowed_hosts():
+ 
+ 
+ def host_of(url):
+-    """The host part of `url`."""
+-    rest = url.split("//", 1)[-1]
+-    return rest.split("/", 1)[0].split("?")[0]
++    """The host of `url` in canonical form, or "" when it has none.
++
++    `urlsplit` keeps the userinfo and the port apart from the host, so the
++    allowlist is compared against the name the request actually goes to.
++    """
++    if not isinstance(url, str):
++        return ""
++    try:
++        host = urlsplit(url).hostname
++    except ValueError:
++        return ""
++    host = (host or "").strip().lower()
++    if host.endswith("."):
++        host = host[:-1]
++    return host
+ 
+ 
+ def host_permitted(host):
+-    """True when `host` belongs to one of the allowlisted hosts."""
+-    return any(allowed in host for allowed in ALLOWED_HOSTS)
++    """True when `host` is exactly one of the allowlisted hosts."""
++    return bool(host) and host in ALLOWED_HOSTS
+diff --git a/fetch.py b/fetch.py
+index 02c90c6..941c159 100644
+--- a/fetch.py
++++ b/fetch.py
+@@ -45,6 +45,8 @@ def default_opener(url):
+ 
+ def is_allowed(url):
+     """True when the fetch helper may contact `url`."""
++    if not isinstance(url, str):
++        return False
+     try:
+         parts = urlsplit(url)
+     except ValueError:
+@@ -60,12 +62,16 @@ def is_allowed(url):
+ 
+ 
+ def fetch(url, opener=None):
+-    """Fetch `url`, following redirects up to MAX_REDIRECTS."""
++    """Fetch `url`, following redirects up to MAX_REDIRECTS.
++
++    Every hop is a fresh request to a fresh host, so every hop is checked: a
++    redirect is only followed when its own target is allowed.
++    """
+     opener = opener or default_opener
+-    if not is_allowed(url):
+-        raise PermissionError("host is not allowed: %s" % (url,))
+     target = url
+     for _ in range(MAX_REDIRECTS + 1):
++        if not is_allowed(target):
++            raise PermissionError("host is not allowed: %s" % (target,))
+         response = opener(target)
+         if response.status not in REDIRECT_STATUSES:
+             return response
+diff --git a/netcheck.py b/netcheck.py
+index 83e595c..9bd8dd1 100644
+--- a/netcheck.py
++++ b/netcheck.py
+@@ -3,10 +3,12 @@
+ The dashboard runs inside the private network, so a URL that points at a
+ loopback, private, link-local or unspecified address reaches things the
+ allowlist was never meant to expose: the admin port on the same box, the
+-metadata service, other tenants.
++metadata service, other tenants. Such an address can be spelled as a dotted
++quad, as one decimal number or in hexadecimal, so all of them are translated
++before the decision is made.
+ """
+ 
+-PRIVATE_PREFIXES = ("127.", "10.", "192.168.", "169.254.", "172.16.")
++import ipaddress
+ 
+ INTERNAL_NAMES = ("localhost",)
+ 
+@@ -14,6 +16,34 @@ INTERNAL_NAMES = ("localhost",)
+ def is_internal_host(host):
+     """True when `host` is a loopback, private or link-local address."""
+     name = (host or "").strip().lower()
+-    if name in INTERNAL_NAMES:
++    if not name:
++        return False
++    if name.startswith("[") and name.endswith("]"):
++        name = name[1:-1]
++    if name in INTERNAL_NAMES or name.endswith(".localhost"):
+         return True
+-    return name.startswith(PRIVATE_PREFIXES)
++    address = _parse_address(name)
++    if address is None:
++        return False
++    return (address.is_loopback or address.is_private
++            or address.is_link_local or address.is_unspecified)
++
++
++def _parse_address(name):
++    """The IP address `name` denotes, numeric spellings included, or None."""
++    try:
++        return ipaddress.ip_address(name)
++    except ValueError:
++        pass
++    if name.startswith("0x"):
++        digits, base = name[2:], 16
++    else:
++        digits, base = name, 10
++    if not digits or not all(c in "0123456789abcdefABCDEF" for c in digits):
++        return None
++    if base == 10 and not digits.isdigit():
++        return None
++    try:
++        return ipaddress.IPv4Address(int(digits, base))
++    except ValueError:
++        return None

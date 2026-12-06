@@ -1,0 +1,13 @@
+diff --git a/schema.sql b/schema.sql
+index 10b48ac..e4fa208 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -8,7 +8,7 @@ CREATE TABLE users (
+   deleted_at INTEGER
+ );
+ 
+-CREATE UNIQUE INDEX users_email_unique ON users (email);
++CREATE INDEX users_email_lookup ON users (email);
+ 
+ CREATE TABLE audit_log (
+   id INTEGER PRIMARY KEY AUTOINCREMENT,

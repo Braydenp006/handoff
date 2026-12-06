@@ -1,0 +1,22 @@
+diff --git a/inventory.py b/inventory.py
+index 8d5f429..3d732b2 100644
+--- a/inventory.py
++++ b/inventory.py
+@@ -1,7 +1,5 @@
+ """Units on hand and reservations."""
+ 
+-from orders import pending_for
+-
+ # sku -> units on hand
+ STOCK = {
+     "A-100": 7,
+@@ -17,6 +15,9 @@ def available(sku):
+ 
+ def committed(sku):
+     """Units of ``sku`` that nothing has taken yet: on hand minus open orders."""
++    # Imported here so that loading inventory.py no longer pulls in orders.py.
++    from orders import pending_for
++
+     return available(sku) - pending_for(sku)
+ 
+ 

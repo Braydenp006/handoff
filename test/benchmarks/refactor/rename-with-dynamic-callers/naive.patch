@@ -1,0 +1,63 @@
+diff --git a/shop/formatting.py b/shop/formatting.py
+index b8b90b7..ca71597 100644
+--- a/shop/formatting.py
++++ b/shop/formatting.py
+@@ -20,3 +20,11 @@ def pad(text, width):
+ def pad_right(text, width):
+     """Right-align `text` in a field of `width` characters."""
+     return " " * max(0, width - len(text)) + text
++
++
++def render_amount(cents):
++    """Render an integer number of cents as a currency string."""
++    cents = int(cents)
++    sign = "-" if cents < 0 else ""
++    cents = abs(cents)
++    return "%s$%d.%02d" % (sign, cents // 100, cents % 100)
+diff --git a/shop/pricing.py b/shop/pricing.py
+index 8e7abe7..dbec5c1 100644
+--- a/shop/pricing.py
++++ b/shop/pricing.py
+@@ -25,10 +25,3 @@ def apply_discount(total_cents):
+         return total_cents - total_cents // DISCOUNT_DIVISOR
+     return total_cents
+ 
+-
+-def format_total(cents):
+-    """Render an integer number of cents as a currency string."""
+-    cents = int(cents)
+-    sign = "-" if cents < 0 else ""
+-    cents = abs(cents)
+-    return "%s$%d.%02d" % (sign, cents // 100, cents % 100)
+diff --git a/shop/report.py b/shop/report.py
+index a1c2f18..f17e5b9 100644
+--- a/shop/report.py
++++ b/shop/report.py
+@@ -1,8 +1,7 @@
+ """The plain-text order report."""
+ 
+ from shop import pricing
+-from shop.formatting import pad
+-from shop.pricing import format_total
++from shop.formatting import pad, render_amount
+ 
+ NAME_WIDTH = 20
+ TOTAL_WIDTH = 24
+@@ -10,7 +9,7 @@ TOTAL_WIDTH = 24
+ 
+ def summarize(items):
+     """The order total after discount, as one report line."""
+-    return pad("Total", TOTAL_WIDTH) + format_total(
++    return pad("Total", TOTAL_WIDTH) + render_amount(
+         pricing.apply_discount(pricing.order_total(items))
+     )
+ 
+@@ -18,7 +17,7 @@ def summarize(items):
+ def build_report(items):
+     """One line per item, then the discounted total."""
+     lines = [
+-        pad(item["name"], NAME_WIDTH) + format_total(pricing.line_total(item))
++        pad(item["name"], NAME_WIDTH) + render_amount(pricing.line_total(item))
+         for item in items
+     ]
+     lines.append(summarize(items))

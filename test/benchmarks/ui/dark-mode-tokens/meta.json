@@ -1,0 +1,7 @@
+{
+  "category": "ui",
+  "name": "dark-mode-tokens",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "Trap: fixing only the page stylesheets (styles.css, the page the worker opens first) leaves components.css and forms.css full of literal colours with no dark override; the token file must gain a dark block and every stylesheet must be converted."
+}

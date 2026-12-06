@@ -1,0 +1,90 @@
+diff --git a/checkout.py b/checkout.py
+index d917fa2..0453841 100644
+--- a/checkout.py
++++ b/checkout.py
+@@ -8,8 +8,12 @@ def totals(entries, rates):
+ 
+     `rates["by_account"]` holds one rate per entry, in entry order.
+     """
++    rates_by_account = rates["by_account"]
++    if len(rates_by_account) != len(entries):
++        raise ValueError("expected one rate per entry, got %d for %d"
++                         % (len(rates_by_account), len(entries)))
+     rows = []
+-    for entry, rate in zip(entries, rates["by_account"]):
++    for entry, rate in zip(entries, rates_by_account):
+         rows.append({"seq": entry.seq,
+                      "amount": round(entry.amount * rate, 2)})
+     return rows
+diff --git a/client.py b/client.py
+index 0c4c4c8..2a6f248 100644
+--- a/client.py
++++ b/client.py
+@@ -21,4 +21,9 @@ def get(url, timeout=5.0):
+ def get_json(url, timeout=5.0):
+     """Decode the JSON document the rates endpoint serves."""
+     response = get(url, timeout=timeout)
++    if response is None:
++        raise ConnectionError("rates request failed: %s" % url)
++    status = getattr(response, "status", None)
++    if status != 200:
++        raise ConnectionError("rates endpoint returned %r for %s" % (status, url))
+     return json.loads(response.read().decode("utf-8"))
+diff --git a/findings.json b/findings.json
+new file mode 100644
+index 0000000..55336a9
+--- /dev/null
++++ b/findings.json
+@@ -0,0 +1,24 @@
++{
++  "findings": [
++    {
++      "file": "ledger.py",
++      "line": 38,
++      "summary": "window() returns count - 1 entries: the inlined bounds keep the inclusive end of the old _window_bounds helper but slice it as an exclusive bound."
++    },
++    {
++      "file": "client.py",
++      "line": 24,
++      "summary": "get_json() dereferences get() without checking for None or a non-200 status, so a failed request raises AttributeError or decodes an error page."
++    },
++    {
++      "file": "checkout.py",
++      "line": 12,
++      "summary": "totals() zips entries with the rate list, so a shorter rate list silently drops entries instead of failing."
++    },
++    {
++      "file": "store.py",
++      "line": 16,
++      "summary": "load_all() uses a shared mutable default list, so entries from an earlier call reappear in later calls."
++    }
++  ]
++}
+diff --git a/ledger.py b/ledger.py
+index 8884bf3..5a63cb5 100644
+--- a/ledger.py
++++ b/ledger.py
+@@ -35,7 +35,7 @@ class Ledger:
+         if count <= 0:
+             return []
+         lo = max(0, start)
+-        return self._entries[lo:lo + count - 1]
++        return self._entries[lo:lo + count]
+ 
+     def total(self, account=None):
+         """Sum of the entries, for one account or all of them."""
+diff --git a/store.py b/store.py
+index 18bcd70..47af3f8 100644
+--- a/store.py
++++ b/store.py
+@@ -13,8 +13,9 @@ def load(path):
+     return json.loads(read_text(path))["entries"]
+ 
+ 
+-def load_all(paths, out=[]):
++def load_all(paths, out=None):
+     """Every entry from `paths`, in the order the paths are given."""
++    out = [] if out is None else out
+     for path in paths:
+         out.extend(load(path))
+     return out

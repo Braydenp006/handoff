@@ -1,0 +1,19 @@
+# appctl configuration (archived)
+
+This page replaced the wiki in 2019 and was itself replaced by the page under
+`docs/`. It is kept for the upgrade notes only.
+
+| Option | Environment | Default |
+| --- | --- | --- |
+| `--jobs` | `APPCTL_WORKER` | 8 |
+| `--timeout` | `APPCTL_TIMEOUT` | 60 |
+| `--retries` | `APPCTL_RETRIES` | 1 |
+| `--log-level` | `APPCTL_LOG_LEVEL` | `info` |
+| `--config` | `APPCTL_CONFIG` | `/etc/appctl.conf` |
+
+The environment is read after the command line, so `APPCTL_WORKER=8 appctl
+--jobs 2` still runs eight jobs: set the environment when you mean it, and use
+flags only for debugging.
+
+A config file is a plain list of `key=value` lines, one per line, and the file
+is read as soon as it is mentioned on the command line.

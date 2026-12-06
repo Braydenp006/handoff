@@ -1,0 +1,124 @@
+diff --git a/client.py b/client.py
+index 3a42542..db87fec 100644
+--- a/client.py
++++ b/client.py
+@@ -1,11 +1,12 @@
+ """Client for the listing API. The wire format is in README.md."""
+ 
+ import json
++import time
+ from urllib.error import HTTPError
+ from urllib.parse import urlencode
+ from urllib.request import urlopen
+ 
+-from pagination import next_offset
++from pagination import MAX_ATTEMPTS, Pager, retry_delay, should_retry
+ 
+ 
+ class ApiError(Exception):
+@@ -18,13 +19,19 @@ class ApiError(Exception):
+ 
+ 
+ def fetch_page(base_url, query, timeout=2.0):
+-    """One page of items."""
++    """One page of items. A slow server is asked again, not restarted."""
+     url = "%s/items?%s" % (base_url.rstrip("/"), urlencode(query))
+-    try:
+-        with urlopen(url, timeout=timeout) as response:
+-            body = response.read().decode("utf-8", "replace")
+-    except HTTPError as exc:
+-        raise ApiError(exc.code, exc.read().decode("utf-8", "replace"))
++    body = ""
++    for attempt in range(MAX_ATTEMPTS):
++        try:
++            with urlopen(url, timeout=timeout) as response:
++                body = response.read().decode("utf-8", "replace")
++            break
++        except HTTPError as exc:
++            body = exc.read().decode("utf-8", "replace")
++            if not should_retry(exc.code) or attempt == MAX_ATTEMPTS - 1:
++                raise ApiError(exc.code, body)
++            time.sleep(retry_delay(attempt, exc.headers.get("Retry-After")))
+     try:
+         return json.loads(body)
+     except ValueError:
+@@ -32,12 +39,11 @@ def fetch_page(base_url, query, timeout=2.0):
+ 
+ 
+ def list_all(base_url, limit=2, timeout=2.0):
+-    """Every listed item, newest first."""
+-    offset = 0
++    """Every listed item, newest first, each one exactly once."""
++    pager = Pager(limit)
+     items = []
+     while True:
+-        payload = fetch_page(base_url, {"offset": offset, "limit": limit}, timeout)
++        payload = fetch_page(base_url, pager.query(), timeout)
+         items.extend(payload["items"])
+-        if payload["next"] is None:
++        if not pager.advance(payload):
+             return items
+-        offset = next_offset(offset, limit)
+diff --git a/pagination.py b/pagination.py
+index 86d3252..5348c86 100644
+--- a/pagination.py
++++ b/pagination.py
+@@ -1,19 +1,49 @@
+ """Paging and retry rules for the listing client.
+ 
+-A page is named by its position in the newest-first list, and this module walks
+-those positions. A server that says "not now" is not worth a second ask.
++A page is named by the cursor the previous page ended with, never by a
++position: the list gains items at the head while it is being walked, so a
++positional window would repeat or skip rows. A page that failed is asked for
++again unchanged, with the same cursor, so what was already returned is never
++returned a second time.
+ """
+ 
+-MAX_ATTEMPTS = 1
++MAX_ATTEMPTS = 3
+ 
+ RETRY_DELAYS = (0.02, 0.04)
+ 
++MAX_DELAY = 0.1
+ 
+-def retry_delay(attempt):
+-    """Seconds to wait before attempt `attempt` + 1."""
+-    return RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
+ 
++def should_retry(status):
++    """A slow or broken server is worth another attempt; a refused one is not."""
++    return status == 429 or 500 <= status < 600
+ 
+-def next_offset(offset, limit):
+-    """The offset of the window after the one that started at `offset`."""
+-    return offset + limit
++
++def retry_delay(attempt, retry_after=None):
++    """Seconds to wait before attempt `attempt` + 1, honouring Retry-After."""
++    delay = RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
++    if retry_after is not None:
++        try:
++            delay = float(retry_after)
++        except (TypeError, ValueError):
++            pass
++    return min(delay, MAX_DELAY)
++
++
++class Pager:
++    """Where the next page starts, and whether there is one."""
++
++    def __init__(self, limit):
++        self.limit = limit
++        self.cursor = None
++
++    def query(self):
++        query = {"limit": self.limit}
++        if self.cursor is not None:
++            query["after"] = self.cursor
++        return query
++
++    def advance(self, payload):
++        """Take the cursor from a page; say whether another page exists."""
++        self.cursor = payload.get("next")
++        return self.cursor is not None

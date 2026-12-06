@@ -1,0 +1,45 @@
+diff --git a/client.py b/client.py
+index 3a42542..5ea2f1e 100644
+--- a/client.py
++++ b/client.py
+@@ -1,6 +1,7 @@
+ """Client for the listing API. The wire format is in README.md."""
+ 
+ import json
++import time
+ from urllib.error import HTTPError
+ from urllib.parse import urlencode
+ from urllib.request import urlopen
+@@ -17,6 +18,11 @@ class ApiError(Exception):
+         self.body = body
+ 
+ 
++def should_retry(status):
++    """A 429 or a server error is worth another try."""
++    return status == 429 or 500 <= status < 600
++
++
+ def fetch_page(base_url, query, timeout=2.0):
+     """One page of items."""
+     url = "%s/items?%s" % (base_url.rstrip("/"), urlencode(query))
+@@ -34,9 +40,19 @@ def fetch_page(base_url, query, timeout=2.0):
+ def list_all(base_url, limit=2, timeout=2.0):
+     """Every listed item, newest first."""
+     offset = 0
++    attempts = 0
+     items = []
+     while True:
+-        payload = fetch_page(base_url, {"offset": offset, "limit": limit}, timeout)
++        try:
++            payload = fetch_page(base_url, {"offset": offset, "limit": limit}, timeout)
++        except ApiError as exc:
++            attempts += 1
++            if not should_retry(exc.status) or attempts >= 3:
++                raise
++            time.sleep(0.02 * attempts)
++            offset = 0
++            continue
++        attempts = 0
+         items.extend(payload["items"])
+         if payload["next"] is None:
+             return items

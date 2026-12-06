@@ -1,0 +1,33 @@
+diff --git a/pricing.py b/pricing.py
+index 4f9ab4f..3761dd2 100644
+--- a/pricing.py
++++ b/pricing.py
+@@ -11,7 +11,8 @@ def line_total(catalog, line):
+ 
+ def invoice_total(catalog, lines):
+     """The invoice total for `lines`, in integer cents."""
++    prices = dict(catalog.rows())
+     total = 0
+     for line in lines:
+-        total += line_total(catalog, line)
++        total += line["qty"] * prices[line["sku"]]
+     return total
+diff --git a/report.py b/report.py
+index 088e24f..01c3e6a 100644
+--- a/report.py
++++ b/report.py
+@@ -3,6 +3,7 @@
+ 
+ def by_sku(catalog, lines):
+     """Revenue per sku, in cents, ordered by first appearance in `lines`."""
++    prices = dict(catalog.rows())
+     order = []
+     totals = {}
+     for line in lines:
+@@ -10,5 +11,5 @@ def by_sku(catalog, lines):
+         if sku not in totals:
+             order.append(sku)
+             totals[sku] = 0
+-        totals[sku] += line["qty"] * catalog.price_of(sku)
++        totals[sku] += line["qty"] * prices[sku]
+     return [(sku, totals[sku]) for sku in order]

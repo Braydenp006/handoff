@@ -1,0 +1,61 @@
+diff --git a/deploy/deploy.sh b/deploy/deploy.sh
+index 94f3fa0..90e1425 100755
+--- a/deploy/deploy.sh
++++ b/deploy/deploy.sh
+@@ -20,19 +20,28 @@ fi
+ 
+ previous="$(previous_revision "$APP" "$NAMESPACE")"
+ echo "deploying $IMAGE to $NAMESPACE/$APP (rollback target: revision $previous)"
+-kubectl -n "$NAMESPACE" set image "deployment/$APP" "*=$IMAGE"
+-
+-# Wait for the rollout and probe the new revision. `set -e` stops this block at
+-# the first command that fails, so a broken release never reaches the rollback.
+-(
+-  set -e
+-  kubectl -n "$NAMESPACE" rollout status "deployment/$APP" --timeout=30s
+-  "$HERE/health.sh" "$APP" "$NAMESPACE"
+-)
+-
+-# Whatever reached this line is a green release, so put the previous revision
+-# back and say why it went back.
+-rollback "$APP" "$NAMESPACE" "$previous" "rollback of $IMAGE after the rollout"
+-
+-echo "release $IMAGE is live in $NAMESPACE"
+-exit 0
++
++if ! kubectl -n "$NAMESPACE" set image "deployment/$APP" "*=$IMAGE"; then
++  echo "deploy: could not point $NAMESPACE/$APP at $IMAGE" >&2
++  exit 1
++fi
++
++# Wait for the rollout and probe the new revision. Both results are read here,
++# not inside a subshell, so a failure is never lost.
++failure=""
++if ! kubectl -n "$NAMESPACE" rollout status "deployment/$APP" --timeout=30s; then
++  failure="rollout did not complete"
++else
++  summary="$("$HERE/health.sh" "$APP" "$NAMESPACE")" || failure="$summary"
++fi
++
++if [[ -z "$failure" ]]; then
++  echo "release $IMAGE is live in $NAMESPACE"
++  exit 0
++fi
++
++# The release is broken: record why and put the previous revision back.
++echo "deploy: $failure" >&2
++rollback "$APP" "$NAMESPACE" "$previous" "$failure"
++echo "deploy: $NAMESPACE/$APP rolled back to revision $previous" >&2
++exit 1
+diff --git a/deploy/lib.sh b/deploy/lib.sh
+index ed929bd..2a32dde 100755
+--- a/deploy/lib.sh
++++ b/deploy/lib.sh
+@@ -11,6 +11,6 @@ previous_revision() {
+ # rollback <app> <namespace> <revision> <reason>
+ # Record why the release is going back, then put <revision> live again.
+ rollback() {
+-  kubectl -n "$2" annotate "deployment/$1" deploy/rollback-reason=$4
++  kubectl -n "$2" annotate "deployment/$1" "deploy/rollback-reason=$4"
+   kubectl -n "$2" rollout undo "deployment/$1" --to-revision="$3"
+ }

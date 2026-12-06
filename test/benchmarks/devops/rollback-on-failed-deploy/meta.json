@@ -1,0 +1,7 @@
+{
+  "category": "devops",
+  "name": "rollback-on-failed-deploy",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "Deploy-script review driven by stub kubectl and curl programs that log every argument they receive; the trap is adding `|| true` to the health probe, which hides the failure and skips the rollback though the script looks fixed."
+}

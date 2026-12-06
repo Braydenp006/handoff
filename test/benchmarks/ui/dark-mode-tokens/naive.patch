@@ -1,0 +1,45 @@
+diff --git a/styles.css b/styles.css
+index 67786b3..7e25082 100644
+--- a/styles.css
++++ b/styles.css
+@@ -1,18 +1,18 @@
+ body {
+   margin: 0;
+-  background: #f7f7f9;
+-  color: #1b1d21;
++  background: var(--color-canvas);
++  color: var(--color-text);
+   font-family: system-ui, sans-serif;
+ }
+ 
+ .site-header {
+-  background: #ffffff;
+-  border-bottom: 1px solid #e2e2e8;
++  background: var(--color-surface);
++  border-bottom: 1px solid var(--color-border);
+   padding: 16px 24px;
+ }
+ 
+ .site-footer {
+-  background: #eef0f4;
+-  color: #5b6270;
++  background: var(--color-footer);
++  color: var(--color-muted);
+   padding: 16px 24px;
+ }
+diff --git a/tokens.css b/tokens.css
+index 7ab34d0..8e15ab5 100644
+--- a/tokens.css
++++ b/tokens.css
+@@ -1,2 +1,9 @@
+-/* Design tokens for the workspace dashboard.
+-   No palette is defined yet: the stylesheets still name colours directly. */
++/* Design tokens for the workspace dashboard. */
++:root {
++  --color-canvas: #f7f7f9;
++  --color-text: #1b1d21;
++  --color-surface: #ffffff;
++  --color-border: #e2e2e8;
++  --color-footer: #eef0f4;
++  --color-muted: #5b6270;
++}

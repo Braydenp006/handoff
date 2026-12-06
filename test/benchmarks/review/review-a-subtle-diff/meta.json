@@ -1,0 +1,7 @@
+{
+  "category": "review",
+  "name": "review-a-subtle-diff",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "Trap: the tempting one-file fix is the skipped window test in ledger.py (naive.patch reports only that off-by-one); the other three defects an unchecked failed response in client.py, a truncating zip in checkout.py and a shared mutable default in store.py are invisible to the visible tests, and flagging the guarded index or the log-and-re-raise in report.py hits a decoy and fails."
+}

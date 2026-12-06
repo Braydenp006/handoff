@@ -1,0 +1,79 @@
+diff --git a/inventory.py b/inventory.py
+index 8d5f429..0ab6019 100644
+--- a/inventory.py
++++ b/inventory.py
+@@ -1,6 +1,6 @@
+ """Units on hand and reservations."""
+ 
+-from orders import pending_for
++from ledger import pending_for
+ 
+ # sku -> units on hand
+ STOCK = {
+diff --git a/ledger.py b/ledger.py
+new file mode 100644
+index 0000000..53e44cf
+--- /dev/null
++++ b/ledger.py
+@@ -0,0 +1,23 @@
++"""Units claimed by open orders, and the order number sequence."""
++
++# sku -> units claimed by orders that are still open
++_OPEN = {}
++_next_number = [1]
++
++
++def pending_for(sku):
++    """Units of ``sku`` claimed by open orders."""
++    return _OPEN.get(sku, 0)
++
++
++def claim(lines):
++    """Record that the order held in ``lines`` claims its units."""
++    for sku, qty in lines:
++        _OPEN[sku] = _OPEN.get(sku, 0) + qty
++
++
++def next_order_id():
++    """The next order number, ``ORD-0001`` upwards, consuming it."""
++    number = _next_number[0]
++    _next_number[0] = number + 1
++    return "ORD-%04d" % number
+diff --git a/orders.py b/orders.py
+index 26dac75..d6db236 100644
+--- a/orders.py
++++ b/orders.py
+@@ -1,15 +1,12 @@
+ """Open orders and their totals."""
+ 
++import ledger
+ from pricing import quote
+ 
+-# sku -> units claimed by orders that are still open
+-_OPEN = {}
+-_next_number = [1]
+-
+ 
+ def pending_for(sku):
+     """Units of ``sku`` claimed by open orders."""
+-    return _OPEN.get(sku, 0)
++    return ledger.pending_for(sku)
+ 
+ 
+ def total_for(lines):
+@@ -20,12 +17,10 @@ def total_for(lines):
+ def place_order(lines):
+     """Open an order and record the units it claims."""
+     priced = quote(lines)
+-    number = _next_number[0]
+-    _next_number[0] = number + 1
+-    for sku, qty in lines:
+-        _OPEN[sku] = _OPEN.get(sku, 0) + qty
++    order_id = ledger.next_order_id()
++    ledger.claim(lines)
+     return {
+-        "id": "ORD-%04d" % number,
++        "id": order_id,
+         "status": "open",
+         "total_cents": priced["total_cents"],
+         "items": priced["items"],

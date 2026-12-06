@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# appctl - run a handful of facet jobs and say what it would do.
+#
+# The options live in lib/options.sh, the built-in values in lib/defaults.sh,
+# and the order the four sources win in lib/env.sh.
+set -u
+
+APPCTL_BIN="${BASH_SOURCE[0]%/*}"
+[[ "$APPCTL_BIN" == "${BASH_SOURCE[0]}" ]] && APPCTL_BIN=.
+APPCTL_ROOT="$APPCTL_BIN/.."
+
+# shellcheck source=../lib/defaults.sh
+. "$APPCTL_ROOT/lib/defaults.sh"
+. "$APPCTL_ROOT/lib/options.sh"
+. "$APPCTL_ROOT/lib/env.sh"
+
+declare -A flag_value=()
+declare -A flag_seen=()
+
+usage() {
+  printf 'appctl - run a handful of facet jobs\n'
+  printf '\n'
+  printf 'usage: appctl [options]\n'
+  printf '\n'
+  printf 'options:\n'
+  local name setting envvar takes text
+  while IFS='|' read -r name setting envvar takes text; do
+    [[ -n "$name" ]] || continue
+    if [[ "$takes" == value ]]; then
+      printf '  %-22s %s\n' "$name VALUE" "$text"
+    else
+      printf '  %-22s %s\n' "$name" "$text"
+    fi
+  done <<< "$APPCTL_OPTIONS"
+}
+
+parse_args() {
+  local name setting envvar takes text found
+  while [[ $# -gt 0 ]]; do
+    found=0
+    while IFS='|' read -r name setting envvar takes text; do
+      [[ "$name" == "$1" ]] || continue
+      found=1
+      if [[ "$takes" == value ]]; then
+        if [[ $# -lt 2 ]]; then
+          printf 'appctl: %s needs a value\n' "$name" >&2
+          exit 2
+        fi
+        flag_value[$setting]="$2"
+        shift
+      else
+        flag_value[$setting]=1
+      fi
+      flag_seen[$setting]=1
+      break
+    done <<< "$APPCTL_OPTIONS"
+    if [[ "$found" == 0 ]]; then
+      printf 'appctl: unknown option: %s\nsee appctl --help\n' "$1" >&2
+      exit 2
+    fi
+    shift
+  done
+}
+
+parse_args "$@"
+
+if [[ -n "${flag_seen[help]:-}" ]]; then
+  usage
+  exit 0
+fi
+
+# Settings that are not switches, paired with the environment variable that
+# lib/options.sh gives them.
+declare -a settings=()
+declare -A setting_env=()
+while IFS='|' read -r name setting envvar takes text; do
+  [[ -n "$name" ]] || continue
+  [[ "$takes" == value ]] || continue
+  settings+=("$setting")
+  setting_env[$setting]="$envvar"
+done <<< "$APPCTL_OPTIONS"
+
+config_path="$(appctl_config_path)"
+result="$(appctl_resolve "$config_path" "${settings[@]}")"
+
+if [[ -n "${flag_seen[dry_run]:-}" ]]; then
+  printf '%s\n' "$result"
+  exit 0
+fi
+
+printf 'appctl: %s job(s) from queue %s, %s retries, %s second limit\n' \
+  "$(appctl_setting "$result" workers)" \
+  "$(appctl_setting "$result" queue)" \
+  "$(appctl_setting "$result" retries)" \
+  "$(appctl_setting "$result" timeout)"
+printf 'appctl: logging at %s\n' "$(appctl_setting "$result" log_level)"

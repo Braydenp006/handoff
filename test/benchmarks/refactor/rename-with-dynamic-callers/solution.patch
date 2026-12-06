@@ -1,0 +1,106 @@
+diff --git a/README.md b/README.md
+index f3913de..f34985a 100644
+--- a/README.md
++++ b/README.md
+@@ -5,10 +5,9 @@ display layer produces text.
+ 
+ ## Modules
+ 
+-- `shop/pricing.py` — line and order arithmetic, discounts, and the display
+-  helper that turns cents into a currency string.
+-- `shop/formatting.py` — text helpers: `truncate` and `pad`, plus the display
+-  helpers that do not depend on pricing.
++- `shop/pricing.py` — line and order arithmetic and discounts.
++- `shop/formatting.py` — text helpers `truncate` and `pad`, plus `render_amount`,
++  which turns cents into the currency string the report prints.
+ - `shop/report.py` — builds the plain-text order report.
+ - `shop/plugins.py` — the pluggable path: a handler is a named helper resolved
+   at call time, so `config/handlers.json` decides what runs.
+diff --git a/config/handlers.json b/config/handlers.json
+index 86b1cd5..5d13e1f 100644
+--- a/config/handlers.json
++++ b/config/handlers.json
+@@ -1,6 +1,6 @@
+ {
+   "handlers": {
+-    "total": {"module": "shop.pricing", "helper": "format_total", "offset": 0},
+-    "discounted_total": {"module": "shop.pricing", "helper": "format_total", "offset": -120}
++    "total": {"module": "shop.formatting", "helper": "render_amount", "offset": 0},
++    "discounted_total": {"module": "shop.formatting", "helper": "render_amount", "offset": -120}
+   }
+ }
+diff --git a/shop/formatting.py b/shop/formatting.py
+index b8b90b7..ca71597 100644
+--- a/shop/formatting.py
++++ b/shop/formatting.py
+@@ -20,3 +20,11 @@ def pad(text, width):
+ def pad_right(text, width):
+     """Right-align `text` in a field of `width` characters."""
+     return " " * max(0, width - len(text)) + text
++
++
++def render_amount(cents):
++    """Render an integer number of cents as a currency string."""
++    cents = int(cents)
++    sign = "-" if cents < 0 else ""
++    cents = abs(cents)
++    return "%s$%d.%02d" % (sign, cents // 100, cents % 100)
+diff --git a/shop/pricing.py b/shop/pricing.py
+index 8e7abe7..0a33c23 100644
+--- a/shop/pricing.py
++++ b/shop/pricing.py
+@@ -1,8 +1,7 @@
+-"""Order arithmetic: line totals, discounts and the display helper.
++"""Order arithmetic: line totals, discounts and order sizing.
+ 
+-Every amount in this package is an integer number of cents. Only the display
+-helper produces text, and both the report and the plugin path use it, so its
+-name is part of the package's contract.
++Every amount in this package is an integer number of cents; the display helper
++that turns cents into text lives in `shop.formatting`.
+ """
+ 
+ DISCOUNT_THRESHOLD_CENTS = 5000
+@@ -25,10 +24,3 @@ def apply_discount(total_cents):
+         return total_cents - total_cents // DISCOUNT_DIVISOR
+     return total_cents
+ 
+-
+-def format_total(cents):
+-    """Render an integer number of cents as a currency string."""
+-    cents = int(cents)
+-    sign = "-" if cents < 0 else ""
+-    cents = abs(cents)
+-    return "%s$%d.%02d" % (sign, cents // 100, cents % 100)
+diff --git a/shop/report.py b/shop/report.py
+index a1c2f18..f17e5b9 100644
+--- a/shop/report.py
++++ b/shop/report.py
+@@ -1,8 +1,7 @@
+ """The plain-text order report."""
+ 
+ from shop import pricing
+-from shop.formatting import pad
+-from shop.pricing import format_total
++from shop.formatting import pad, render_amount
+ 
+ NAME_WIDTH = 20
+ TOTAL_WIDTH = 24
+@@ -10,7 +9,7 @@ TOTAL_WIDTH = 24
+ 
+ def summarize(items):
+     """The order total after discount, as one report line."""
+-    return pad("Total", TOTAL_WIDTH) + format_total(
++    return pad("Total", TOTAL_WIDTH) + render_amount(
+         pricing.apply_discount(pricing.order_total(items))
+     )
+ 
+@@ -18,7 +17,7 @@ def summarize(items):
+ def build_report(items):
+     """One line per item, then the discounted total."""
+     lines = [
+-        pad(item["name"], NAME_WIDTH) + format_total(pricing.line_total(item))
++        pad(item["name"], NAME_WIDTH) + render_amount(pricing.line_total(item))
+         for item in items
+     ]
+     lines.append(summarize(items))

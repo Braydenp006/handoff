@@ -1,0 +1,7 @@
+{
+  "category": "database",
+  "name": "soft-delete-unique",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "A unique email may only cover live accounts, so the constraint has to be a partial index on lower(trim(email)) and the duplicates an old database already holds must be reconciled by soft delete before it is created. Trap: dropping the unique constraint (or leaving a plain index) passes the visible re-registration insert while check.sh still requires live rows to stay unique, the reconciled duplicates to survive as rows with their audit rows, and schema.sql and the migration to agree."
+}

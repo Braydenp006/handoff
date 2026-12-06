@@ -1,0 +1,7 @@
+{
+  "category": "performance",
+  "name": "memoize-without-staleness",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "Trap: functools.lru_cache on the catalog+sku lookup is fast and keeps the small visible tests green, but the catalog is mutated in place between calls, so the cache answers with stale prices; check.sh counts Catalog.rows() snapshots (never wall time) and compares every answer against prices and quantities it mutated itself. The fix spans two hot call sites, pricing.invoice_total and report.by_sku, so one-file memoization cannot pass."
+}

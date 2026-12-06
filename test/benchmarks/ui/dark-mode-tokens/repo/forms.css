@@ -1,0 +1,19 @@
+.field input {
+  background: #ffffff;
+  border: 1px solid #c9cbd3;
+  color: #1b1d21;
+  padding: 6px 10px;
+}
+
+.field input::placeholder {
+  color: #6b7280;
+}
+
+.field input:disabled {
+  background: #eceef2;
+  color: #8a90a0;
+}
+
+.field .hint {
+  color: #5b6270;
+}

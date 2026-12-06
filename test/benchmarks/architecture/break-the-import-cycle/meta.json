@@ -1,0 +1,7 @@
+{
+  "category": "architecture",
+  "name": "break-the-import-cycle",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "Trap: moving the offending import into the function that uses it, a one-file edit that makes every import order and every visible test pass while leaving the cycle in place; only the hidden ast rule (no module-level-to-function-scope sibling imports) catches it, and a real fix needs a third module to own the shared state."
+}

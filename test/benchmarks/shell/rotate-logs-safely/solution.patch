@@ -1,0 +1,56 @@
+diff --git a/lib/rotate.sh b/lib/rotate.sh
+index db8db2c..1e1f386 100644
+--- a/lib/rotate.sh
++++ b/lib/rotate.sh
+@@ -13,16 +13,18 @@ load_config() { # <file>
+ }
+ 
+ # Compress one log file into the archive, keeping the KEEP newest rotations.
+-# Called with the log directory as the working directory.
+ rotate_one() { # <name> — a file name in the log directory
+-  local name=$1 i
+-  # Make room for the new rotation: .1 moves to .2, .2 to .3, and so on.
++  local name=$1 i src
++  src="$LOG_DIR/$name"
++  # A log that is already empty has nothing to archive. Rotating it again would
++  # shift the real history up and leave an empty copy at .1.gz.
++  [ -s "$src" ] || return 0
+   for ((i = KEEP - 1; i >= 1; i--)); do
+-    if [ -f $ARCHIVE_DIR/$name.$i.gz ]; then
+-      mv $ARCHIVE_DIR/$name.$i.gz $ARCHIVE_DIR/$name.$((i + 1)).gz
++    if [ -f "$ARCHIVE_DIR/$name.$i.gz" ]; then
++      mv -f -- "$ARCHIVE_DIR/$name.$i.gz" "$ARCHIVE_DIR/$name.$((i + 1)).gz"
+     fi
+   done
+-  gzip -c $name >$ARCHIVE_DIR/$name.1.gz
++  gzip -c -- "$src" >"$ARCHIVE_DIR/$name.1.gz"
+   # The program keeps appending to the same file, so keep it and empty it.
+-  : >$name
++  : >"$src"
+ }
+diff --git a/rotate-logs.sh b/rotate-logs.sh
+index 732567b..75e0ec4 100644
+--- a/rotate-logs.sh
++++ b/rotate-logs.sh
+@@ -18,8 +18,16 @@ LOG_DIR="$here/$LOG_DIR"
+ ARCHIVE_DIR="$here/$ARCHIVE_DIR"
+ mkdir -p "$ARCHIVE_DIR"
+ 
+-( cd "$LOG_DIR"
+-  for f in $(ls); do
+-    [[ $f == *.log ]] || continue
+-    rotate_one $f
+-  done )
++# One rotation at a time: the cron may overlap with the previous run. A run that
++# cannot take the lock touches neither the logs nor the archive.
++exec 9>"$here/rotate.lock"
++if ! flock -n 9; then
++  printf 'rotate-logs: another rotation is already running\n' >&2
++  exit 3
++fi
++
++# NUL-delimited, so a name with spaces or a newline stays one name, and the
++# traversal never lets a command see a bare name as an option.
++while IFS= read -r -d '' path; do
++  rotate_one "${path##*/}"
++done < <(find "$LOG_DIR" -maxdepth 1 -type f -name '*.log' -print0 | sort -z)

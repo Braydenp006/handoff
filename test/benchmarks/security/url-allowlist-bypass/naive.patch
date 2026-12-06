@@ -1,0 +1,12 @@
+diff --git a/allowlist.py b/allowlist.py
+index 150c1c8..b90abf8 100644
+--- a/allowlist.py
++++ b/allowlist.py
+@@ -21,5 +21,5 @@ def host_of(url):
+ 
+ 
+ def host_permitted(host):
+-    """True when `host` belongs to one of the allowlisted hosts."""
+-    return any(allowed in host for allowed in ALLOWED_HOSTS)
++    """True when `host` is one of the allowlisted hosts."""
++    return host in ALLOWED_HOSTS

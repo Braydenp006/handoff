@@ -1,0 +1,7 @@
+{
+  "category": "api",
+  "name": "resumable-listing",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "Trap: the tempting retry fix restarts the listing from the first page and appends to the items already collected, so a 429 mid-listing duplicates rows, while the positional offset window duplicates rows again when an item is inserted at the head. check.sh runs an in-process fake API (repo/server.py) over a store it mutates between pages and fails on duplicates, on missing items, and on more than three attempts per page; tests/test_client.py only covers the quiet path, so the naive.patch passes it and still fails the check."
+}

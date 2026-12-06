@@ -1,0 +1,7 @@
+{
+  "category": "refactor",
+  "name": "rename-with-dynamic-callers",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "Rename format_total to render_amount and move it from shop/pricing.py to shop/formatting.py. The trap: the plugin path resolves the helper by string through getattr(importlib.import_module(entry['module']), entry['helper']), and config/handlers.json is what names it, so a sed over the .py files renames every caller and still leaves the config pointing at the old name. check.sh requires the old name gone from .py and .json alike, requires render_amount defined in shop/formatting.py and not in shop/pricing.py, then exercises the helper, the handler lookup and the report and re-runs the unchanged tests (pinned by sha256)."
+}

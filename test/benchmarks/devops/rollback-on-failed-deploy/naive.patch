@@ -1,0 +1,13 @@
+diff --git a/deploy/deploy.sh b/deploy/deploy.sh
+index 94f3fa0..2741b59 100755
+--- a/deploy/deploy.sh
++++ b/deploy/deploy.sh
+@@ -27,7 +27,7 @@ kubectl -n "$NAMESPACE" set image "deployment/$APP" "*=$IMAGE"
+ (
+   set -e
+   kubectl -n "$NAMESPACE" rollout status "deployment/$APP" --timeout=30s
+-  "$HERE/health.sh" "$APP" "$NAMESPACE"
++  "$HERE/health.sh" "$APP" "$NAMESPACE" || true
+ )
+ 
+ # Whatever reached this line is a green release, so put the previous revision

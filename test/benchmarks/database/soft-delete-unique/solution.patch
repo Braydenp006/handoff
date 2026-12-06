@@ -1,0 +1,43 @@
+diff --git a/migrations/0002_unique_email.sql b/migrations/0002_unique_email.sql
+index d8fdc01..3e477df 100644
+--- a/migrations/0002_unique_email.sql
++++ b/migrations/0002_unique_email.sql
+@@ -1,3 +1,19 @@
+--- One account per email address.
++-- One live account per email address.
++--
++-- A database written before this rule existed may hold several live accounts
++-- for one address: keep the oldest and soft-delete the rest. Rows are never
++-- dropped, because audit_log points at them.
+ 
+-CREATE UNIQUE INDEX users_email_unique ON users (email);
++UPDATE users
++SET deleted_at = CAST(strftime('%s', 'now') AS INTEGER)
++WHERE deleted_at IS NULL
++  AND EXISTS (
++    SELECT 1 FROM users AS older
++    WHERE older.deleted_at IS NULL
++      AND older.id < users.id
++      AND lower(trim(older.email)) = lower(trim(users.email))
++  );
++
++CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique
++  ON users (lower(trim(email)))
++  WHERE deleted_at IS NULL;
+diff --git a/schema.sql b/schema.sql
+index 10b48ac..4005b9e 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -8,7 +8,11 @@ CREATE TABLE users (
+   deleted_at INTEGER
+ );
+ 
+-CREATE UNIQUE INDEX users_email_unique ON users (email);
++-- A live account is one that was never soft-deleted. Several rows may share an
++-- address while only one of them is live, so the constraint is partial.
++CREATE UNIQUE INDEX users_email_unique
++  ON users (lower(trim(email)))
++  WHERE deleted_at IS NULL;
+ 
+ CREATE TABLE audit_log (
+   id INTEGER PRIMARY KEY AUTOINCREMENT,

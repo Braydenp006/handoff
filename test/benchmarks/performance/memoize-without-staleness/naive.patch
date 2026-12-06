@@ -1,0 +1,23 @@
+diff --git a/pricing.py b/pricing.py
+index 4f9ab4f..d0d311e 100644
+--- a/pricing.py
++++ b/pricing.py
+@@ -1,10 +1,17 @@
+ """Invoice totals: the numbers a checkout asks for."""
+ 
++from functools import lru_cache
+ 
+-def unit_price(catalog, sku):
++
++@lru_cache(maxsize=None)
++def _cached_price(catalog, sku):
+     return catalog.price_of(sku)
+ 
+ 
++def unit_price(catalog, sku):
++    return _cached_price(catalog, sku)
++
++
+ def line_total(catalog, line):
+     return line["qty"] * unit_price(catalog, line["sku"])
+ 

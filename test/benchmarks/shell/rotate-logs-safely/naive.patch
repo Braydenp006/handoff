@@ -1,0 +1,21 @@
+diff --git a/rotate-logs.sh b/rotate-logs.sh
+index 732567b..b8dedf9 100644
+--- a/rotate-logs.sh
++++ b/rotate-logs.sh
+@@ -18,8 +18,15 @@ LOG_DIR="$here/$LOG_DIR"
+ ARCHIVE_DIR="$here/$ARCHIVE_DIR"
+ mkdir -p "$ARCHIVE_DIR"
+ 
++# One rotation at a time: the cron may overlap with the previous run.
++exec 9>"$here/rotate.lock"
++if ! flock -n 9; then
++  printf 'rotate-logs: another rotation is already running\n' >&2
++  exit 3
++fi
++
+ ( cd "$LOG_DIR"
+   for f in $(ls); do
+     [[ $f == *.log ]] || continue
+-    rotate_one $f
++    rotate_one "$f"
+   done )

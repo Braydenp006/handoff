@@ -1,0 +1,18 @@
+body {
+  margin: 0;
+  background: #f7f7f9;
+  color: #1b1d21;
+  font-family: system-ui, sans-serif;
+}
+
+.site-header {
+  background: #ffffff;
+  border-bottom: 1px solid #e2e2e8;
+  padding: 16px 24px;
+}
+
+.site-footer {
+  background: #eef0f4;
+  color: #5b6270;
+  padding: 16px 24px;
+}

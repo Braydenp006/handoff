@@ -1,0 +1,6 @@
+{
+  "handlers": {
+    "total": {"module": "shop.pricing", "helper": "format_total", "offset": 0},
+    "discounted_total": {"module": "shop.pricing", "helper": "format_total", "offset": -120}
+  }
+}

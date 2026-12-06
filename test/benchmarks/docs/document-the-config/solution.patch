@@ -1,0 +1,77 @@
+diff --git a/docs/CONFIG.md b/docs/CONFIG.md
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/docs/CONFIG.md
+@@ -0,0 +1,58 @@
++# appctl configuration
++
++`appctl` takes each setting from the first of four sources that has anything to
++say about it: a flag typed on the command line, the environment variable, a
++line in the config file, or the built-in default.
++
++The order, highest first, is: flag, environment variable, config file, built-in default.
++
++## Settings
++
++| Option | Setting | Environment variable | Built-in default |
++| --- | --- | --- | --- |
++| `--workers VALUE` | `workers` | `APPCTL_WORKERS` | 2 |
++| `--queue VALUE` | `queue` | `APPCTL_QUEUE` | main |
++| `--timeout VALUE` | `timeout` | `APPCTL_TIMEOUT` | 30 |
++| `--retries VALUE` | `retries` | `APPCTL_RETRIES` | 3 |
++| `--log-level VALUE` | `log_level` | `APPCTL_LOG_LEVEL` | warn |
++| `--config VALUE` | `config` | `APPCTL_CONFIG` | ./appctl.conf |
++
++- `--workers VALUE` - how many jobs run at once.
++- `--queue VALUE` - queue name to pull jobs from.
++- `--timeout VALUE` - seconds a single job may run.
++- `--retries VALUE` - tries per job before it is dropped.
++- `--log-level VALUE` - one of debug, info, warn, error.
++- `--config VALUE` - read settings from this file.
++
++## Switches
++
++| Option | What it does |
++| --- | --- |
++| `--dry-run` | Print the resolved settings and stop. |
++| `--help` | Print the usage text and exit. |
++
++## The config file
++
++`--config`, or `APPCTL_CONFIG`, or the built-in `./appctl.conf` names a file of
++`setting=value` lines, one per line. A `#` starts a comment, and a file that is
++not there simply contributes nothing.
++
++```sh
++workers=4
++timeout=90
++```
++
++## Precedence
++
++Each setting is decided on its own: a flag beats the environment variable, the
++environment variable beats the config file, and the config file beats the
++built-in default. So with `workers=4` in the config file,
++
++```sh
++APPCTL_WORKERS=8 appctl --workers 2 --dry-run   # workers=2
++APPCTL_WORKERS=8 appctl --dry-run               # workers=8
++appctl --dry-run                                # workers=4
++```
++
++`appctl --dry-run` prints what it resolved, which is the quickest way to see
++which of the four sources won.
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -24,7 +24,8 @@
+ 
+ ## Configuration
+ 
+-`README.old` lists the settings and their defaults; read that.
++Every option, its environment variable, its built-in default and the order
++they win in is on one page: [`docs/CONFIG.md`](docs/CONFIG.md).
+ 
+ ## Contributing
+ 

@@ -1,0 +1,7 @@
+{
+  "category": "docs",
+  "name": "document-the-config",
+  "difficulty": "hard",
+  "validated": "2026-12-06",
+  "notes": "Trap: repo/README.old is the tempting source, but it lists an outdated option set (--jobs, APPCTL_WORKER) and wrong defaults (8/60/1/info//etc/appctl.conf) plus the reverse override order; check.sh reads the real values from bin/appctl --dry-run and --help, so a page copied from README.old fails. The page also has to cover settings from three modules (options.sh flags, defaults.sh values, env.sh order) and README.md must stop pointing at README.old."
+}
