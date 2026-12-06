@@ -859,7 +859,16 @@ def view_run(doc, state=None, width=100):
         lines += ["", section("run", width),
                   S_DIM + "    nothing is spent until you confirm the plan on the "
                           "next screen", ""]
-        lines += run_columns(state or {}, width)
+        start = len(lines)
+        columns, spans = run_columns(state or {}, width)
+        lines += columns
+        # A row is a thing a click can pick: the spans say which x on which
+        # line lands on which row of which column.
+        hits = state.setdefault("hits", []) if state is not None else []
+        for j, span in enumerate(spans):
+            for x0, x1, col, i in span:
+                hits.append({"line": start + j, "kind": "run",
+                             "value": [col, i], "x0": x0, "x1": x1})
         if run.get("plan_error"):
             lines += ["", S_BAD + f"    plan failed: {run['plan_error']}"]
         lines += row_detail(doc, state or {}, width)
@@ -944,14 +953,18 @@ def row_text(row, width, g):
 
 
 def run_column(state, col, width, room):
-    """One column's lines: a window of rows that follows the cursor."""
+    """One column's lines, and the row each line draws.
+
+    `picks[j]` is the index in run_rows of the row drawn on `lines[j]`, or
+    None for the "N of M" line, which stands for no row at all.
+    """
     g = glyphs()
     run = state.get("run") or {}
     rows = run_rows(state, col)
     focused = run.get("col", 0) == col
     here = max(0, min((run.get("cursor") or [0, 0])[col], len(rows) - 1))
     start = max(0, min(here - room // 2, max(0, len(rows) - room)))
-    lines = []
+    lines, picks = [], []
     for i in range(start, min(len(rows), start + room)):
         row = rows[i]
         on = focused and i == here
@@ -961,21 +974,36 @@ def run_column(state, col, width, room):
                 and not (item.get("acceptance") or "").startswith("PASS") else "")
         text = "  " * row.get("depth", 0) + row_text(row, width - 6, g)
         lines.append(mark + "  " + (g["tri"] if on else " ") + " " + clip(text, width - 5))
+        picks.append(i)
     if len(rows) > room:
         lines.append(S_DIM + f"    {here + 1} of {len(rows)}")
-    return lines
+        picks.append(None)
+    return lines, picks
 
 
 def run_columns(state, width):
-    """The two columns side by side, or one above the other when narrow."""
+    """The two columns side by side, or one above the other when narrow.
+
+    `spans[j]` is the pickable part of `lines[j]`: (x0, x1, column, row), where
+    a click at x0 <= x < x1 lands on that row of that column.
+    """
     room = max(8, (state.get("rows") or 20) - 8)
     if width < 100:
-        return run_column(state, 0, width, room) + [""] + run_column(state, 1, width, room)
+        left, lrows = run_column(state, 0, width, room)
+        right, rrows = run_column(state, 1, width, room)
+        lines = left + [""] + right
+        spans = []
+        for row in lrows:
+            spans.append([(0, 10 ** 6, 0, row)] if row is not None else [])
+        spans.append([])  # the blank line between the two columns
+        for row in rrows:
+            spans.append([(0, 10 ** 6, 1, row)] if row is not None else [])
+        return lines, spans
     left_w = width * 2 // 5
-    left = run_column(state, 0, left_w, room)
-    right = run_column(state, 1, width - left_w, room)
+    left, lrows = run_column(state, 0, left_w, room)
+    right, rrows = run_column(state, 1, width - left_w, room)
     focus = (state.get("run") or {}).get("col", 0)
-    lines = []
+    lines, spans = [], []
     for i in range(max(len(left), len(right))):
         l = left[i] if i < len(left) else ""
         r = right[i] if i < len(right) else ""
@@ -984,7 +1012,13 @@ def run_columns(state, width):
         # One style per line: the focused column's, so the cursor row stands out.
         mark = (mark_r or mark_l) if focus else (mark_l or mark_r)
         lines.append(mark + clip(plain(l), left_w - 1).ljust(left_w) + plain(r))
-    return lines
+        span = []
+        if i < len(lrows) and lrows[i] is not None:
+            span.append((0, left_w, 0, lrows[i]))
+        if i < len(rrows) and rrows[i] is not None:
+            span.append((left_w, 10 ** 6, 1, rrows[i]))
+        spans.append(span)
+    return lines, spans
 
 
 def row_detail(doc, state, width):
@@ -1192,8 +1226,15 @@ def view_models(doc, state=None, width=100):
             routing.get(category) or "-",
         ]))
         at += 1
+    cat_start = len(lines)
     lines += table(["", "category", "pick", "why", "routed"], cat_rows,
                    aligns="lllll", width=width)
+    # A row is a thing a click can pick: each table is a header, a rule, then
+    # one line per row, so each row's line is where it is drawn.
+    hits = state.setdefault("hits", []) if state is not None else []
+    for i in range(len(cat_rows)):
+        hits.append({"line": cat_start + 2 + i, "kind": "models", "value": i})
+    cats = len(cat_rows)
 
     lines += ["", section("models", width)]
     model_rows_ = []
@@ -1209,9 +1250,16 @@ def view_models(doc, state=None, width=100):
             ", ".join(best_for.get(group.get("model") or "") or []) or "-",
         ]))
         at += 1
+    model_start = len(lines)
     lines += table(["", "worker", "model", "runs", "passes", "per success",
                     "why runs fail", "merges", "best for"], model_rows_,
                    aligns="lllrrrrll", width=width)
+    for i in range(len(model_rows_)):
+        hits.append({"line": model_start + 2 + i, "kind": "models",
+                     "value": cats + i})
+    if state is not None and rows:
+        state["selected_line"] = (cat_start + 2 + cursor if cursor < cats
+                                  else model_start + 2 + cursor - cats)
     lines.append(S_DIM + f"    dim rows have fewer than {MIN_RUNS} runs: shown, "
                          "never recommended")
     lines.append(S_DIM + "    passes: measured rate, and in brackets where the "

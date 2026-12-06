@@ -726,6 +726,22 @@ class Screen:
             return True
         return False
 
+    def run_land(self, col, index):
+        """Put the Run tab's cursor on `index` in `col`, and show its detail."""
+        run = self.state["run"]
+        run["col"] = col
+        rows = run_rows(self.state, col)
+        run["cursor"][col] = index
+        run.update({"plan": None, "plan_error": ""})
+        landed = rows[index] if rows else {}
+        item = landed.get("item") or {}
+        if landed.get("kind") == "past" and item.get("branch"):
+            run["review_branch"] = item["branch"]
+        if landed.get("kind") == "sweep":
+            # The detail under the columns follows the cursor.
+            self.state["bench"].update(selected=item.get("id") or "", at=0.0)
+        return True
+
     def run_keys(self, key):
         run = self.state["run"]
         stage = run["stage"]
@@ -745,22 +761,10 @@ class Screen:
             kind = row.get("kind")
             enter = key in (10, 13, curses.KEY_ENTER)
 
-            def land(index):
-                run["cursor"][col] = index
-                run.update({"plan": None, "plan_error": ""})
-                landed = rows[index] if rows else {}
-                item = landed.get("item") or {}
-                if landed.get("kind") == "past" and item.get("branch"):
-                    run["review_branch"] = item["branch"]
-                if landed.get("kind") == "sweep":
-                    # The detail under the columns follows the cursor.
-                    self.state["bench"].update(selected=item.get("id") or "", at=0.0)
-                return True
-
             if key in (curses.KEY_DOWN, ord("j")) and rows:
-                return land(min(len(rows) - 1, here + 1))
+                return self.run_land(col, min(len(rows) - 1, here + 1))
             if key in (curses.KEY_UP, ord("k")) and rows:
-                return land(max(0, here - 1))
+                return self.run_land(col, max(0, here - 1))
             if key in (ord("h"), ord("l")):
                 run["col"] = 0 if key == ord("h") else 1
                 return True
@@ -1301,8 +1305,12 @@ class Screen:
                     _id, x, y, _z, bstate = curses.getmouse()
                 except curses.error:
                     continue
-                mouse.on_mouse(self.state, x, y, bstate, screen.getmaxyx()[0],
-                               VIEWS, curses)
+                hit = mouse.on_mouse(self.state, x, y, bstate,
+                                     screen.getmaxyx()[0], VIEWS, curses)
+                # A row of the Run tab moves that tab's cursor, which this
+                # module owns: mouse.py only says which row was clicked.
+                if hit and hit.get("kind") == "run":
+                    self.run_land(*hit["value"])
                 continue
             view = VIEWS[self.state["view"]]
             if view in ("Overview", "Workers", "History") and key == ord("g"):

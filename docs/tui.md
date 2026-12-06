@@ -58,7 +58,20 @@ for scripts and CI.
 There is no settings tab. The facts it showed are in the setup screen's first
 stage (repo, config path, setup state, currency, prices, doctor), and the values
 it let you read are in its Execution stage, next to a line saying what each one
-does — read where you change it, not somewhere else.
+does — read where you change it, not somewhere else. The setup screen's
+Settings stage picks the colour theme (`default`, `high-contrast`,
+`colour-blind`: blue against orange, never red against green, or `mono`), saved
+as the machine setting `ui.theme` and applied on the next frame.
+
+**Mouse.** The wheel scrolls any view; a click selects a row (Workers, History,
+Models, either Run column) or switches tab on the bottom bar, and the row under
+the pointer is underlined. The arrow keys still move the selection, and the view
+scrolls to keep the selected row on screen.
+
+**Free-quota stops.** A run that stopped because a free quota ran out never ran
+the task, so it counts as neither a pass nor a fail: pass rates, categories and
+picks leave it out, the Models tab lists it under *why runs fail* as `free
+quota`, and History marks it `QUOTA`.
 
 **Overview** is the landing screen and carries system, workers, quota and usage
 together, because those are the four things a first look is for. The quota rows

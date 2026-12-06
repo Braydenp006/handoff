@@ -272,7 +272,7 @@ if command -v script >/dev/null 2>&1; then
     grep -qF 'setup closed' <<<"$out" &&
     grep -qF 'w setup' <<<"$out" &&
     grep -qF '6 Planned' <<<"$out" &&
-    ! grep -qF 'Settings' <<<"$out" &&
+    ! grep -qF '7 Settings' <<<"$out" &&
     [[ -f "$pty_first/.handoff.json" ]] &&
     ! grep -q "Traceback" <<<"$out"; then
     printf 'ok   %s\n' "the first run meets the wizard before the interface"

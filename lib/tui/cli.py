@@ -152,5 +152,6 @@ benchmarks by category, tools | previous runs, sweeps found); j/k move, h/l
 switch column, space folds, enter runs the row (a category is a preset: pick a
 worker:model, confirm, y runs it), v validates a benchmark's own check or
 reviews a run, b sweeps a brief across the ready workers. In Workers: d default,
-e enable/disable, m model, a add, x remove from the config.
+e enable/disable, m model, a add, x remove from the config. The mouse works too:
+the wheel scrolls, a click selects a row or a tab. Colour themes: w, Settings.
 """
