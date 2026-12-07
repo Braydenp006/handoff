@@ -815,22 +815,10 @@ def view_planned(doc, state=None, width=100):
                           "when a run ends, then the same planning request given to each and "
                           "measured by first-try passes and merges that needed a fix.",
          "next-steps.md", "1"),
-        ("categories", "partly built: a brief's `Category:` line labels the run and routes it "
-                       "(`routing.<category>`); left: `workers.<name>.categories`, the "
-                       "per-worker claim a recommendation names, written only by you (or by "
-                       "`handoff config` when you accept its printed command), and comparisons "
-                       "kept inside one category.",
-         "savingsnext.md", "3"),
         ("harder benches", "partly built: twelve hard fixtures are in; left: run them "
                            "on the real workers and check that they separate them, since "
                            "the old suites are passed by almost every worker.",
          "recommendations-and-suites.md", "1"),
-        ("run line", "partly built: `routing.<category>` already sends a brief's category to a "
-                     "chosen worker:model; left: set it from the findings (a key on a Models "
-                     "recommendation writes `routing.<category>`, so a worker proven better at a "
-                     "kind of task becomes its default), and the Run plan prints one line naming "
-                     "the default it used and where it came from.",
-         "recommendations-and-suites.md", "3"),
         ("verdict", "will check back on sweep later",
          "batch5-plans.md", "Status, 2026-12-04"),
         ("registry", "a catalogue for workers: where its index lives (a URL, a bundled list, a "
@@ -862,16 +850,6 @@ def view_planned(doc, state=None, width=100):
                       "on the same tasks against DeepSeek 1017 as the baseline, so a free model "
                       "is promoted on passes and not on price.",
          "opencode.md", "2. Initial Worker Architecture"),
-        ("scope drift", "partly built: preflight warns about a brief with no `Read only:` line and "
-                        "the run keeps its diff; left: verification that names the files a worker "
-                        "changed outside the brief's `Scope:`, next to structured check results "
-                        "rather than a wall of terminal output.",
-         "automation.md", "3.2 Automated Verification"),
-        ("new metrics", "partly built: suites and the global stats count passes, cost, time and "
-                        "tokens saved; left: per-worker regression rate, false-positive rate from "
-                        "`handoff review stats`, and the human intervention a run needed, so "
-                        "automation is judged on quality as well as on tokens.",
-         "automation.md", "7. New Benchmark Metrics"),
         ("release", "`.github/workflows/release.yml` on a version tag: check the tag, run the "
                     "suite, build the source archive and its checksums, write the notes, then "
                     "publish, and publish nothing when a check fails.",
@@ -899,8 +877,8 @@ def view_planned(doc, state=None, width=100):
          "githubworkflowsandtools.md", "6.1 Issue Triage"),
     ]
 
-    order = ["verdict", "harder benches", "scope drift", "categories",
-             "run line", "new metrics", "free tier", "CI", "orchestrators", "model workers",
+    order = ["verdict", "harder benches",
+             "free tier", "CI", "orchestrators", "model workers",
              "claude hooks", "test pick", "release", "nightly", "ci failures",
              "bench analysis", "docs upkeep", "issue triage", "registry"]
     ideas.sort(key=lambda idea: order.index(idea[0]))   # highest priority first
@@ -1180,6 +1158,29 @@ def models_rows(doc):
     return rows
 
 
+def model_regression_line(usage, model):
+    """A line when `model`'s latest week fell well behind its earlier weeks."""
+    weeks = sorted([week for week in usage.get("history") or []
+                    if (week.get("model") or "") == model],
+                   key=lambda week: week.get("week") or "")
+    if len(weeks) < 2:
+        return None
+    latest = weeks[-1]
+    earlier_runs = sum(int(week.get("runs") or 0) for week in weeks[:-1])
+    earlier_passed = sum(int(week.get("passed") or 0) for week in weeks[:-1])
+    latest_runs = int(latest.get("runs") or 0)
+    latest_passed = int(latest.get("passed") or 0)
+    if earlier_runs < 3 or latest_runs < 3:
+        return None
+    earlier_rate = round(100 * earlier_passed / earlier_runs)
+    latest_rate = round(100 * latest_passed / latest_runs)
+    if earlier_rate - latest_rate < 20:
+        return None
+    return (f"    regression   pass rate fell from {earlier_rate}% "
+            f"({earlier_runs} runs before) to {latest_rate}% "
+            f"({latest.get('week')}, {latest_runs} runs)")
+
+
 def model_history_lines(usage, model, g):
     """One line per week `model` was measured: its record as a ten-cell bar."""
     lines = []
@@ -1191,6 +1192,9 @@ def model_history_lines(usage, model, g):
         full = round(10 * passed / runs) if runs else 0
         bar = g["full"] * full + g["empty"] * (10 - full)
         lines.append(f"    {week.get('week') or '-'}  {bar}  {passed}/{runs} passed")
+    regression = model_regression_line(usage, model)
+    if regression is not None:
+        lines.append(regression)
     return lines
 
 
