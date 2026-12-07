@@ -4,7 +4,7 @@
 # --- Batch: the suite sweeps a status object reports ------------------------
 # A sweep leaves a suite.running marker while it goes and a suite.json once it
 # ends, both in the machine state dir. Nothing here calls a provider: the live
-# pid is a sleep, and the finished stamps are arithmetic on `date`.
+# pid is this shell, and the finished stamps are arithmetic on `date`.
 
 # An epoch second as the ISO UTC stamp a finished sweep writes.
 sweep_iso() {
@@ -22,8 +22,9 @@ sweep_now="$(date +%s)"
 mkdir -p "$sweep_suites/sweep_live/fx-a/.handoff" "$sweep_suites/sweep_live/fx-b/.handoff"
 printf 'ts,fixture,ok\n1,a,1\n2,b,1\n' >"$sweep_suites/sweep_live/fx-a/.handoff/usage.csv"
 printf 'ts,fixture,ok\n' >"$sweep_suites/sweep_live/fx-b/.handoff/usage.csv"
-sleep 120 &
-sweep_pid=$!
+# The live pid is this shell's own: always alive, where a background sleep was
+# found dead before `status` ran in the full suite.
+sweep_pid=$$
 cat >"$sweep_suites/sweep_live/suite.running" <<JSON
 {"pid": $sweep_pid, "total": 5, "started": $((sweep_now - 40)), "suite": "hard"}
 JSON
@@ -31,9 +32,9 @@ JSON
 # A marker whose pid has already gone: nothing to report.
 mkdir -p "$sweep_suites/sweep_dead/fx-a/.handoff"
 printf 'ts,fixture,ok\n1,a,1\n' >"$sweep_suites/sweep_dead/fx-a/.handoff/usage.csv"
-sleep 120 &
+# A process that has already exited and been reaped: no kill, no wait on a sleep.
+true &
 sweep_dead_pid=$!
-kill "$sweep_dead_pid" 2>/dev/null || true
 wait "$sweep_dead_pid" 2>/dev/null || true
 cat >"$sweep_suites/sweep_dead/suite.running" <<JSON
 {"pid": $sweep_dead_pid, "total": 5, "started": $((sweep_now - 90)), "suite": "hard"}
@@ -54,8 +55,6 @@ cat >"$sweep_suites/sweep_old/suite.json" <<JSON
 JSON
 
 sweep_json="$(cd "$sweep_repo" && "$HANDOFF" status --json 2>/dev/null)"
-kill "$sweep_pid" 2>/dev/null || true
-wait "$sweep_pid" 2>/dev/null || true
 
 if jq -e '(.sweeps | length) == 2
     and .sweeps[0].state == "running" and .sweeps[0].id == "sweep_live"

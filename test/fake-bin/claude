@@ -10,7 +10,8 @@ if [[ -n "${FAKE_ARGS_FILE:-}" ]]; then
 fi
 
 if [[ -n "${FAKE_ENV_FILE:-}" ]]; then
-  printf 'HANDOFF_WORKER=%s\n' "${HANDOFF_WORKER:-unset}" >>"$FAKE_ENV_FILE"
+  printf 'HANDOFF_WORKER=%s\nCLAUDE_CODE_DISABLE_AUTO_MEMORY=%s\n' \
+    "${HANDOFF_WORKER:-unset}" "${CLAUDE_CODE_DISABLE_AUTO_MEMORY:-unset}" >>"$FAKE_ENV_FILE"
 fi
 
 mode="${FAKE_MODE:-ok}"

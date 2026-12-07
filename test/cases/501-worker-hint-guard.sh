@@ -23,10 +23,11 @@ guard_brief="$(write_brief "test -f hello.txt")"
 guard_dir="$(new_repo)"
 (cd "$guard_dir" && FAKE_ENV_FILE="$guard_dir/env.txt" FAKE_MODE=ok PATH="$FAKE_BIN:$PATH" \
   "$HANDOFF" "$guard_brief" --worker claude >/dev/null 2>&1) || true
-if grep -qxF 'HANDOFF_WORKER=1' "$guard_dir/env.txt" 2>/dev/null; then
-  printf 'ok   %s\n' "a claude worker runs with HANDOFF_WORKER=1"
+if grep -qxF 'HANDOFF_WORKER=1' "$guard_dir/env.txt" 2>/dev/null &&
+  grep -qxF 'CLAUDE_CODE_DISABLE_AUTO_MEMORY=1' "$guard_dir/env.txt" 2>/dev/null; then
+  printf 'ok   %s\n' "a claude worker runs with HANDOFF_WORKER=1 and the user's auto-memory off"
   PASS=$((PASS + 1))
 else
-  printf 'FAIL a claude worker runs with HANDOFF_WORKER=1: %s\n' "$(cat "$guard_dir/env.txt" 2>&1)"
+  printf 'FAIL a claude worker runs with HANDOFF_WORKER=1 and auto-memory off: %s\n' "$(cat "$guard_dir/env.txt" 2>&1)"
   FAIL=$((FAIL + 1))
 fi

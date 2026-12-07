@@ -58,6 +58,9 @@ adapter_args() {
   [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
   [[ -n "$EFFORT" ]] && ARGS+=(--effort "$EFFORT")
   [[ -n "$conv" ]] && ARGS+=(--resume "$conv")
+  # A worker would load the user's memory index, repeat it on every step and read its
+  # working rules ("plan and delegate") as its own; the brief is its whole instruction.
+  WORKER_ENV+=(CLAUDE_CODE_DISABLE_AUTO_MEMORY=1)
   return 0
 }
 
