@@ -11,7 +11,7 @@ spec in `docs/TUI-DESIGN.md`.
   §18 — 8 files, listed there.
 - Branch: `main`. **Nothing is pushed**: `origin` is `Braydenp006/handoff` and
   publishing is the user's call, not the agent's.
-- Version: `1.23.0` in `.claude-plugin/plugin.json`.
+- Version: `1.23.1` in `.claude-plugin/plugin.json`.
 - Tests: **173 pass, 0 fail** (`./test/run.sh`, ~6 min; the pty cases dominate
   once `script(1)` is used). No real model is called; no test touches the
   network, a real credential, or the user's real config/cache/ledger — the quota
