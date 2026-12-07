@@ -113,7 +113,44 @@ adapter_quota() {
 }
 
 adapter_quota_probe() {
-  local tool="" cand
+  local tool="" cand own out
+  # agy 1.5.22 publishes the allowance itself: `agy usage --json` answers with the
+  # same groups and buckets its own /usage screen draws. Asked first, because it
+  # needs nothing installed and no IDE running; older builds print nothing here
+  # (or fail) and fall through to the helper below with no message.
+  #   {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+  #     {"name":"Gemini Models","buckets":[
+  #       {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.93,
+  #        "reset_time":"2026-12-14T17:46:39Z"}, ...]}, ...]}}}
+  # Where remaining_fraction is a FRACTION (0..1) and a 1970 reset_time is the
+  # "never resets" placeholder rather than a date.
+  own="$("${WORKER_CMD:-agy}" usage --json 2>/dev/null)" &&
+    printf '%s' "$own" |
+    jq -e '.command.data.groups | length > 0' >/dev/null 2>&1 &&
+    out="$(printf '%s' "$own" | jq -c '
+      def pct($f): if ($f | type) == "number"
+                   then (((1 - $f) * 100 * 100 | round) / 100) else null end;
+      {source: "agy usage",
+       observed_at: (now | todate),
+       windows: [.command.data.groups[]
+         | .name as $g
+         | .buckets[]
+         | {kind: "rolling",
+            # "Gemini Models" + "weekly" reads as "Gemini weekly".
+            label: (($g | sub(" [Mm]odels$"; "")) + " " + (.window // "")),
+            window_s: (if .window == "5h" then 18000
+                       elif .window == "weekly" then 604800
+                       else null end),
+            used_percentage: pct(.remaining_fraction),
+            resets_at: (if (.reset_time | type) == "string"
+                           and (.reset_time | startswith("1970") | not)
+                        then .reset_time else null end),
+            limit: null, used: null, remaining: null, unit: null,
+            note: "agy usage"}]}' 2>/dev/null)" &&
+    [[ -n "$out" ]] && {
+      printf '%s' "$out"
+      return 0
+    }
   # One escape hatch, which the tests use and a user with an unusual npm prefix
   # may want: point straight at the helper (an empty or missing path is a gap).
   if [[ -n "${HANDOFF_ANTIGRAVITY_USAGE:-}" ]]; then
