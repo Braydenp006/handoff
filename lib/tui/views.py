@@ -829,26 +829,6 @@ def view_planned(doc, state=None, width=100):
                      "decision a worker is a file in share/workers/ plus `handoff config "
                      "add-worker`.",
          "savingsnext.md", "3"),
-        ("claude hooks", "partly built: SessionStart prints `handoff digest` for the repo; left: "
-                         "the PostToolUse reducer, cutting a handoff report to verdict, warnings, "
-                         "diffstat and files before Claude reads it. It pays only if reading a "
-                         "report costs more than about 2K tokens, since a hook adds to context.",
-         "possibleoptimizations.md", "Claude Code hooks"),
-        ("test pick", "map a diff to the test files worth running, instead of the reviewer "
-                      "choosing them at merge; worth building only if that manual choice starts "
-                      "missing breakages.",
-         "possibleoptimizations.md", "Other parked items"),
-        ("model workers", "partly built: a worker is a CLI adapter in share/workers/, so only "
-                          "agents run today; left: a model-worker adapter through OmniRoute's "
-                          "OpenAI-compatible API, with provider/model choice, catalog and "
-                          "capability discovery, usage and cost, fallback, and providers kept "
-                          "apart from worker adapters so each kind is benchmarked on its own.",
-         "omniroute.md", "New model workers"),
-        ("free tier", "partly built: any model works as a worker once its adapter file exists; "
-                      "left: the four free models added as a separate experimental tier and run "
-                      "on the same tasks against DeepSeek 1017 as the baseline, so a free model "
-                      "is promoted on passes and not on price.",
-         "opencode.md", "2. Initial Worker Architecture"),
         ("release", "`.github/workflows/release.yml` on a version tag: check the tag, run the "
                     "suite, build the source archive and its checksums, write the notes, then "
                     "publish, and publish nothing when a check fails.",
@@ -874,9 +854,10 @@ def view_planned(doc, state=None, width=100):
     ]
 
     order = ["harder benches",
-             "free tier", "orchestrators", "model workers",
-             "claude hooks", "test pick", "release", "ci failures",
-             "bench analysis", "docs upkeep", "issue triage", "registry"]
+             "free tier", "orchestrators",
+             "release", "ci failures",
+             "bench analysis", "docs upkeep", "issue triage", "registry",
+             "model workers"]
     ideas.sort(key=lambda idea: order.index(idea[0]))   # highest priority first
 
     for title, text, path, section_name in ideas:

@@ -158,6 +158,26 @@ A branch created before worktree isolation has no worktree and cannot be
 reopened in place — the harness says so and prints the `git worktree add` command
 instead of silently reusing it.
 
+## Merge
+
+`handoff merge <branch> [--mark clean|fixed [note...]] [--force]` lands a run's
+work in the tree you are standing in: it applies the diff, copies the files git
+does not track yet, and re-runs the acceptance the run recorded. Nothing is
+committed. A run that failed its acceptance is refused unless you pass `--force`.
+
+After the one `merged ...` line it prints which test files mention the files the
+merge touched, so you can run those instead of the whole suite:
+
+```text
+merged handoff/x: 2 file(s) +20 -1, 1 new, acceptance PASS, marked clean
+tests that mention these files: test/cases/080-wizard.sh test/cases/451-session-hint.sh
+```
+
+It only looks the names up under `test/` and `tests/` (never `test/benchmarks`),
+leaves out tests the merge itself changed, shows at most 15 (`# +N more` after
+that), and prints nothing when none match. It runs and skips nothing: a file name
+that no test mentions can still be covered, so the list is where to start.
+
 ## Review
 
 A review runs only when you ask for it — there is no hook, no step of

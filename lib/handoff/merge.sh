@@ -154,6 +154,29 @@ cmd_merge() {
     removed=$((removed + b))
   done < <(git -C "$wt" diff --numstat "$base")
 
+  # The reviewer greps by hand for the tests that cover a merge, so name them
+  # here: every changed path that is not itself a test is searched for by
+  # basename under test/ and tests/, and a hit that is also in this merge is
+  # dropped because it already ran as the acceptance.
+  local changed=() mention_hits=() covering=() cpath name hit
+  while IFS= read -r cpath; do
+    [[ -n "$cpath" ]] && changed+=("$cpath")
+  done < <(git -C "$wt" diff --name-only "$base"
+    printf '%s\n' "${untracked[@]+"${untracked[@]}"}")
+  for cpath in "${changed[@]+"${changed[@]}"}"; do
+    case "$cpath" in
+    test/* | tests/*) continue ;;
+    esac
+    name="$(basename "$cpath")"
+    while IFS= read -r hit; do
+      [[ -n "$hit" ]] && mention_hits+=("$hit")
+    done < <(git -C "$root" grep -lF -e "$name" -- test tests ':!test/benchmarks' || true)
+  done
+  while IFS= read -r hit; do
+    [[ -n "$hit" ]] && covering+=("$hit")
+  done < <(printf '%s\n' "${mention_hits[@]+"${mention_hits[@]}"}" | sed '/^$/d' |
+    LC_ALL=C sort -u | grep -vxF -f <(printf '%s\n' "${changed[@]+"${changed[@]}"}") || true)
+
   local marked=""
   if [[ -n "$verdict" ]]; then
     # cmd_mark is the one writer of marks.csv, so its own line is dropped to
@@ -164,5 +187,20 @@ cmd_merge() {
 
   printf 'merged %s: %s file(s) +%s -%s, %s new, acceptance %s%s\n' \
     "$branch" "$files" "$added" "$removed" "${#untracked[@]}" "$accepted" "$marked"
+
+  if [[ "${#covering[@]}" -gt 0 ]]; then
+    local shown="" shown_n=0 extra
+    for hit in "${covering[@]}"; do
+      [[ "$shown_n" -ge 15 ]] && break
+      shown="${shown:+$shown }$hit"
+      shown_n=$((shown_n + 1))
+    done
+    extra=$((${#covering[@]} - shown_n))
+    if [[ "$extra" -gt 0 ]]; then
+      printf 'tests that mention these files: %s # +%d more\n' "$shown" "$extra"
+    else
+      printf 'tests that mention these files: %s\n' "$shown"
+    fi
+  fi
   return 0
 }

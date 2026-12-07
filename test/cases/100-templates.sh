@@ -21,7 +21,7 @@ dir="$(new_repo)"
 brief="$(write_brief "test -f hello.txt")"
 mkdir -p "$dir/.handoff/workers"
 cp "$ROOT/share/workers/templates/commandcode.sh" "$dir/.handoff/workers/commandcode.sh"
-set_config "$dir" '.default_worker = "commandcode" | .workers.commandcode = {command: "opencode"}'
+set_config "$dir" '.default_worker = "commandcode" | .workers.commandcode = {command: "bash"}'
 set +e
 (cd "$dir" && HANDOFF_ALLOW_REPO_WORKERS=1 PATH="$FAKE_BIN:$PATH" "$HANDOFF" "$brief" >"$dir/out.txt" 2>&1)
 rc=$?
