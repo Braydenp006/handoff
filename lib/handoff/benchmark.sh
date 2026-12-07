@@ -581,23 +581,30 @@ bench_suites_list() { # <json>
   return 0
 }
 
-# missing: how many more samples each fixture needs for one worker:model pair.
+# have: how many samples one fixture already holds for a worker:model pair.
 # A sweep writes its usage rows inside its own sandbox under XDG_STATE_HOME, so
 # every run of a fixture counts — a failed sample is still a sample.
+bench_have() { # <worker> <model> <category> <name>
+  local worker="$1" model="$2" cat="$3" name="$4"
+  local state="${XDG_STATE_HOME:-$HOME/.local/state}/handoff/suites"
+  local target="$worker:$model" f have=0
+  for f in "$state"/*/"$cat-$name"/.handoff/usage.csv; do
+    [[ -f "$f" ]] || continue
+    have=$((have + $(awk -F, -v t="$target" 'NR > 1 && $3 == t { n++ }
+      END { print n + 0 }' "$f")))
+  done
+  printf '%s\n' "$have"
+}
+
+# missing: how many more samples each fixture needs for one worker:model pair.
 bench_missing() { # <worker> <model> <min> <json>
   local worker="$1" model="$2" min="$3" json="$4"
-  local state="${XDG_STATE_HOME:-$HOME/.local/state}/handoff/suites"
-  local target="$worker:$model" cat name have need f
+  local target="$worker:$model" cat name have need
   local entries="" lines=() fixtures=0 samples=0
 
   while IFS=$'\t' read -r cat name; do
     [[ -n "$cat" && -n "$name" ]] || continue
-    have=0
-    for f in "$state"/*/"$cat-$name"/.handoff/usage.csv; do
-      [[ -f "$f" ]] || continue
-      have=$((have + $(awk -F, -v t="$target" 'NR > 1 && $3 == t { n++ }
-        END { print n + 0 }' "$f")))
-    done
+    have="$(bench_have "$worker" "$model" "$cat" "$name")"
     [[ "$have" -lt "$min" ]] || continue
     need=$((min - have))
     fixtures=$((fixtures + 1))
@@ -627,9 +634,9 @@ bench_missing() { # <worker> <model> <min> <json>
 # --suite: run every benchmark of one category (or all of them), each in its own
 # throwaway repo under XDG_STATE_HOME. The samples themselves are ordinary
 # benchmark sweeps in those repos, so the whole engine below applies unchanged.
-bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <json> <jobs>
+bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <json> <jobs> [missing] [min]
   local want="$1" workers_arg="$2" models_arg="$3" repeat="$4" dry="$5" json="$6"
-  local jobs="${7:-1}"
+  local jobs="${7:-1}" missing="${8:-0}" min="${9:-3}"
   local suites f cats="" entry
   suites="$(bench_suites_dir)"
   if [[ -d "$suites" ]]; then
@@ -673,11 +680,37 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
     return 0
   fi
 
-  local -a names=()
+  local -a names=() needs=()
   for f in "${matches[@]}"; do
     names+=("$(jq -r '"\(.category)/\(.name)"' "$f/meta.json" 2>/dev/null \
       || basename "$(dirname "$f")")")
   done
+
+  # --missing: only the fixtures this one pair is still short of, each repeated
+  # as often as it still needs. The counts come from the rows earlier sweeps
+  # left in their sandboxes, so a second run of the same pair spends nothing.
+  if [[ "$missing" -eq 1 ]]; then
+    local -a keep=() keep_names=() keep_needs=()
+    local i have need
+    for i in "${!matches[@]}"; do
+      f="${matches[$i]}"
+      cat="$(jq -r '.category // ""' "$f/meta.json" 2>/dev/null)"
+      name="$(jq -r '.name // ""' "$f/meta.json" 2>/dev/null)"
+      have="$(bench_have "$workers_arg" "$models_arg" "$cat" "$name")"
+      need=$((min - have))
+      [[ "$need" -gt 0 ]] || continue
+      keep+=("$f")
+      keep_names+=("${names[$i]}")
+      keep_needs+=("$need")
+    done
+    if [[ ${#keep[@]} -eq 0 ]]; then
+      printf 'nothing missing for %s:%s\n' "$workers_arg" "$models_arg"
+      return 0
+    fi
+    matches=("${keep[@]}")
+    names=("${keep_names[@]}")
+    needs=("${keep_needs[@]}")
+  fi
 
   # How many runs a real sweep makes: --dry-run prints it, and suite.running
   # carries it so a reader can show progress against it.
@@ -696,7 +729,12 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
       [[ -n "${m//[[:space:]]/}" ]] && nm=$((nm + 1))
     done
   fi
-  total=$(( ${#matches[@]} * nw * nm * repeat ))
+  if [[ "$missing" -eq 1 ]]; then
+    total=0
+    for m in "${needs[@]}"; do total=$((total + m)); done
+  else
+    total=$(( ${#matches[@]} * nw * nm * repeat ))
+  fi
 
   if [[ "$dry" -eq 1 ]]; then
     local doc
@@ -749,9 +787,14 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
   root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 
   local -a inner=() done_names=() pids=()
+  local rep n=0
   for f in "${matches[@]}"; do
     cat="$(jq -r '.category // ""' "$f/meta.json" 2>/dev/null)"
     name="$(jq -r '.name // ""' "$f/meta.json" 2>/dev/null)"
+    # --missing repeats a fixture as often as it still needs, not $repeat.
+    rep="$repeat"
+    if [[ "$missing" -eq 1 ]]; then rep="${needs[$n]}"; fi
+    n=$((n + 1))
     dest="$base/$cat-$name"
     if [[ ! -d "$f/repo" || ! -f "$f/brief.md" ]]; then
       printf 'error: %s has no repo/ or brief.md\n' "$f" >&2
@@ -778,7 +821,7 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
       printf '%s\n' "${line//\{\{BENCH\}\}/$abs}"
     done <"$f/brief.md" >"$dest/.handoff/brief.md"
 
-    inner=("$BIN_DIR/handoff" benchmark .handoff/brief.md --repeat "$repeat")
+    inner=("$BIN_DIR/handoff" benchmark .handoff/brief.md --repeat "$rep")
     if [[ -n "$workers_arg" ]]; then inner+=(--workers "$workers_arg"); fi
     if [[ -n "$models_arg" ]]; then inner+=(--models "$models_arg"); fi
     if [[ "$jobs" -eq 1 ]]; then
@@ -966,7 +1009,7 @@ bench_validate() { # <all|category|category/name> <json>
 # same precedence a single run uses.
 cmd_benchmark() {
   local action="run" json=0 dry=0 workers_arg="" models_arg="" repeat=1
-  local brief="" id="" suite="" repeat_given=0 jobs=1 min=3
+  local brief="" id="" suite="" repeat_given=0 jobs=1 min=3 missing=0
 
   case "${1:-}" in
   list | show | suites | validate | try | missing)
@@ -1005,6 +1048,10 @@ cmd_benchmark() {
     --jobs)
       jobs="${2:?--jobs needs a number}"
       shift 2
+      ;;
+    --missing)
+      missing=1
+      shift
       ;;
     --min)
       min="${2:?--min needs a number}"
@@ -1057,6 +1104,19 @@ cmd_benchmark() {
     printf 'error: --min must be a whole number\n' >&2
     return 3
   }
+  # --missing asks a question about one pair, so it belongs to one suite sweep
+  # and refuses a list: "what is left for these two" has no list answer.
+  if [[ "$missing" -eq 1 ]]; then
+    [[ -n "$suite" ]] || {
+      printf 'error: --missing needs --suite\n' >&2
+      return 3
+    }
+    if [[ -z "$workers_arg" || -z "$models_arg" ||
+      "$workers_arg" == *,* || "$models_arg" == *,* ]]; then
+      printf 'error: --missing needs one --workers and one --models\n' >&2
+      return 3
+    fi
+  fi
   [[ -z "$BENCH_TIMEOUT" || "$BENCH_TIMEOUT" =~ ^[0-9]+$ ]] || {
     printf 'error: --timeout must be a whole number of seconds\n' >&2
     return 3
@@ -1102,7 +1162,8 @@ cmd_benchmark() {
   if [[ -n "$suite" ]]; then
     # A suite repeats by default: one sample of a fixture proves little.
     if [[ "$repeat_given" -eq 0 ]]; then repeat=3; fi
-    bench_suite_run "$suite" "$workers_arg" "$models_arg" "$repeat" "$dry" "$json" "$jobs"
+    bench_suite_run "$suite" "$workers_arg" "$models_arg" "$repeat" "$dry" "$json" \
+      "$jobs" "$missing" "$min"
     return $?
   fi
 
