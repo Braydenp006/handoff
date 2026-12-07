@@ -53,13 +53,17 @@ class Screen:
 
     # --- data ----------------------------------------------------------------
 
-    def load_now(self):
-        """The first load, before the loop starts.
+    def first_load(self):
+        """Boot: draw at once and let status arrive in the background.
 
-        It is fast enough to block on now that status reads the quota cache
-        instead of a provider (~200ms), and booting into a complete frame is
-        worth more than a "reading status…" for two frames.
+        status takes long enough to feel like a hang when the screen waits on it.
         """
+        self.state["boot"] = True
+        self.request_load()
+        load_defaults(self.state)
+
+    def load_now(self):
+        """A blocking load, for a start that opens straight into setup."""
         self.state["pending"] = None
         self.state["loading"] = False
         self.state["doc"], self.state["error"] = status()
@@ -101,7 +105,8 @@ class Screen:
         # status carries the same quota object; adopting it keeps the timer and
         # the screen from disagreeing after a manual refresh.
         self.state["quota"] = (self.state["doc"] or {}).get("quota") or self.state.get("quota")
-        self.state["quota_at"] = time.time()
+        # Boot shows the cached readings, then refreshes on the next tick.
+        self.state["quota_at"] = 0.0 if self.state.pop("boot", False) else time.time()
         if VIEWS[self.state["view"]] not in ("Run", "Workers"):
             self.state["offset"] = 0
 
@@ -1306,7 +1311,10 @@ class Screen:
         # Everything, motion included, said in the terminal's own words: curses
         # masks report presses only, and hovering is a motion.
         print("\033[?1003h", end="", flush=True)
-        self.load_now()
+        if self.open_setup_on_start:
+            self.load_now()  # the wizard needs the document before it opens
+        else:
+            self.first_load()
         if self.open_setup_on_start and self.state.get("setup") is None:
             # Opened with --setup or --first-run (a first run): the wizard is the
             # first thing on screen. open_setup writes the starter file first
@@ -1321,6 +1329,7 @@ class Screen:
 
     def key_loop(self, screen):
         """The keys, until q: the frame, one getch, then whoever owns that key."""
+        typed = []  # keys pressed before the first document, replayed after it
         while True:
             # While a worker runs, wake up every 200ms so the log keeps moving;
             # while a load is in flight, 50ms so the first frame fills in almost
@@ -1334,6 +1343,9 @@ class Screen:
                     and time.time() - self.state.get("load_started", 0) > 15):
                 self.state["loading"] = False
                 self.state["error"] = "status is taking too long; press r to retry"
+            booting = self.state.get("boot") and self.state.get("loading")
+            while typed and not booting:
+                curses.ungetch(typed.pop())  # last first: the queue is a stack
             run = self.state["run"]
             if run["stage"] == "done" and not run["reloaded"]:
                 run["reloaded"] = True
@@ -1353,6 +1365,11 @@ class Screen:
                                          "the results are under the list")
             self.frame()
             key = screen.getch()
+            # A q with nothing typed before it quits at once; otherwise it waits
+            # its turn behind the keys that came first.
+            if booting and key != -1 and (typed or key != ord("q")):
+                typed.append(key)
+                continue
             if key == -1:
                 # A tick, not a keystroke: nothing to handle but the clock.
                 self.refresh_quota()

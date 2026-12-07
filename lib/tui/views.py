@@ -829,20 +829,12 @@ def view_planned(doc, state=None, width=100):
                      "decision a worker is a file in share/workers/ plus `handoff config "
                      "add-worker`.",
          "savingsnext.md", "3"),
-        ("release", "`.github/workflows/release.yml` on a version tag: check the tag, run the "
-                    "suite, build the source archive and its checksums, write the notes, then "
-                    "publish, and publish nothing when a check fails.",
-         "githubworkflowsandtools.md", "Phase B"),
         ("ci failures", "an agent on a failed workflow: read the job log, name the failing test "
                         "or command and the files behind it, say whether a recent change is the "
                         "likely cause, and report on the issue without editing anything. It must "
                         "not use Copilot: a plain workflow step that sends the log to a model API "
                         "with a key kept as a repository secret, a free-tier one if it will do.",
          "githubworkflowsandtools.md", "6.2 CI Failure"),
-        ("bench analysis", "an agent on a new benchmark record: regressions, per-worker trends "
-                           "and unusual acceptance rates, read only from stored results, never "
-                           "from a fresh run and never from a sample too small to conclude.",
-         "githubworkflowsandtools.md", "6.3 Benchmark"),
         ("docs upkeep", "an agent that compares the documentation with the CLI: commands "
                         "documented but gone, missing worker pages and stale README lines, out "
                         "as suggestions or a draft pull request rather than a direct commit.",
@@ -855,8 +847,8 @@ def view_planned(doc, state=None, width=100):
 
     order = ["harder benches",
              "free tier", "orchestrators",
-             "release", "ci failures",
-             "bench analysis", "docs upkeep", "issue triage", "registry",
+             "ci failures",
+             "docs upkeep", "issue triage", "registry",
              "model workers"]
     ideas.sort(key=lambda idea: order.index(idea[0]))   # highest priority first
 

@@ -121,32 +121,30 @@ cmd_status() {
         head: (if $head == "" then null else $head end), dirty: $dirty, worktrees: $wts}')"
   fi
 
-  # Reuse the two aggregators instead of recomputing their numbers here.
-  local usage='null' diagnostics='null'
+  # Reuse the aggregators instead of recomputing their numbers here. They do not
+  # depend on each other and are most of status's time, so they run side by side.
+  #   usage_global: every repo's runs, from the machine ledger: what the views
+  #     show outside a repo, and the pool Models and its recommendations read.
+  #   doctor: recomputed on purpose, since its answer depends on this repo.
+  #   quota --cached: a display must never wait on a provider; `quota --live` (or
+  #     the TUI's own timer) is what spends the request.
+  local usage='null' usage_global diagnostics quota par
+  par="$(mktemp -d)"
   if [[ -n "$repo" && -f "$repo/.handoff/usage.csv" ]]; then
-    usage="$(cd "$repo" && "$BIN_DIR/handoff-report" --json 2>/dev/null || printf 'null')"
-    [[ -n "$usage" ]] || usage='null'
+    (cd "$repo" && "$BIN_DIR/handoff-report" --json 2>/dev/null || printf 'null') >"$par/usage" &
   fi
-  # Every repo's runs, from the machine ledger: what the views show outside a
-  # repo, and the pool Models and its recommendations read.
-  local usage_global
-  usage_global="$("$BIN_DIR/handoff-report" --global --json 2>/dev/null || true)"
+  "$BIN_DIR/handoff-report" --global --json >"$par/global" 2>/dev/null &
+  "$BIN_DIR/handoff" doctor --json >"$par/doctor" 2>/dev/null &
+  "$BIN_DIR/handoff" quota --json --cached >"$par/quota" 2>/dev/null &
+  wait
+  [[ -f "$par/usage" ]] && usage="$(<"$par/usage")"
+  usage_global="$(<"$par/global")"
+  diagnostics="$(<"$par/doctor")"
+  quota="$(<"$par/quota")"
+  rm -rf "$par"
+  [[ -n "$usage" ]] || usage='null'
   [[ -n "$usage_global" ]] || usage_global='null'
-  # doctor recomputes on purpose: its answer depends on this repo, and a cache
-  # keyed by time alone served one repo's checks to another. It costs ~100ms now
-  # that its own quota check reads the cache instead of the provider.
-  diagnostics="$("$BIN_DIR/handoff" doctor --json 2>/dev/null || true)"
   [[ -n "$diagnostics" ]] || diagnostics='null'
-
-  # The same object `handoff quota --json` prints: one aggregation, two
-  # renderings. It honours the cache ttl, so a repaint is free and a probe is not
-  # repeated once a second.
-  # --cached: a display must never wait on a provider. agy's helper alone takes
-  # most of a second, and the last reading is already in the machine cache with
-  # its own age attached; `handoff quota --live` (or the TUI's own timer) is what
-  # spends the request.
-  local quota='null'
-  quota="$("$BIN_DIR/handoff" quota --json --cached 2>/dev/null || true)"
   [[ -n "$quota" ]] || quota='null'
 
   local config_json='null'
