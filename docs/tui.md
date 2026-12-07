@@ -163,6 +163,11 @@ run of a brief in that category then uses that worker and model unless
 `--worker` says otherwise (the plan shows `(routing.ui -> vibe:…)`). Nothing is
 routed until you press `s`. On a model, the detail shows its record week by
 week and per category.
+`m` on a model plans the samples it has not run yet (`benchmark --suite all
+--missing`): the core's own dry run says how many fixtures and runs that is, the
+Run tab shows it, and nothing starts until you press `y`. Models you configured
+but never ran are rows at the bottom of the tab, so a new model can start from
+nothing. When nothing is missing the tab says so and does not switch.
 
 Each model's row says, in plain words: how often it passes and the range the
 true rate likely sits in (`86% (69–95)`: a 95% Wilson interval, wide on few

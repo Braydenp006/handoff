@@ -124,7 +124,18 @@ handoff benchmark suites           # the fixtures, by category and difficulty
 handoff benchmark try database/migration-backfill --workers agy       # one sample of one fixture
 handoff benchmark validate database/migration-backfill                # is its check honest?
 handoff benchmark validate all                             # every fixture
+handoff benchmark missing --workers vibe --models m        # fixtures m has fewer than 3 samples of
+handoff benchmark --suite all --missing --workers vibe --models m   # run only those samples
 ```
+
+`missing` counts every sample a worker:model left in an earlier sweep, pass or
+fail, and lists each fixture short of `--min N` (default 3) with how many it
+needs. `--suite … --missing` then runs just that difference: a fixture with 2 of
+3 gets 1 more sample, a fixture it has never seen gets 3, and a second run spends
+nothing. It takes one `--workers` and one `--models`. The counts come from the
+sweeps kept under `~/.local/state/handoff/suites/`, so deleting those folders
+makes the model look as if it had never run them. New fixtures show up as missing
+for every model without any other change.
 
 `handoff briefs` is one list of two kinds, and the difference matters: a
 **benchmark** brings its own repo and a check that decides pass or fail from the

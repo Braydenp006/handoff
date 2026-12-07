@@ -1116,12 +1116,26 @@ def models_order(groups):
                                                -int(x.get("runs") or 0)))
 
 
+def unmeasured_models(doc, usage):
+    """The `worker:model` ids the config offers that no group in `usage` has."""
+    measured = {group.get("model") for group in (usage or {}).get("groups") or []}
+    found = []
+    for worker in (doc or {}).get("workers") or []:
+        name = worker.get("name") or ""
+        ids = [worker.get("default_model")] + list(worker.get("models") or [])
+        for model in dict.fromkeys(m for m in ids if m):
+            if f"{name}:{model}" not in measured:
+                found.append(f"{name}:{model}")
+    return found
+
+
 def models_rows(doc):
     """The Models tab's rows, in the order one cursor walks them.
 
     The categories come first, then the models in the MODELS table's own order,
     so the view can draw both tables from this list and the key loop can move
-    over exactly what was drawn.
+    over exactly what was drawn. Last come the configured pairs nothing has
+    measured yet, so `m` can plan their samples too.
     """
     usage = (doc or {}).get("usage_global") or (doc or {}).get("usage") or {}
     picked = {pick.get("category") or "": pick.get("model") or ""
@@ -1132,6 +1146,8 @@ def models_rows(doc):
             for category in categories]
     rows += [{"kind": "model", "model": group.get("model") or ""}
              for group in models_order(usage.get("groups") or [])]
+    rows += [{"kind": "model", "model": model, "unmeasured": True}
+             for model in unmeasured_models(doc, usage)]
     return rows
 
 
@@ -1397,18 +1413,14 @@ def view_models(doc, state=None, width=100):
                  str(int(entry.get("runs") or 0)), f"{entry.get('pass_rate', 0)}%"]
                 for entry in by_model.get(model) or []], aligns="lrr", width=width)
 
-    measured = {group.get("model") for group in groups}
-    unmeasured = []
-    for worker in doc.get("workers") or []:
-        name = worker.get("name") or ""
-        ids = [worker.get("default_model")] + list(worker.get("models") or [])
-        for model in dict.fromkeys(m for m in ids if m):
-            if f"{name}:{model}" not in measured:
-                unmeasured.append(f"{name}:{model}")
+    unmeasured = unmeasured_models(doc, usage)
     if unmeasured:
-        lines += ["", section("configured, not measured yet", width)]
-        lines += ["    " + line.strip() for line in
-                  wrap_line(", ".join(unmeasured), width - 4, indent="")]
+        lines += ["", section("configured, not measured yet", width),
+                  S_DIM + "    m plans every fixture for it (asks first)"]
+        for model in unmeasured:
+            here = (bool(rows) and rows[cursor].get("kind") == "model"
+                    and rows[cursor].get("model") == model)
+            lines.append((S_STRONG if here else S_DIM) + "    " + model)
 
     # The stored sweeps measure the same pairs side by side, on one brief: the
     # newest one, or the one picked under `sweeps found` in tab 4.
