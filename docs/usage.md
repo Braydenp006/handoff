@@ -194,6 +194,25 @@ In the TUI, the History view lists the runs you have already made: select one an
 `v` shows the branch, the diff size, the reviewers and the estimated cost; `y`
 sends it.
 
+## Triage
+
+When a test fails, `handoff triage` hands its log to one cheap worker instead of
+having you or Claude read it. It keeps the last 80 lines, lists up to three repo
+files those lines name as the worker's reading list, and asks for the likely
+cause and the smallest fix. The worker edits nothing; the acceptance command is
+the same clean-tree check a review uses.
+
+```bash
+test/run.sh test/cases/x.sh 2>&1 | handoff triage -     # a log on stdin
+handoff triage failing.log [--worker a]                 # or a log file
+handoff triage failing.log --dry-run                    # the brief and worker; nothing spent
+```
+
+It prints `cause <file>:<line>  <claim>` and `fix <one line>`. The worker is
+`--worker`, else `default_worker`. The brief is kept in
+`.handoff/triage/<id>/brief.md` and the report in `run.json` beside it. The
+answer is a claim to check, not a patch: you decide what to do with it.
+
 ## Exit codes
 
 | Code | Meaning |
