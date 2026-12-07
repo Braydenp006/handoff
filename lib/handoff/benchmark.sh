@@ -581,6 +581,49 @@ bench_suites_list() { # <json>
   return 0
 }
 
+# missing: how many more samples each fixture needs for one worker:model pair.
+# A sweep writes its usage rows inside its own sandbox under XDG_STATE_HOME, so
+# every run of a fixture counts — a failed sample is still a sample.
+bench_missing() { # <worker> <model> <min> <json>
+  local worker="$1" model="$2" min="$3" json="$4"
+  local state="${XDG_STATE_HOME:-$HOME/.local/state}/handoff/suites"
+  local target="$worker:$model" cat name have need f
+  local entries="" lines=() fixtures=0 samples=0
+
+  while IFS=$'\t' read -r cat name; do
+    [[ -n "$cat" && -n "$name" ]] || continue
+    have=0
+    for f in "$state"/*/"$cat-$name"/.handoff/usage.csv; do
+      [[ -f "$f" ]] || continue
+      have=$((have + $(awk -F, -v t="$target" 'NR > 1 && $3 == t { n++ }
+        END { print n + 0 }' "$f")))
+    done
+    [[ "$have" -lt "$min" ]] || continue
+    need=$((min - have))
+    fixtures=$((fixtures + 1))
+    samples=$((samples + need))
+    entries+="$(jq -cn --arg f "$cat/$name" --argjson h "$have" --argjson n "$need" \
+      '{fixture: $f, have: $h, need: $n}')"$'\n'
+    lines+=("$(printf '%s/%s  have %s of %s  needs %s' \
+      "$cat" "$name" "$have" "$min" "$need")")
+  done < <(bench_suites_list 1 | jq -r '.[] | "\(.category)\t\(.name)"')
+
+  if [[ "$json" -eq 1 ]]; then
+    printf '%s' "$entries" | jq -s --arg worker "$worker" --arg model "$model" \
+      --argjson min "$min" --argjson samples "$samples" \
+      '{worker: $worker, model: $model, min: $min,
+        fixtures: (sort_by(.fixture)), samples: $samples}'
+    return 0
+  fi
+  if [[ "$fixtures" -eq 0 ]]; then
+    printf 'nothing missing for %s\n' "$target"
+    return 0
+  fi
+  printf '%s\n' "${lines[@]}"
+  printf '%s fixture(s), %s sample(s) missing\n' "$fixtures" "$samples"
+  return 0
+}
+
 # --suite: run every benchmark of one category (or all of them), each in its own
 # throwaway repo under XDG_STATE_HOME. The samples themselves are ordinary
 # benchmark sweeps in those repos, so the whole engine below applies unchanged.
@@ -923,10 +966,10 @@ bench_validate() { # <all|category|category/name> <json>
 # same precedence a single run uses.
 cmd_benchmark() {
   local action="run" json=0 dry=0 workers_arg="" models_arg="" repeat=1
-  local brief="" id="" suite="" repeat_given=0 jobs=1
+  local brief="" id="" suite="" repeat_given=0 jobs=1 min=3
 
   case "${1:-}" in
-  list | show | suites | validate | try)
+  list | show | suites | validate | try | missing)
     action="$1"
     shift
     ;;
@@ -961,6 +1004,10 @@ cmd_benchmark() {
       ;;
     --jobs)
       jobs="${2:?--jobs needs a number}"
+      shift 2
+      ;;
+    --min)
+      min="${2:?--min needs a number}"
       shift 2
       ;;
     --suite)
@@ -1006,6 +1053,10 @@ cmd_benchmark() {
     printf 'error: --jobs takes a whole number 1..8\n' >&2
     return 3
   }
+  [[ "$min" =~ ^[0-9]+$ ]] || {
+    printf 'error: --min must be a whole number\n' >&2
+    return 3
+  }
   [[ -z "$BENCH_TIMEOUT" || "$BENCH_TIMEOUT" =~ ^[0-9]+$ ]] || {
     printf 'error: --timeout must be a whole number of seconds\n' >&2
     return 3
@@ -1023,6 +1074,17 @@ cmd_benchmark() {
   fi
   if [[ "$action" == "validate" ]]; then
     bench_validate "${brief:-${suite:-all}}" "$json"
+    return $?
+  fi
+  if [[ "$action" == "missing" ]]; then
+    # One worker and one model: "what is this pair still short of" is the only
+    # question this action answers, so a list here is an error.
+    if [[ -z "$workers_arg" || -z "$models_arg" ||
+      "$workers_arg" == *,* || "$models_arg" == *,* ]]; then
+      printf 'error: missing needs one --workers and one --models\n' >&2
+      return 3
+    fi
+    bench_missing "$workers_arg" "$models_arg" "$min" "$json"
     return $?
   fi
   if [[ "$action" == "try" ]]; then
