@@ -808,19 +808,22 @@ def view_planned(doc, state=None, width=100):
         return S_DIM + indent + text
 
     ideas = [
-        ("orchestrators", "codex and agy planning, briefing, reviewing and merging as well "
-                          "as Claude does: the brief and tests skills in their own format "
-                          "(agy converts the plugin; codex needs AGENTS.md), the plan-and-"
-                          "delegate rule, the working rules Claude keeps in memory, a notice "
-                          "when a run ends, then the same planning request given to each and "
-                          "measured by first-try passes and merges that needed a fix.",
+        ("orchestrators", "partly built: `agy plugin install` converts the plugin (both skills, "
+                          "the command as a skill, the SessionStart hook; it validates), and "
+                          "share/orchestrator/ holds an AGENTS.md rules template and four recorded "
+                          "planning requests; left, all needing agy Pro: a live agy session to "
+                          "confirm the skills load, the hook's relative path resolves and the "
+                          "rules are followed, then the same requests given to agy and Claude and "
+                          "measured by first-try passes and merges that needed a fix, with agy "
+                          "never its own worker. Codex is untried: it needs an AGENTS.md and "
+                          "API credits.",
          "next-steps.md", "1"),
-        ("harder benches", "partly built: twelve hard fixtures are in; left: run them "
-                           "on the real workers and check that they separate them, since "
-                           "the old suites are passed by almost every worker.",
+        ("harder benches", "partly built: sixteen hard fixtures are in and they separate the "
+                           "small models, but deepseek-v4-1-flash-1017 passes every hard and "
+                           "medium sample (108 of 108), so nothing can rank above it; left: "
+                           "harder fixtures, added until no current worker sits at the ceiling, "
+                           "so a better worker shows as better.",
          "recommendations-and-suites.md", "1"),
-        ("verdict", "will check back on sweep later",
-         "batch5-plans.md", "Status, 2026-12-04"),
         ("registry", "a catalogue for workers: where its index lives (a URL, a bundled list, a "
                      "git repo) and how the adapter scripts it hands you are trusted. Until that "
                      "decision a worker is a file in share/workers/ plus `handoff config "
@@ -831,10 +834,6 @@ def view_planned(doc, state=None, width=100):
                          "diffstat and files before Claude reads it. It pays only if reading a "
                          "report costs more than about 2K tokens, since a hook adds to context.",
          "possibleoptimizations.md", "Claude Code hooks"),
-        ("CI", "`.github/workflows/ci.yml` on push and pull request: `bash -n` over every script, "
-               "`py_compile`, then `test/run.sh`. ShellCheck only after a local pass, so the first "
-               "run is not a wall of pre-existing warnings.",
-         "possibleoptimizations.md", "CI workflow"),
         ("test pick", "map a diff to the test files worth running, instead of the reviewer "
                       "choosing them at merge; worth building only if that manual choice starts "
                       "missing breakages.",
@@ -854,14 +853,11 @@ def view_planned(doc, state=None, width=100):
                     "suite, build the source archive and its checksums, write the notes, then "
                     "publish, and publish nothing when a check fails.",
          "githubworkflowsandtools.md", "Phase B"),
-        ("nightly", "`.github/workflows/maintenance.yml` on a schedule and by hand, read-only: "
-                    "nightly the suite, the install scripts and broken documentation links; "
-                    "weekly dependency and CLI compatibility; monthly deprecated worker flags, "
-                    "out as a repository health report.",
-         "githubworkflowsandtools.md", "Phase C"),
         ("ci failures", "an agent on a failed workflow: read the job log, name the failing test "
                         "or command and the files behind it, say whether a recent change is the "
-                        "likely cause, and report on the issue without editing anything.",
+                        "likely cause, and report on the issue without editing anything. It must "
+                        "not use Copilot: a plain workflow step that sends the log to a model API "
+                        "with a key kept as a repository secret, a free-tier one if it will do.",
          "githubworkflowsandtools.md", "6.2 CI Failure"),
         ("bench analysis", "an agent on a new benchmark record: regressions, per-worker trends "
                            "and unusual acceptance rates, read only from stored results, never "
@@ -877,9 +873,9 @@ def view_planned(doc, state=None, width=100):
          "githubworkflowsandtools.md", "6.1 Issue Triage"),
     ]
 
-    order = ["verdict", "harder benches",
-             "free tier", "CI", "orchestrators", "model workers",
-             "claude hooks", "test pick", "release", "nightly", "ci failures",
+    order = ["harder benches",
+             "free tier", "orchestrators", "model workers",
+             "claude hooks", "test pick", "release", "ci failures",
              "bench analysis", "docs upkeep", "issue triage", "registry"]
     ideas.sort(key=lambda idea: order.index(idea[0]))   # highest priority first
 

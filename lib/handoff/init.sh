@@ -381,6 +381,8 @@ wiz_claude() {
     wiz_say "  = claude   ${v:-(on PATH)}"
     wiz_say "    claude writes the brief and reviews the diff; handoff only hands the"
     wiz_say "    edit to a worker and gives the branch back."
+    wiz_say "    claude can also do the edit as a worker (asked in step 3); that spends your"
+    wiz_say "    claude usage, so give it a cheap model such as haiku."
     wiz_say "    plugin:     /plugin install handoff@handoff-harness   (inside claude code)"
     wiz_say "    no prompts: add Bash(handoff:*) to .claude/settings.json"
   else

@@ -26,6 +26,15 @@ printf '%s\n' '{"timestamp":"2026-12-03T00:00:00Z","method":"local","email":"a@b
 "models":[]}'
 SH
 chmod +x "$wiz_home/bin/antigravity-usage"
+# The case expects every adapter on PATH, a runner has none and a dev machine has
+# the real ones, so the case brings its own.
+for wiz_fake in codex copilot opencode; do
+  cat >"$wiz_home/bin/$wiz_fake" <<SH
+#!/usr/bin/env bash
+echo "fake $wiz_fake 1.0"
+SH
+  chmod +x "$wiz_home/bin/$wiz_fake"
+done
 wiz_path="$wiz_home/bin:$FAKE_BIN:/usr/bin:/bin"
 # The reference rate comes from a fixture: a test may not depend on the network,
 # and the point here is what the wizard does with the number it is given.
@@ -88,6 +97,17 @@ else
   sed 's/^/    /' "$wiz_repo/out.txt" | tail -25
   jq -c . "$wiz_repo/.handoff.json" 2>/dev/null | sed 's/^/    /'
   jq -c . "$wiz_home/config/handoff/config.json" 2>/dev/null | sed 's/^/    /'
+  FAIL=$((FAIL + 1))
+fi
+
+# claude is not only the reviewer: step 2 says it can take an edit as a worker,
+# so nobody has to find that out from the config reference.
+if grep -qF 'claude can also do the edit as a worker' "$wiz_repo/out.txt"; then
+  printf 'ok   %s\n' "the wizard says claude can be a worker"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL the wizard says claude can be a worker\n'
+  sed -n '/claude code/,/plugin:/p' "$wiz_repo/out.txt" | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi
 
