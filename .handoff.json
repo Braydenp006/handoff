@@ -11,8 +11,11 @@
   "workers": {
     "agy": {
       "models": [
-        "fake-low"
-      ]
+        "gemini-4-hydrogen-medium",
+        "gemini-4-hydrogen-low",
+        "gemini-4-hydrogen-high"
+      ],
+      "default": "gemini-4-hydrogen-medium"
     },
     "claude": {},
     "codex": {
