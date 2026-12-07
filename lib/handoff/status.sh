@@ -3,6 +3,19 @@
 #
 # Sourced by bin/handoff; defines functions only, runs nothing.
 
+# An ISO UTC stamp as epoch seconds: GNU date first, then BSD's -j -f. A stamp
+# neither can read is 0, which callers treat as unknown.
+status_iso_epoch() {
+  local iso="${1:-}" out=""
+  [[ -n "$iso" ]] || { printf '0'; return; }
+  out="$(date -u -d "$iso" +%s 2>/dev/null || true)"
+  if [[ ! "$out" =~ ^[0-9]+$ ]]; then
+    out="$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$iso" +%s 2>/dev/null || true)"
+  fi
+  [[ "$out" =~ ^[0-9]+$ ]] || out=0
+  printf '%s' "$out"
+}
+
 # status: the shared interface every interface reads. The TUI must not
 # reimplement any of this, so it asks for this object and shells out for actions.
 cmd_status() {
@@ -244,6 +257,63 @@ cmd_status() {
         steps: ((.[11] // "0") | tonumber? // 0),
         live: (.[12] == "true")}]')"
 
+  # Suite sweeps: one dir per sweep in the machine state dir, holding a
+  # suite.running marker while it goes and a suite.json once it ends. A marker
+  # whose pid is dead is skipped, and only a finish from the last hour is still
+  # news; at most three are listed, the live ones first, then the most recent.
+  local sweeps_tsv="" suites_dir="" sdir s_id s_pid s_total s_started s_suite
+  local s_rows s_elapsed s_iso_start s_iso_end s_end s_begin
+  suites_dir="${XDG_STATE_HOME:-$HOME/.local/state}/handoff/suites"
+  if [[ -d "$suites_dir" ]]; then
+    for sdir in "$suites_dir"/*/; do
+      [[ -d "$sdir" ]] || continue
+      sdir="${sdir%/}"
+      s_id="$(basename "$sdir")"
+      # done = the finished samples under the sweep: one data row each.
+      s_rows=0
+      if compgen -G "$sdir/*/.handoff/usage.csv" >/dev/null; then
+        s_rows="$(awk 'FNR > 1 { n++ } END { print n + 0 }' \
+          "$sdir"/*/.handoff/usage.csv 2>/dev/null || true)"
+      fi
+      [[ "$s_rows" =~ ^[0-9]+$ ]] || s_rows=0
+      s_pid=0 s_total=0 s_started=0 s_suite=""
+      if [[ -f "$sdir/suite.running" ]]; then
+        IFS=$'\x1f' read -r s_pid s_total s_started s_suite < <(
+          jq -r '"\(.pid // 0)\u001f\(.total // 0)\u001f\(.started // 0)\u001f\(.suite // "")"' \
+            "$sdir/suite.running" 2>/dev/null) || true
+        if [[ "$s_pid" =~ ^[0-9]+$ ]] && kill -0 "$s_pid" 2>/dev/null; then
+          [[ "$s_total" =~ ^[0-9]+$ ]] || s_total=0
+          s_elapsed=0
+          if [[ "$s_started" =~ ^[0-9]+$ ]]; then s_elapsed=$((r_now - s_started)); fi
+          [[ "$s_elapsed" -ge 0 ]] || s_elapsed=0
+          sweeps_tsv+="$s_started"$'\x1f'"$s_id"$'\x1f'"$s_suite"$'\x1f'running$'\x1f'"$s_rows"$'\x1f'"$s_total"$'\x1f'"$s_elapsed"$'\n'
+          continue
+        fi
+      fi
+      [[ -f "$sdir/suite.json" ]] || continue
+      IFS=$'\x1f' read -r s_suite s_iso_start s_iso_end < <(
+        jq -r '"\(.suite // "")\u001f\(.started_at // "")\u001f\(.finished_at // "")"' \
+          "$sdir/suite.json" 2>/dev/null) || true
+      s_end="$(status_iso_epoch "$s_iso_end")"
+      [[ "$s_end" -gt 0 ]] || continue
+      [[ $((r_now - s_end)) -le 3600 ]] || continue
+      s_begin="$(status_iso_epoch "$s_iso_start")"
+      s_elapsed=$((s_end - s_begin))
+      [[ "$s_elapsed" -ge 0 ]] || s_elapsed=0
+      sweeps_tsv+="$s_end"$'\x1f'"$s_id"$'\x1f'"$s_suite"$'\x1f'done$'\x1f'"$s_rows"$'\x1f'"$s_rows"$'\x1f'"$s_elapsed"$'\n'
+    done
+  fi
+  local sweeps
+  sweeps="$(printf '%s' "$sweeps_tsv" | jq -Rn '
+    [inputs | select(length > 0) | split("\u001f")
+     | {k: ((.[0] // "0") | tonumber? // 0), id: .[1], suite: (.[2] // ""),
+        state: .[3], done: ((.[4] // "0") | tonumber? // 0),
+        total: ((.[5] // "0") | tonumber? // 0),
+        elapsed_s: ((.[6] // "0") | tonumber? // 0)}]
+    | sort_by([(if .state == "running" then 0 else 1 end), -.k])
+    | .[0:3] | map(del(.k))')"
+  [[ -n "$sweeps" ]] || sweeps='[]'
+
   # Whether the plugin's SessionStart hook tells Claude to plan and delegate.
   # A machine setting, on unless it was turned off.
   # The interface's colour theme, a machine setting; "default" when unset.
@@ -265,7 +335,7 @@ cmd_status() {
     --argjson usage "$usage" --argjson usage_global "$usage_global" --argjson diagnostics "$diagnostics" \
     --argjson quota "$quota" --argjson setup "$setup_json" \
     --argjson currency "$currency_json" --argjson prices "$prices_json" \
-    --argjson running "$running" \
+    --argjson running "$running" --argjson sweeps "$sweeps" \
     --argjson session_hint "$session_hint" \
     --arg theme "$theme" --arg background "$background" \
     --argjson workers "$(printf '%s' "$workers_tsv" | jq -Rn '
@@ -279,7 +349,7 @@ cmd_status() {
       repo: (if $repo == "" then null else $repo end),
       config: $config, workers: $workers, git: $git,
       usage: $usage, usage_global: $usage_global, quota: $quota, diagnostics: $diagnostics, setup: $setup,
-      currency: $currency, prices: $prices, running: $running,
+      currency: $currency, prices: $prices, running: $running, sweeps: $sweeps,
       session_hint: $session_hint, theme: $theme, background: $background}')"
 
   if [[ "$json" -eq 1 ]]; then

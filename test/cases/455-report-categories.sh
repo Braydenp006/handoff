@@ -44,10 +44,14 @@ check "report groups runs by category" \
 
 check "report picks per category from 3+ runs" \
   '[ (.picks[] | select(.category == "ui") | "\(.model) \(.reason)"),
-     (.picks[] | select(.category == "tests") | .model),
+     ([.picks[] | select(.category == "tests")] | length | tostring),
      ([.picks[] | select(.category == "general")] | length | tostring) ]
    | join(" / ")' \
-  "vibe:b 100% of 3 runs / vibe:a / 0"
+  "vibe:b 100% of 3 runs, weighted 100% / 0 / 0"
+
+check "report lists a category with one model as single" \
+  '[.single[] | select(.category == "tests") | .model] | join(" ")' \
+  "vibe:a"
 
 check "report keeps weekly history per model" \
   '[.history[] | select(.model == "vibe:a") | "\(.week)=\(.runs)"] | join(" ")' \

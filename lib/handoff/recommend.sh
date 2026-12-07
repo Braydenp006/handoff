@@ -8,6 +8,10 @@
 # one. It never writes a config file and never calls `handoff config`: a pick is
 # a suggestion, and the printed command is the only thing that would route it.
 #
+# A category where only one model has 3+ runs has nothing to compare, so the
+# report lists it under `single` instead of `picks`: recommend names the lone
+# model and offers no command, because there is no pick to route yet.
+#
 # HANDOFF_RECOMMEND_FROM names a report JSON to read instead of running the
 # report, which is the seam the tests use.
 
@@ -76,13 +80,19 @@ cmd_recommend() {
 
   local sel='.'
   [[ -n "$only" ]] && sel='map(select(.category == $cat))'
-  local rows
+  local rows singles
   rows="$(jq -r --arg cat "$only" \
     "(.picks // []) | $sel | sort_by(.category)
      | .[] | [.category, .model, .reason, (.runs // 0), (.pass_rate // 0)]
      | @tsv" <<<"$doc" 2>/dev/null)" || rows=""
+  # An older report has no `single` key at all: it means nothing was measured
+  # on its own either.
+  singles="$(jq -r --arg cat "$only" \
+    "(.single // []) | $sel | sort_by(.category)
+     | .[] | [.category, .model, (.runs // 0), (.pass_rate // 0)]
+     | @tsv" <<<"$doc" 2>/dev/null)" || singles=""
 
-  if [[ -z "$rows" ]]; then
+  if [[ -z "$rows" && -z "$singles" ]]; then
     if [[ "$json" -eq 1 ]]; then
       printf '{"recommendations":[]}\n'
     elif [[ -n "$only" ]]; then
@@ -93,8 +103,8 @@ cmd_recommend() {
     return 0
   fi
 
-  local -a out=()
-  local cat pick reason runs pass routed cmd
+  local -a out=() lone=()
+  local cat pick reason runs pass routed cmd model
   while IFS=$'\t' read -r cat pick reason runs pass; do
     [[ -n "$cat" ]] || continue
     routed="$(_recommend_routed "$cat")"
@@ -117,8 +127,28 @@ cmd_recommend() {
     fi
   done <<<"$rows"
 
+  while IFS=$'\t' read -r cat model runs pass; do
+    [[ -n "$cat" ]] || continue
+    if [[ "$json" -eq 1 ]]; then
+      lone+=("$(jq -cn \
+        --arg c "$cat" --arg m "$model" --arg runs "$runs" --arg pass "$pass" \
+        '{category: $c, model: $m,
+          runs: (($runs | tonumber?) // 0),
+          pass_rate: (($pass | tonumber?) // 0)}')")
+    else
+      printf '%s  only %s measured (%s runs), no comparison yet\n' \
+        "$cat" "$model" "$runs"
+    fi
+  done <<<"$singles"
+
   if [[ "$json" -eq 1 ]]; then
-    printf '%s\n' "${out[@]}" | jq -s '{recommendations: .}'
+    local recs="[]" alone="[]"
+    [[ ${#out[@]} -gt 0 ]] &&
+      recs="$(printf '%s\n' "${out[@]}" | jq -s '.')"
+    [[ ${#lone[@]} -gt 0 ]] &&
+      alone="$(printf '%s\n' "${lone[@]}" | jq -s '.')"
+    jq -cn --argjson r "$recs" --argjson s "$alone" \
+      '{recommendations: $r, single: $s}'
   else
     printf 'A pick is a suggestion; nothing is routed until you run the command.\n'
   fi

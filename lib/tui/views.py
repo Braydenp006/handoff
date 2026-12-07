@@ -5,7 +5,7 @@ import time
 
 from .style import MARKS, S_BAD, S_DIM, S_HEAD, S_OK, S_STRONG, S_WARN, clip, glyphs, plain
 from .core import handoff, plan, plan_lines
-from .fmt import branch_short, delta_money, facts, human, money, seconds, section, section_exact, table, when
+from .fmt import bar, branch_short, delta_money, facts, human, money, seconds, section, section_exact, table, when
 from .quota import doctor_summary, quota_of, quota_section, worker_quota, worker_state, worker_stats
 from .run import default_command, new_run, run_log_lines, run_rows
 from .bench import MIN_RUNS, baseline_fact, group_rows, pair_key, recommend, sweep_argv
@@ -358,6 +358,30 @@ def scope_hint(doc, scope, what):
     return S_DIM + f"    {what} globally: not in a repo, so this is every repo's runs"
 
 
+def sweep_lines(sweeps, width=100):
+    """One line per sweep: how far it got, and how long it has taken.
+
+    The bar is a reading of the numbers, and the numbers are the fact, so the
+    bar is the first thing to go when the terminal is too narrow for the row.
+    """
+    lines = ["", section("sweep", width)]
+    for sweep in sweeps:
+        suite = str(sweep.get("suite") or "-")
+        done = int(sweep.get("done") or 0)
+        total = int(sweep.get("total") or 0)
+        took = seconds(sweep.get("elapsed_s"))
+        if sweep.get("state") == "done":
+            lines.append(S_DIM + clip(f"  {suite}  sweep finished  {done} runs  {took}",
+                                      width))
+            continue
+        pct = (done * 100 // total) if total else 0
+        tail = f"  {done}/{total}  {pct}%  {took}  running"
+        with_bar = f"  {suite}  {bar(pct, 20)}{tail}"
+        lines.append(S_OK + (with_bar if len(with_bar) <= width
+                             else clip(f"  {suite}{tail}", width)))
+    return lines
+
+
 def view_overview(doc, state=None, width=100):
     """Everything a first look needs: system, workers, usage, recent runs."""
     def runs_text(n):
@@ -532,6 +556,10 @@ def view_overview(doc, state=None, width=100):
                 else:
                     lines += [clip(head, width),
                               clip(f"    {' ' * len(label)}{tail}", width)]
+
+    sweeps = doc.get("sweeps") or []
+    if sweeps:
+        lines += sweep_lines(sweeps, width)
 
     running = doc.get("running") or []
     if running:
@@ -761,7 +789,7 @@ def view_planned(doc, state=None, width=100):
     lines = [
         "",
         section("not built yet", width),
-        S_DIM + "    listed so the gap is visible instead of implied",
+        S_DIM + "    highest priority first",
         "",
     ]
 
@@ -787,28 +815,20 @@ def view_planned(doc, state=None, width=100):
                           "when a run ends, then the same planning request given to each and "
                           "measured by first-try passes and merges that needed a fix.",
          "next-steps.md", "1"),
-        ("hand off more", "find what Claude still does itself that a worker or a plain "
-                          "command could: `handoff merge` (apply, copy tests, run them, "
-                          "mark) and `handoff wait` need no model; scouting a brief's "
-                          "`Where to look:`, a first-pass review, docs research and test "
-                          "triage can go to cheap workers, saving time and Claude's usage.",
+        ("hand off more", "partly built: `handoff merge` and `handoff wait` need no model and "
+                          "exist; left: scouting a brief's `Where to look:`, a first-pass "
+                          "review, docs research and test-failure triage, each to a cheap "
+                          "worker or a plain command, saving time and Claude's usage.",
          "next-steps.md", "2"),
-        ("recommend", "`handoff recommend [--category X] [--json]`: per category and "
-                      "worker:model, pass rate first, then cost per passed sample, then "
-                      "median steps and time. It reads suite results and repo sweeps, never "
-                      "usage.csv, and says `not enough samples (1 of 3)` instead of guessing. "
-                      "It prints the config command and writes no config.",
-         "recommendations-and-suites.md", "3"),
         ("categories", "partly built: a brief's `Category:` line labels the run and routes it "
                        "(`routing.<category>`); left: `workers.<name>.categories`, the "
                        "per-worker claim a recommendation names, written only by you (or by "
                        "`handoff config` when you accept its printed command), and comparisons "
                        "kept inside one category.",
          "savingsnext.md", "3"),
-        ("harder benches", "harder benchmark tasks: today's suites are passed by almost every "
-                           "worker, so they cannot rank them; add multi-file changes, bugs that "
-                           "need reading a failing test, and refactors with a hidden caller, "
-                           "until the suite separates the workers.",
+        ("harder benches", "partly built: twelve hard fixtures are in; left: run them "
+                           "on the real workers and check that they separate them, since "
+                           "the old suites are passed by almost every worker.",
          "recommendations-and-suites.md", "1"),
         ("run line", "partly built: `routing.<category>` already sends a brief's category to a "
                      "chosen worker:model; left: set it from the findings (a key on a Models "
@@ -816,10 +836,7 @@ def view_planned(doc, state=None, width=100):
                      "kind of task becomes its default), and the Run plan prints one line naming "
                      "the default it used and where it came from.",
          "recommendations-and-suites.md", "3"),
-        ("verdict", "partly built: the suite table and its `n/a \u00b7 <reason>` lines exist; "
-                    "left: the cross-model verdict, which needs `handoff recommend` reading suite "
-                    "results and a real-quota suite run rather than a fake worker, so claude is "
-                    "still the only baseline.",
+        ("verdict", "will check back on sweep later",
          "batch5-plans.md", "Status, 2026-12-04"),
         ("registry", "a catalogue for workers: where its index lives (a URL, a bundled list, a "
                      "git repo) and how the adapter scripts it hands you are trusted. Until that "
@@ -886,6 +903,12 @@ def view_planned(doc, state=None, width=100):
                          "labels to suggest; it comments and never closes.",
          "githubworkflowsandtools.md", "6.1 Issue Triage"),
     ]
+
+    order = ["verdict", "harder benches", "hand off more", "scope drift", "categories",
+             "run line", "new metrics", "free tier", "CI", "orchestrators", "model workers",
+             "claude hooks", "test pick", "release", "nightly", "ci failures",
+             "bench analysis", "docs upkeep", "issue triage", "registry"]
+    ideas.sort(key=lambda idea: order.index(idea[0]))   # highest priority first
 
     for title, text, path, section_name in ideas:
         block = wrap_line(text, width, " " * 18)

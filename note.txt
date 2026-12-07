@@ -1,0 +1,22 @@
+This is my ranking by gain per effort, with Claude usage saved and run quality weighted most. It's a judgment call, and I haven't measured any of it.
+
+Tier 1: do next
+1. graphify is a small change to the brief skill. It removes most of the code-reading cost before each brief, and it's the biggest recurring cost left.
+2. hand off more, the remaining parts: scouting a brief, first-pass diff review and test-failure triage. These are the next largest chunks of Claude's usage after merge and wait.
+3. harder benches is the prerequisite for everything that ranks workers. Until the suites separate workers, recommendations and defaults are noise.
+4. recommend, categories and run line, built together as "set the per-category default from findings". This turns benchmark results into routing, which is the point of benchmarking.
+
+Tier 2: strong but bigger
+5. orchestrators (agy and codex) is the largest strategic gain, because with Google AI Pro it could take over the planning work from Claude. It's also the most work, and it needs a measured comparison, so it comes after the benches are harder.
+6. scope drift is a small, handoff-specific check for workers editing outside their Scope:. It protects review quality.
+7. CI is one workflow file that guards every future change.
+
+Tier 3: worth doing only if the data says so
+8. claude hooks. First measure whether RTK already shrinks a report.
+9. new metrics, verdict and free tier add information, but only matter once the benches and recommendations above work.
+10. model workers (via OmniRoute) matters if you want non-CLI models as workers.
+
+Tier 4: low priority
+11. bench analysis, test pick, registry, release, nightly, ci failures, docs upkeep and issue triage pay off when other people use the repo, or when you stop watching it daily. Several of these can use outside tools instead (steward, GitHub Actions).
+
+If you'd rather ship one thing now, my pick is #1, because it's the cheapest and pays off in every future session.

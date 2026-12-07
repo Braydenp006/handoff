@@ -636,8 +636,9 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
       || basename "$(dirname "$f")")")
   done
 
-  # How many runs a real sweep would make, for --dry-run only.
-  local nw=1 nm=1 w m list
+  # How many runs a real sweep makes: --dry-run prints it, and suite.running
+  # carries it so a reader can show progress against it.
+  local nw=1 nm=1 w m list total
   if [[ -n "$workers_arg" ]]; then
     nw=0
     IFS=, read -r -a list <<<"$workers_arg"
@@ -652,12 +653,13 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
       [[ -n "${m//[[:space:]]/}" ]] && nm=$((nm + 1))
     done
   fi
+  total=$(( ${#matches[@]} * nw * nm * repeat ))
 
   if [[ "$dry" -eq 1 ]]; then
     local doc
     doc="$(jq -cn --arg suite "$want" --argjson benchmarks \
       "$(printf '%s\n' "${names[@]}" | jq -Rn '[inputs]')" \
-      --argjson runs "$(( ${#matches[@]} * nw * nm * repeat ))" \
+      --argjson runs "$total" \
       --argjson repeat "$repeat" \
       --argjson jobs "$jobs" \
       '{dry_run: true, suite: $suite, benchmarks: $benchmarks,
@@ -689,6 +691,15 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
   id="suite-$(date -u +%Y%m%dT%H%M%SZ)-$$"
   base="${XDG_STATE_HOME:-$HOME/.local/state}/handoff/suites/$id"
   mkdir -p "$base" || return 3
+  # A sweep in flight says so: the TUI and `handoff wait` read this file to tell
+  # a running sweep from one that ended, and to show progress against `total`.
+  # It goes when the function returns by any path, so a finished sweep leaves
+  # nothing behind; a killed one keeps the file, and the reader checks the pid.
+  jq -n --argjson pid "$$" --argjson total "$total" \
+    --argjson started "$(date +%s)" --arg suite "$want" \
+    '{pid: $pid, total: $total, started: $started, suite: $suite}' \
+    >"$base/suite.running"
+  trap "rm -f \"$base/suite.running\"" RETURN
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # The handoff config the throwaway repos inherit: the repo the command runs
   # from, when there is one.

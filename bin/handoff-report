@@ -164,6 +164,74 @@ else
   SCOPE="repo"
 fi
 
+# Vibe reports cost_usd 0 for its hosted models, but they draw down a money
+# budget. So one priced row is priced here, once, before anything sums cost_usd:
+# groups, categories, picks and money all read the same rewritten file. A row
+# keeps its own cost when it has one, and rows whose model has no typed price
+# stay byte for byte, as does every column but cost_usd.
+if [[ -z "$TMP_REPORT" ]]; then TMP_REPORT="$(mktemp -d)"; fi
+COST_PRICES=""
+if head -n 1 "$CSV" | tr -d '\r' | tr ',' '\n' | grep -qx 'cost_usd'; then
+  prices_json="$("$(dirname "$0")/handoff" prices --json --usd 2>/dev/null || true)"
+  if [[ -n "$prices_json" ]]; then
+    # model, in, out, cache read: USD per million tokens, cache empty when unset.
+    COST_PRICES="$(printf '%s' "$prices_json" | jq -r '
+      .models[]? | select(.priced == true)
+      | [.model, (.in_usd // 0), (.out_usd // 0),
+         (if .cache_read_usd == null then "" else .cache_read_usd end)]
+      | @tsv' 2>/dev/null || true)"
+  fi
+fi
+if [[ -n "$COST_PRICES" ]]; then
+  head -n 1 "$CSV" >"$TMP_REPORT/costed.csv"
+  awk -F, -v prices="$COST_PRICES" '
+    function num(name,   i) {
+      i = (name in col) ? col[name] : 0
+      return i ? $(i) + 0 : 0
+    }
+    function field(name,   i) {
+      i = (name in col) ? col[name] : 0
+      return i ? $i : ""
+    }
+    BEGIN {
+      n = split(prices, row, "\n")
+      for (i = 1; i <= n; i++) {
+        if (row[i] == "") continue
+        split(row[i], f, "\t")
+        ispriced[f[1]] = 1
+        price_in[f[1]] = f[2] + 0
+        price_out[f[1]] = f[3] + 0
+        price_cache[f[1]] = f[4]
+      }
+    }
+    NR == 1 {
+      for (i = 1; i <= NF; i++) { h = $i; gsub(/\r/, "", h); col[h] = i }
+      next
+    }
+    NF == 0 { print; next }
+    {
+      ci = ("cost_usd" in col) ? col["cost_usd"] : 0
+      spent = ci ? $ci : ""
+      if (spent != "" && spent + 0 != 0) { print; next }
+      m = field("model_used")
+      if (m == "") m = field("model_requested")
+      if (m == "") { m = field("model"); sub(/^[^:]*:/, "", m) }
+      if (!(m in ispriced)) { print; next }
+      cache = num("cache_read_tokens")
+      fresh = num("input_tokens") - cache
+      if (fresh < 0) fresh = 0
+      cacheprice = (price_cache[m] == "" ? price_in[m] : price_cache[m] + 0)
+      est = fresh / 1000000 * price_in[m] \
+        + cache / 1000000 * cacheprice \
+        + num("output_tokens") / 1000000 * price_out[m]
+      out = ""
+      for (i = 1; i <= NF; i++)
+        out = out (i > 1 ? "," : "") (i == ci ? sprintf("%.6f", est) : $i)
+      print out
+    }' "$CSV" >>"$TMP_REPORT/costed.csv"
+  CSV="$TMP_REPORT/costed.csv"
+fi
+
 # Shared awk prologue: column lookup by header name, thousands separators,
 # and an insertion-sort median (small files, and no dependency on gawk).
 AWK_LIB='
@@ -285,6 +353,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       }
       # A run stopped by the free quota never ran the task: no pass, no fail.
       if (st == "quota_limit") { group[m] = 1; stq[m]++; next }
+      # A worker that never started says nothing about the model: skip it.
+      if (number("total_tokens") == 0 && field("acceptance") ~ /^SKIPPED/) { next }
       group[m] = 1; runs[m]++
       if (field("acceptance") ~ /^PASS/) pass[m]++
       cache[m] += number("cache_read_tokens")
@@ -335,6 +405,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
   categories_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
     field("stop") == "quota_limit" { next }
+    # A worker that never started says nothing about the model: skip it.
+    number("total_tokens") == 0 && field("acceptance") ~ /^SKIPPED/ { next }
     {
       c = field("category"); if (c == "") c = "general"
       m = field("model"); if (m == "") m = "unknown"
@@ -354,18 +426,53 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       }
     }' "$CSV")"
 
+  # A suite row is a benchmark fixture, not real work, so a pass there weighs
+  # what the fixture is worth: hard 4, medium 2, easy or unknown 1. A real brief
+  # weighs 8. The difficulty comes from the fixture's own meta.json, keyed by
+  # `<category>-<name>` because that is what a suite repo is called.
+  SUITES_DIR="${HANDOFF_SUITES_DIR:-$(dirname "$0")/../test/benchmarks}"
+  difficulty_weights=""
+  for meta in "$SUITES_DIR"/*/*/meta.json; do
+    [[ -f "$meta" ]] || continue
+    fixture="${meta%/meta.json}"
+    fixture="${fixture#"$SUITES_DIR"/}"
+    difficulty_weights="$difficulty_weights ${fixture//\//-}=$(jq -r '.difficulty // ""' "$meta" 2>/dev/null || true)"
+  done
+
   # One pick per category, from the entries with enough runs to mean something.
   # It carries the numbers the ordering needs; jq does the ordering and the
-  # `reason` string.
-  picks_tsv="$(awk -F, -v since="$SINCE" "$AWK_LIB"'
+  # `reason` string. A row with no tokens whose acceptance says SKIPPED never
+  # ran a worker, so it counts for nothing.
+  picks_tsv="$(awk -F, -v since="$SINCE" -v suites="$SUITES" \
+    -v weights="$difficulty_weights" "$AWK_LIB"'
+    BEGIN {
+      nw = split(weights, W, " ")
+      for (i = 1; i <= nw; i++) {
+        split(W[i], kv, "=")
+        weight_of[kv[1]] = kv[2]
+      }
+    }
+    function row_weight(repo,   base) {
+      if (suites == "" || index(repo, suites) != 1) return 8
+      base = repo
+      sub(/.*\//, "", base)
+      if (!(base in weight_of)) return 1
+      if (weight_of[base] == "hard") return 4
+      if (weight_of[base] == "medium") return 2
+      return 1
+    }
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
     field("stop") == "quota_limit" { next }
+    # A worker that never started says nothing about the model: skip it.
+    number("total_tokens") == 0 && field("acceptance") ~ /^SKIPPED/ { next }
     {
       c = field("category"); if (c == "") c = "general"
       m = field("model"); if (m == "") m = "unknown"
       k = c SUBSEP m
       group[k] = 1; cat[k] = c; mdl[k] = m; runs[k]++
-      if (field("acceptance") ~ /^PASS/) pass[k]++
+      w = row_weight(field("repo"))
+      weight[k] += w
+      if (field("acceptance") ~ /^PASS/) { pass[k]++; wpass[k] += w }
       cost[k] += number("cost_usd")
       dur[k, ++ndur[k]] = number("duration_s")
     }
@@ -374,8 +481,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
         if (runs[k] < 3) continue
         c = cat[k]; gsub(/\t/, " ", c)
         m = mdl[k]; gsub(/\t/, " ", m)
-        printf "%s\t%s\t%d\t%d\t%.4f\t%.1f\n", c, m, runs[k], pass[k],
-          cost[k], median(k, ndur[k], 2)
+        printf "%s\t%s\t%d\t%d\t%.4f\t%.1f\t%d\t%d\n", c, m, runs[k], pass[k],
+          cost[k], median(k, ndur[k], 2), weight[k], wpass[k]
       }
     }' "$CSV")"
 
@@ -412,6 +519,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
     }
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
     field("stop") == "quota_limit" { next }
+    # A worker that never started says nothing about the model: skip it.
+    number("total_tokens") == 0 && field("acceptance") ~ /^SKIPPED/ { next }
     {
       m = field("model"); if (m == "") m = "unknown"
       ts = field("timestamp")
@@ -506,16 +615,30 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       [inputs | select(length > 0) | split("\t")
        | {category: .[0], model: .[1], runs: (.[2] | tonumber),
           passed: (.[3] | tonumber), cost: (.[4] | tonumber),
-          median_s: (.[5] | tonumber)}]
+          median_s: (.[5] | tonumber), weight: (.[6] | tonumber),
+          wpassed: (.[7] | tonumber)}]
       | map(. + {pass_rate: ((.passed * 100 / .runs) | floor),
+                 weighted_pass_rate: (if .weight > 0
+                   then ((.wpassed * 100 / .weight) | floor) else 0 end),
                  cost_per_pass: (if .cost <= 0 or .passed == 0 then null
                                  else (.cost / .passed) end)})
-      | sort_by(.category, -.pass_rate,
+      | sort_by(.category, -.weighted_pass_rate,
                 (if .cost_per_pass == null then 1 else 0 end), .cost_per_pass,
                 .median_s)
       | group_by(.category)
-      | map(.[0] | {category, model, runs, pass_rate, cost_per_pass, median_s,
-                    reason: "\(.pass_rate)% of \(.runs) runs"})')" \
+      | map(select(length >= 2) | (length) as $n | .[0]
+            | {category, model, runs, pass_rate, weighted_pass_rate,
+               cost_per_pass, median_s, candidates: $n,
+               reason: "\(.pass_rate)% of \(.runs) runs, weighted \(.weighted_pass_rate)%"})')" \
+    --argjson single "$(printf '%s' "$picks_tsv" | jq -Rn '
+      [inputs | select(length > 0) | split("\t")
+       | {category: .[0], model: .[1], runs: (.[2] | tonumber),
+          passed: (.[3] | tonumber)}]
+      | map(. + {pass_rate: ((.passed * 100 / .runs) | floor)})
+      | sort_by(.category, -.pass_rate)
+      | group_by(.category)
+      | map(select(length == 1) | .[0] | {category, model, runs, pass_rate})
+      | sort_by(.category)')" \
     --argjson history "$(printf '%s' "$history_tsv" | jq -Rn '
       [inputs | select(length > 0) | split("\t")
        | {model: .[0], week: .[1], runs: (.[2] | tonumber),
@@ -542,6 +665,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       groups: ($groups | sort_by(-.runs)),
       categories: $categories,
       picks: $picks,
+      single: $single,
       history: $history,
       totals: (($groups | map(.runs) | add // 0) as $r
                | ($groups | map(.passed) | add // 0) as $p
