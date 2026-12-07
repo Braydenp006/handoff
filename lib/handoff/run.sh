@@ -559,7 +559,8 @@ HOOKS_DIR="$SHARE_DIR/hooks"
   echo "error: hooks not found: $HOOKS_DIR" >&2
   exit 3
 }
-WORKER_ENV=(env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$HOOKS_DIR")
+# HANDOFF_WORKER: the plugin hooks of a claude or agy worker must not tell it to delegate.
+WORKER_ENV=(env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$HOOKS_DIR" HANDOFF_WORKER=1)
 SHARE_HASH_BEFORE="$(share_hash)"
 }
 

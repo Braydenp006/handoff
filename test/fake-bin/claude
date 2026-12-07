@@ -9,6 +9,10 @@ if [[ -n "${FAKE_ARGS_FILE:-}" ]]; then
   printf '%s\n' "${*//$'\n'/ }" >>"$FAKE_ARGS_FILE"
 fi
 
+if [[ -n "${FAKE_ENV_FILE:-}" ]]; then
+  printf 'HANDOFF_WORKER=%s\n' "${HANDOFF_WORKER:-unset}" >>"$FAKE_ENV_FILE"
+fi
+
 mode="${FAKE_MODE:-ok}"
 if [[ -n "${FAKE_SLEEP:-}" ]]; then sleep "$FAKE_SLEEP"; fi
 

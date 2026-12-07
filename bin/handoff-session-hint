@@ -9,6 +9,9 @@
 # Off per machine: handoff config --user set session.hint false
 # (or the h key on the TUI's Overview).
 
+# A worker handoff started is not an orchestrator: say nothing.
+[[ -n "${HANDOFF_WORKER:-}" ]] && exit 0
+
 user_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/handoff/config.json"
 if [[ -f "$user_cfg" ]] && jq -e '.session.hint == false' "$user_cfg" >/dev/null 2>&1; then
   exit 0
