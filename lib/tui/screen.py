@@ -711,6 +711,30 @@ class Screen:
             models["row"] = max(0, index - 1)
             return True
         row = rows[index]
+        if row.get("kind") == "model" and key == ord("m"):
+            # Plan only the samples this one model still lacks: the core's own
+            # dry run says whether there is anything left to run at all.
+            worker, _, model = (row.get("model") or "").partition(":")
+            if not worker or not model or model == "default":
+                self.state["message"] = "no explicit model id to run missing samples for"
+                return True
+            dry, err = suite_plan("all", [worker], [model], 3, missing=True)
+            if dry is None:
+                self.state["message"] = f"plan failed: {err}"[:110]
+                return True
+            if dry and dry[0].startswith("nothing missing"):
+                self.state["message"] = dry[0]
+                return True
+            entry = {"label": row["model"], "worker": worker, "model": model,
+                     "argv": suite_argv("all", [worker], [model], 3, missing=True),
+                     "dry": dry, "run": None}
+            self.state["bench"].update(suite="all", workers=[worker],
+                                       suite_models=[model], suite_dry=None,
+                                       suite_error="", multi=[entry], marks=[])
+            self.state["bench"]["stage"] = "suite_confirm"
+            self.state["offset"] = 0
+            self.state["view"] = VIEWS.index("Run")
+            return True
         if row.get("kind") != "category":
             return False
         category = row.get("category") or ""

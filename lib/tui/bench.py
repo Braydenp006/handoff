@@ -197,7 +197,7 @@ def group_rows(pairs, opened=None):
     return rows
 
 
-def suite_argv(suite, workers, models, jobs):
+def suite_argv(suite, workers, models, jobs, missing=False):
     """The command the suite confirmation shows, and the one that runs."""
     argv = ["benchmark", "--suite", suite]
     if workers:
@@ -205,12 +205,15 @@ def suite_argv(suite, workers, models, jobs):
     picked = [model for model in models or [] if model]
     if picked:
         argv += ["--models", ",".join(picked)]
+    if missing:
+        argv.append("--missing")
     return argv + ["--jobs", str(jobs)]
 
 
-def suite_plan(suite, workers, models, jobs):
+def suite_plan(suite, workers, models, jobs, missing=False):
     """The core's own dry run, kept as its output lines: a typo costs nothing."""
-    code, out, err = handoff(*suite_argv(suite, workers, models, jobs),
+    code, out, err = handoff(*suite_argv(suite, workers, models, jobs,
+                                        missing=missing),
                              "--dry-run", timeout=120)
     if code != 0:
         return None, (err.strip() or out.strip() or f"handoff exited {code}")

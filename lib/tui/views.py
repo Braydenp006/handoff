@@ -1267,7 +1267,8 @@ def view_models(doc, state=None, width=100):
 
     lines += ["", section("best per category", width),
               S_DIM + f"    a pick needs {MIN_RUNS}+ runs in the category · j/k move · "
-                      "s routes it · x clears · PgUp/PgDn scroll"]
+                      "s routes it · x clears · m on a model runs the samples it lacks "
+                      "(asks first) · PgUp/PgDn scroll"]
     cat_rows, at = [], 0
     for category in sorted(by_category):
         pick = picked.get(category) or {}
