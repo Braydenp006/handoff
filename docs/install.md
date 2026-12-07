@@ -86,11 +86,5 @@ is Claude Code's: `/plugin update handoff` and `/plugin uninstall handoff`.
   The plugin never needs it.
 - one worker CLI on `PATH`: `agy`, `vibe`, `copilot` or `opencode`
 
-Optional, and only for one thing each:
-
-| optional | why you would want it | how |
-| --- | --- | --- |
-| `antigravity-usage` (+ Node) | agy's quota row: its bar, the plan credits left and the reset | `npm install -g antigravity-usage` then `antigravity-usage login` (or just run Antigravity in your IDE) |
-
-Nothing else is a dependency. A missing optional tool is a stated gap in the
-row it would have filled, never a failed run.
+Nothing else is a dependency. A missing tool is a stated gap in the row it
+would have filled, never a failed run.

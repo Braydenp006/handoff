@@ -393,85 +393,6 @@ wiz_claude() {
   return 0
 }
 
-# The optional helper agy needs: the one provider whose allowance is unreachable
-# without a second CLI. Installs only on a yes, and never a login: that is the
-# account's own business.
-wiz_agy_helper() {
-  local tool="" cand
-  if [[ -n "${HANDOFF_ANTIGRAVITY_USAGE:-}" ]]; then
-    command -v "$HANDOFF_ANTIGRAVITY_USAGE" >/dev/null 2>&1 &&
-      tool="$HANDOFF_ANTIGRAVITY_USAGE"
-  else
-    for cand in antigravity-usage antigravity_usage; do
-      if command -v "$cand" >/dev/null 2>&1; then
-        tool="$cand"
-        break
-      fi
-    done
-  fi
-
-  wiz_say ""
-  wiz_say "  agy keeps its allowance in its own /usage and writes no number down."
-  wiz_say "  antigravity-usage (npm, MIT) reads the same account; without it agy's"
-  wiz_say "  quota row says why it has no figure."
-  if [[ -n "$tool" ]]; then
-    wiz_say "  = $tool is installed"
-    wiz_agy_probe "$tool"
-    return 0
-  fi
-  if ! command -v npm >/dev/null 2>&1; then
-    wiz_say "  - npm is not on PATH, so it cannot be installed from here."
-    wiz_say "    the command is: npm install -g antigravity-usage"
-    wiz_skip "antigravity-usage: npm is not on PATH"
-    return 0
-  fi
-  if ! wiz_yesno "install antigravity-usage now (npm install -g)?" n; then
-    wiz_say "  kept out. later: npm install -g antigravity-usage"
-    wiz_skip "antigravity-usage: not installed by choice"
-    return 0
-  fi
-  local log
-  log="$(mktemp 2>/dev/null || true)"
-  wiz_say "  running: npm install -g antigravity-usage"
-  if npm install -g antigravity-usage >"${log:-/dev/null}" 2>&1; then
-    wiz_say "  = installed"
-    wiz_wrote "npm install -g antigravity-usage"
-    tool="antigravity-usage"
-    command -v antigravity-usage >/dev/null 2>&1 || tool="antigravity_usage"
-    wiz_say ""
-    wiz_say "  its own login is yours: antigravity-usage login   (opens a browser)"
-    if wiz_ask "press enter once you are logged in, or type skip" ""; then
-      case "${REPLY:-done}" in
-      skip | s) wiz_skip "antigravity-usage: installed, not logged in yet" ;;
-      *) wiz_agy_probe "$tool" ;;
-      esac
-    fi
-  else
-    wiz_say "  ! npm failed; the last lines:"
-    tail -3 "${log:-/dev/null}" 2>/dev/null | sed 's/^/      /' || true
-    wiz_fail "npm install -g antigravity-usage"
-  fi
-  [[ -n "${log:-}" ]] && rm -f "$log"
-  return 0
-}
-
-wiz_agy_probe() { # <tool>: its own stderr is the better sentence
-  local tool="$1" err body first
-  err="$(mktemp 2>/dev/null || true)"
-  if body="$("$tool" quota --json 2>"${err:-/dev/null}")" && [[ -n "$body" ]]; then
-    wiz_say "  = $tool answered: agy's allowance will show as a window"
-    wiz_kept "$tool reads agy's allowance"
-  else
-    first="$(grep -m1 -v '^[[:space:]]*$' "${err:-/dev/null}" 2>/dev/null |
-      sed 's/^[^A-Za-z]*//' | cut -c1-96 || true)"
-    wiz_say "  ! $tool did not answer: ${first:-quota --json printed nothing}"
-    wiz_say "    run: $tool login     then: handoff quota --live"
-    wiz_fail "$tool: ${first:-no answer}"
-  fi
-  [[ -n "${err:-}" ]] && rm -f "$err"
-  return 0
-}
-
 # The starter config lands before the first question about workers: every
 # repo-level write after that needs a file to write into, and a person who
 # interrupts the wizard should still find a config a run accepts.
@@ -737,7 +658,6 @@ wiz_workers() {
     fi
     offered+=("$name")
     wiz_models_for "$name" || true
-    [[ "$name" == "agy" ]] && wiz_agy_helper
     wiz_stopped && return 1
   done
   if [[ ${#offered[@]} -eq 0 ]]; then

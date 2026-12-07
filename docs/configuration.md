@@ -64,10 +64,6 @@ wizard shows:
       2. gemini-4-hydrogen-xhigh
   default model for agy (number, empty = 1 = gemini-4-hydrogen-high): 2
 
-  agy keeps its allowance in its own /usage and writes no number down.
-  antigravity-usage (npm, MIT) reads the same account; without it agy's
-  quota row says why it has no figure.
-  install antigravity-usage now (npm install -g)? [y/N]: n
   use claude? [Y/n]: y
     handoff cannot ask claude for its models. Its adapter says how:
       claude has no listing command (typing 'claude models' sends a prompt, so
@@ -87,9 +83,8 @@ Three rules hold it together. **Every answer is written as you give it**, throug
 `handoff config` — the only writer of either config file — so stopping at `q`
 keeps what is already written and a second run asks only what is still
 unanswered (an all-enter re-run leaves `/.handoff.json` byte for byte the same).
-**It never asks for a credential**: each worker keeps its own login, and the
-optional `antigravity-usage` helper is installed only after a `y`, with its own
-`login` left to you. **It does not spend quota**: step 7 is `handoff doctor`,
+**It never asks for a credential**: each worker keeps its own login.
+**It does not spend quota**: step 7 is `handoff doctor`,
 which is local checks and a cached reading. The one request it may make is for
 the display rate, which is published — `handoff currency` asks again at any time,
 and a rate you type yourself wins.

@@ -117,8 +117,8 @@ adapter_parse() {
 #                    "payg_enabled": false},
 #    "api_budget":  {"usage_percentage": 0.0, "initial_budget": 15.0, ...}}
 #
-# usage_percentage is a PERCENTAGE (4.586 means 4.59%), the opposite of
-# antigravity-usage's fractions, and reset_at is the next cycle boundary - so
+# usage_percentage is a PERCENTAGE (4.586 means 4.59%), the opposite of agy's
+# fractions, and reset_at is the next cycle boundary - so
 # both budgets map to monthly windows in dollars. Nothing is on disk to read, so
 # the offline hook states the gap and the probe is where the number comes from.
 adapter_quota() {

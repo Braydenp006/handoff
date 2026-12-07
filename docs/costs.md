@@ -73,7 +73,7 @@ WORKER   PROVIDER   ALLOWANCE                                  RESET            
 claude   anthropic  -------------------- 0% used 5h          no reset time     -                just now · fresh
 claude   anthropic  ###################-   91% used weekly    resets in 1d15h   117% over        just now · fresh
 codex    openai     #######-------------   37% used 5h        resets in 12h35m  34% comfortable  just now · fresh
-agy      google     -- no quota source                                            -                antigravity-usage is not installed; npm install -g …
+agy      google     ###-----------------   25% used 5h        resets in 4h20m   -                just now · fresh
 vibe     mistral    #-------------------   5% used vibe budget resets in 28d19h  -                just now · fresh · 6.88 usd used
 copilot  github     --------------------   0% used premium req resets in 27d3h  0% comfortable   just now · fresh
 
@@ -89,9 +89,9 @@ Three rules make the numbers trustworthy:
    CLI's own credential. A worker that publishes nothing shows
    `no quota source` and a reason. There is no estimate, no interpolation and no
    zero standing in for "unknown".
-   A probe may run a helper CLI to get there (agy's numbers come from
-   `antigravity-usage`), and when that helper is missing the row says which
-   command would install it — handoff never installs anything for you.
+   A probe may ask the worker's own CLI to get there (agy's numbers come from
+   `agy usage --json`), and when it cannot answer the row says what it needs —
+   handoff never installs anything for you.
 2. **Every reading says how old it is.** A percentage from three hours ago is
    labelled `3h ago · stale`. The reset countdown is recomputed from its own
    timestamp on every frame, so the clock keeps moving even when the reading
@@ -121,26 +121,19 @@ green/yellow/red where only eight colours exist.
 | `codex` | its own rollout JSONL (`token_count` → `rate_limits`) | 5-hour + weekly, exact, offline |
 | `claude` | OAuth `api.oauth/usage` under `--live`; otherwise the last `rate_limit_info` in its newest session files | 5-hour, weekly, monthly credits (when enabled) |
 | `opencode` | OpenRouter's `api/v1/credits`, when its key is in opencode's auth store | prepaid credits, dollars, no reset |
-| `agy` | `antigravity-usage quota --json`, once that helper is installed and logged in | plan credits and the tightest model, with resets — the helper's `n/a` is read as no usage remaining, so that model reads 100% used |
+| `agy` | `agy usage --json` (agy 1.5.22 or newer, signed in with a Google account) | a weekly and a 5-hour window per model group, exact, with resets |
 | `vibe` | `api.mistral.ai/v1/billing/budget` with the key Vibe already uses (`MISTRAL_API_KEY`, else `~/.vibe/.env`) | the plan's monthly budget in dollars, its reset, and a separate window for pay-as-you-go once that is spent |
 | `copilot` | `api.github.com/copilot_internal/user` under `--live` (undocumented), with `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` or the `gh` login | premium requests per month (and chat or completions when the plan meters them), with the reset date |
 
-`agy` keeps its allowance to itself — it refreshes it over gRPC for its own
-`/usage` screen and writes nothing to disk — so its numbers come from an optional
-third-party CLI, which reads the same account from the IDE's local server or the
-Cloud Code API:
-
-```bash
-npm install -g antigravity-usage      # the only optional dependency
-antigravity-usage login               # once, unless Antigravity is running in your IDE
-antigravity-usage quota --json        # what handoff reads
-```
-
-Handoff never runs `npm install` for you: without the helper the row says
-`antigravity-usage is not installed; npm install -g antigravity-usage`, and once
-it is installed but not logged in it repeats the helper's own sentence. Its
-percentages are fractions (`0.246` = 24.6%), which is why the bar reads 24.6% used
-of 5000 plan credits rather than 0.2%.
+`agy usage --json` is the same data as agy's own `/usage` screen: models share a
+pool within a group, and each group has a weekly limit and a 5-hour limit. At
+the time of writing the Gemini models (Neon, Carbon, Hydrogen and the
+Orchestrators) are one group and the Claude and GPT models another, so running a
+Claude model through agy does not spend the Gemini allowance. A reset time of
+1970 means that pool has not been used and has no reset. Percentages arrive as
+fractions (`0.75` = 25% used), which is why the bar reads 25% used rather than
+0.3%. Older agy builds, and agy signed in with an API key, have no such command:
+the row then says what it needs.
 
 **These settings are per machine, not per repo** — an allowance belongs to the
 worker's account, so the same claude subscription is the same 91% used in every
@@ -231,9 +224,7 @@ whole block is machine-level, so `handoff config set credits...` in a repo is
 refused — an allowance is a fact about your account, not about a project.
 
 `handoff init` asks for it: which allowance each worker's plan carries, what has
-been spent, and the reset day. That step is also where the optional
-`antigravity-usage` helper gets offered, since it is the one quota source that
-needs a second install. By hand it is the same command:
+been spent, and the reset day. By hand it is the same command:
 
 ```bash
 handoff config --user set credits.vibe.monthly_usd 25

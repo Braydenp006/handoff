@@ -151,134 +151,6 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# agy's allowance is reachable through a third-party CLI (antigravity-usage). The
-# fake on PATH prints the documented --json shape, so the mapping is tested without
-# touching Google, and the percentages are FRACTIONS there: 0.246 is 24.6%.
-agbin="$(mktemp -d)"
-TMPDIRS+=("$agbin")
-cat >"$agbin/antigravity-usage" <<'SH'
-#!/usr/bin/env bash
-# Assert the invocation the docs give, so a changed argument list fails here
-# rather than silently reading nothing in the real world.
-[[ "$1" == quota && "$2" == "--json" ]] || {
-  echo "unexpected args: $*" >&2
-  exit 2
-}
-cat "${FAKE_AGY_USAGE_JSON:?}"
-SH
-chmod +x "$agbin/antigravity-usage"
-agjson="$(mktemp)"
-TMPDIRS+=("$agjson")
-cat >"$agjson" <<'JSON'
-{"timestamp":"2026-12-03T03:20:00Z","method":"google","email":"me@example.com","planType":"Pro",
- "promptCredits":{"available":3770,"monthly":5000,"usedPercentage":0.246,"remainingPercentage":0.754},
- "models":[{"modelId":"claude-sonnet-4-5","label":"Claude Sonnet 4.5","remainingPercentage":0.62,"isExhausted":false,"resetTime":"2026-12-03T08:10:00Z"},
-           {"modelId":"gemini-3-flash","label":"Gemini 3 Flash","remainingPercentage":0.15,"isExhausted":false,"resetTime":"2026-12-03T08:20:00Z"}]}
-JSON
-agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" FAKE_AGY_USAGE_JSON="$agjson" \
-  HANDOFF_ANTIGRAVITY_USAGE="$agbin/antigravity-usage" PATH="$FAKE_BIN:$PATH" \
-  "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
-if jq -e '.workers[0] | .available and .source == "antigravity-usage"
-    and ([.windows[] | select(.kind == "monthly")] | length) == 1
-    and ([.windows[] | select(.label == "plan credits")][0]
-         | .used_percentage == 24.6 and .limit == 5000 and .remaining == 3770
-           and .unit == "credits" and (.note | test("me@example.com")))
-    and ([.windows[] | select(.label == "gemini-3-flash")][0]
-         | .used_percentage == 85 and .resets_at == "2026-12-03T08:20:00Z")' \
-  <<<"$agq" >/dev/null 2>&1; then
-  printf 'ok   %s\n' "agy reads antigravity-usage and converts its fractions"
-  PASS=$((PASS + 1))
-else
-  printf 'FAIL agy reads antigravity-usage and converts its fractions\n'
-  jq -c '.workers[0]' <<<"$qjson" 2>/dev/null | sed 's/^/    /'
-  FAIL=$((FAIL + 1))
-fi
-
-# Without the helper it states the command that would fill the gap, rather than
-# installing anything or inventing a number.
-agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" \
-  HANDOFF_ANTIGRAVITY_USAGE="$agbin/not-installed" PATH="$FAKE_BIN:$PATH" \
-  "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
-if jq -e '.workers[0] | (.available | not)
-    and (.reason | test("npm install -g antigravity-usage"))' <<<"$agq" >/dev/null 2>&1; then
-  printf 'ok   %s\n' "agy names the install command when the helper is missing"
-  PASS=$((PASS + 1))
-else
-  printf 'FAIL agy names the install command when the helper is missing\n'
-  jq -c '.workers[0]' <<<"$qjson" 2>/dev/null | sed 's/^/    /'
-  FAIL=$((FAIL + 1))
-fi
-
-# What the helper actually prints on this account's `google` method: no
-# promptCredits, no remainingPercentage, only exhaustion and a reset time. The
-# helper prints N/A for that state and EXHAUSTED for a spent model, and this
-# adapter reads N/A as no usage remaining: 0% left, with the note saying so.
-cat >"$agjson" <<'JSON'
-{"timestamp":"2026-12-03T04:15:07.510Z","method":"google","email":"me@example.com",
- "models":[{"label":"Gemini 3 Flash","modelId":"gemini-3-flash","isExhausted":false,
-            "resetTime":"2026-12-08T13:06:43Z","isAutocompleteOnly":false},
-           {"label":"Gemini 3.5 Flash Lite","modelId":"gemini-2.5-flash","isExhausted":false,
-            "resetTime":"2026-12-08T13:06:43Z","isAutocompleteOnly":true},
-           {"label":"gemini-3.8-flash-tiered","modelId":"gemini-3.8-flash-tiered","isExhausted":false,
-            "resetTime":"2026-12-08T13:06:43Z","isAutocompleteOnly":false}]}
-JSON
-agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" FAKE_AGY_USAGE_JSON="$agjson" \
-  HANDOFF_ANTIGRAVITY_USAGE="$agbin/antigravity-usage" PATH="$FAKE_BIN:$PATH" \
-  "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
-if jq -e '.workers[0] | .available and (.windows | length) == 1
-    and (.windows[0] | .label == "gemini-3-flash" and .used_percentage == 100
-         and .remaining_percentage == 0
-         and .resets_at == "2026-12-08T13:06:43Z"
-         and (.note | test("n/a"))
-         # the autocomplete-only model is not one of the three real ones
-         and (.note | test("2 model\\(s\\)")))' <<<"$agq" >/dev/null 2>&1; then
-  printf 'ok   %s\n' "agy reads n/a as no quota left, at 0% left"
-  PASS=$((PASS + 1))
-else
-  printf 'FAIL agy reads n/a as no quota left, at 0%% left\n'
-  jq -c '.workers[0]' <<<"$agq" 2>/dev/null | sed 's/^/    /'
-  FAIL=$((FAIL + 1))
-fi
-
-# An exhausted model is the one real percentage the helper does publish: it is
-# 100% used, and it has to win over a model that still has room.
-cat >"$agjson" <<'JSON'
-{"timestamp":"2026-12-03T04:15:07.510Z","method":"local","email":"me@example.com",
- "models":[{"modelId":"gemini-3-flash","isExhausted":false,"remainingPercentage":0.62,
-            "resetTime":"2026-12-08T13:06:43Z"},
-           {"modelId":"gemini-4-hydrogen","isExhausted":true,
-            "resetTime":"2026-12-08T13:06:43Z"}]}
-JSON
-agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" FAKE_AGY_USAGE_JSON="$agjson" \
-  HANDOFF_ANTIGRAVITY_USAGE="$agbin/antigravity-usage" PATH="$FAKE_BIN:$PATH" \
-  "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
-if jq -e '.workers[0].windows[0] | .label == "gemini-4-hydrogen"
-    and .used_percentage == 100 and .remaining_percentage == 0
-    and (.note | test("exhausted"))' <<<"$agq" >/dev/null 2>&1; then
-  printf 'ok   %s\n' "an exhausted model is the window, at 100%% used"
-  PASS=$((PASS + 1))
-else
-  printf 'FAIL an exhausted model is the window, at 100%% used\n'
-  jq -c '.workers[0]' <<<"$agq" 2>/dev/null | sed 's/^/    /'
-  FAIL=$((FAIL + 1))
-fi
-
-# Nothing usable in the answer: one sentence of ours, not jq's error text.
-printf '{"timestamp":"2026-12-03T04:15:07.510Z","method":"google","models":[]}\n' >"$agjson"
-agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" FAKE_AGY_USAGE_JSON="$agjson" \
-  HANDOFF_ANTIGRAVITY_USAGE="$agbin/antigravity-usage" PATH="$FAKE_BIN:$PATH" \
-  "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
-if jq -e '.workers[0] | (.available | not)
-    and (.reason | test("printed no quota fields"))
-    and (.reason | test("jq: error") | not)' <<<"$agq" >/dev/null 2>&1; then
-  printf 'ok   %s\n' "an empty answer is our sentence, not jq's"
-  PASS=$((PASS + 1))
-else
-  printf 'FAIL an empty answer is our sentence, not jq (jq error leaked)\n'
-  jq -c '.workers[0]' <<<"$agq" 2>/dev/null | sed 's/^/    /'
-  FAIL=$((FAIL + 1))
-fi
-
 # vibe's plan is readable through Mistral's own billing endpoint, with the key
 # Vibe already uses. Its usage_percentage is a PERCENTAGE (4.586 = 4.59%), it is
 # read from $VIBE_HOME/.env in dotenv form when the variable is not exported, and
@@ -517,7 +389,7 @@ fi
 out="$(cd "$dir" && XDG_CACHE_HOME="$qcache" CODEX_HOME="$codex_home" PATH="$FAKE_BIN:$PATH" \
   "$HANDOFF" tui --dump workers 2>&1)"
 if grep -qF "QUOTA" <<<"$out" && grep -qF "nothing published" <<<"$out" &&
-  grep -qF "agy shows quota only in its own" <<<"$out"; then
+  grep -qF "agy prints its quota with" <<<"$out"; then
   printf 'ok   %s\n' "tui workers panel names the gap"
   PASS=$((PASS + 1))
 else

@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # `agy usage --json` prints the allowance itself. Only when a file is named, so
-# the antigravity-usage tests still reach the helper through the normal path.
+# `agy usage` still behaves as before without the variable.
 if [[ "${1:-}" == usage && -n "${FAKE_AGY_USAGE_OUT:-}" ]]; then
   cat "$FAKE_AGY_USAGE_OUT"
   exit 0

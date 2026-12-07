@@ -545,8 +545,8 @@ quota_text() {
                  then $win.note else empty end)]
              | join(" \u00b7 "))] | join("\u001f"))
       else
-        # The reason goes in READING, not RESET: a sentence like "npm install -g
-        # antigravity-usage" is the useful part, and RESET is 20 columns wide.
+        # The reason goes in READING, not RESET: a sentence like "agy usage --json
+        # did not answer" is the useful part, and RESET is 20 columns wide.
         [$w.name, ($w.provider // "-"), "-- no quota source", "", "",
          ((.reason // "unknown") | gsub("[\t\u001f]"; " "))] | join("\u001f")
       end' |

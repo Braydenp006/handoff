@@ -31,8 +31,7 @@ models, defaults, allowances, protected paths, a check), writes every answer
 through `handoff config` the moment it is given, and is therefore resumable (`q`
 keeps what is written) and idempotent (an all-enter re-run leaves the config byte
 for byte the same). It is still the only place the monthly allowance is asked
-(§18), and a pipe still gets the old one-shot scaffold. The one optional install,
-`antigravity-usage`, runs only after a `y`, and its own `login` stays yours.
+(§18), and a pipe still gets the old one-shot scaffold. It installs nothing.
 
 **The setup wizard is finished** (§18): `handoff init` on a terminal, `w`, or the
 first run of `handoff` open one curses screen with five stages — environment,
@@ -379,32 +378,13 @@ Then the design doc's priorities 1–3, most of 5, and the surfaces 6–7 will n
   here to read. `claude` answers
   `api.anthropic.com/api/oauth/usage` with `five_hour`, `seven_day` and
   `extra_usage` (`utilization*`, `resets_at`, `monthly_limit`/`used_credits`) and
-  only logs `rate_limit_info` when a limit is hit. `agy` refreshes quota over
-  gRPC (`fetchQuotaStatus` / `retrieveUserQuotaSummary`) for its own screen and
-  writes nothing — but a third-party CLI, `antigravity-usage` (npm, MIT, v0.2.9),
-  prints the same numbers as JSON, and `share/workers/agy.sh` asks it. That shape
-  was read from the packed tarball (`package/dist/index.js`) without executing the
-  package: `promptCredits.{available,monthly,usedPercentage,remainingPercentage}`
-  plus `models[].{modelId,label,remainingPercentage,isExhausted,resetTime}`. **Both
-  percentages are fractions (0..1)**, so they are multiplied once, and
-  `promptCredits` becomes the monthly window while the *tightest* model becomes a
-  rolling one — that is the model that will stop a run first. Verified against the
-  real account afterwards, which corrected the tarball reading: only
-  `--method local` (the IDE's server) fills in `promptCredits` and
-  `remainingPercentage`; the `google` method, which is what answers here, returns
-  five models with `isExhausted` and `resetTime` and no percentage whatsoever.
-  The package prints `N/A` for that third state and `❌ EXHAUSTED` for a spent
-  model, so `N/A` is not the tool's own exhausted wording — but the user reads it
-  as "no usage remaining", which is the reading implemented: 0% left, with the
-  reset and a note saying the number came from `n/a` and not from a percentage.
-  A field in the package's source is not a field the endpoint promises, and the
-  three shapes (`promptCredits`, a real fraction, none of the above) are all
-  tested. The helper is
-  installed on this machine (v0.2.9, `~/.npm-global/bin/antigravity-usage`), but
-  not logged in yet: `antigravity-usage quota --json` exits 1 with "Antigravity is not
-  running and you are not logged in", and the probe now passes that sentence
-  through instead of guessing. Without the helper the row is still a stated gap
-  that names `npm install -g antigravity-usage`. `vibe` has no volume/window surface at all.
+  only logs `rate_limit_info` when a limit is hit. `agy` answers for itself:
+  from CLI 1.5.22 `agy usage --json` prints its own `/usage` screen as groups of
+  weekly and 5-hour buckets (`remaining_fraction`, 0..1; a 1970 `reset_time` means
+  the pool is unused), and `share/workers/agy.sh` converts them to windows. An
+  earlier version asked a third-party CLI, which read the Cloud Code API and
+  could not see Gemini 4 usage at all, so it is gone. An agy that cannot answer
+  leaves the row a stated gap that names what it needs. `vibe` has no volume/window surface at all.
   OpenRouter has a documented `api/v1/credits`, and Mistral's billing endpoint
   (above) turned out to exist too, with the key Vibe already stores.
   `copilot` was the last gap: GitHub's undocumented `copilot_internal/user`
@@ -522,7 +502,7 @@ GET https://api.mistral.ai/v1/billing/budget      (Bearer $MISTRAL_API_KEY)
 ```
 
 Verified against this account: HTTP 200, `usage_percentage` is a **percentage**
-(4.586 = 4.59%, the opposite of antigravity-usage's fractions), `reset_at` is the
+(4.586 = 4.59%, the opposite of agy's fractions), `reset_at` is the
 next cycle boundary (so the window is monthly), and the key is now read from
 `MISTRAL_API_KEY` or `$VIBE_HOME/.env` and never printed. The two siblings are
 separate windows: the plan's budget always, pay-as-you-go only once something has
@@ -602,7 +582,7 @@ be typed. That is why the wizard step is planned rather than pretended (§8).
   request must not be spent. Four of six workers now answer: codex from its own
   rollout JSONL, claude from its OAuth usage endpoint (429-prone; 300s backoff),
   opencode from OpenRouter credits, vibe from `api.mistral.ai/v1/billing/budget`,
-  and agy through the optional `antigravity-usage` helper. `copilot` is the one
+  and agy through `agy usage --json`. `copilot` is the one
   stated gap. If a source breaks, `doctor` says `N of M workers report an
   allowance` and the row shows the failure sentence; nothing else changes.
 - **Benchmark sweeps are serial.** Deliberate: a parallel sweep measures
@@ -644,7 +624,7 @@ be typed. That is why the wizard step is planned rather than pretended (§8).
 Ten commits, none pushed, in order: `3e28146` (quota core, adapter hooks, TUI
 bars) → `626ea41` (machine-level settings, live default) → `c322e07` (config
 layering, credits, per-machine ledger) → `4623d44` (one request per probe, 429
-backoff) → `2546ca6` (agy reads `antigravity-usage`) → `15c1cbe` (install-free
+backoff) → `2546ca6` (agy's quota probe) → `15c1cbe` (install-free
 default, documented optional dependency, path override) → `84e60d6` (Mistral
 billing endpoint, agy's real shape, `n/a` surfaced honestly) → `0061cdb` (`n/a`
 as untouched) → `5b4e7d4` (`n/a` as no quota left, the user's reading) →
@@ -662,16 +642,11 @@ as untouched) → `5b4e7d4` (`n/a` as no quota left, the user's reading) →
   opencode OpenRouter `api/v1/credits`; vibe
   `api.mistral.ai/v1/billing/budget` (percentage, not a fraction: `vibe_budget`
   $150 with `reset_at`, plus a `api_budget` pay-as-you-go sibling that only gets
-  a line once it is spent); agy `antigravity-usage quota --json`.
-- **agy is the awkward one.** Its adapter asks a third-party CLI, so the probe
-  may shell out — but it installs nothing ("not installed; npm install -g
-  antigravity-usage"), and `HANDOFF_ANTIGRAVITY_USAGE` points at a specific
-  binary. Its percentages are **fractions** and only appear on `--method local`
-  (the IDE's server). On `google`, the shape is `isExhausted` + `resetTime` and
-  the numbers are absent; the package prints `N/A` for that, separately from its
-  `❌ EXHAUSTED` wording. **The user's reading, implemented: `N/A` means no usage
-  remaining → 0% left**, with the note carrying the provenance. Revisit if agy
-  starts refusing runs while the bar still says 0% and the account looks fine.
+  a line once it is spent); agy `agy usage --json`.
+- **agy's fractions are fractions.** `agy usage --json` gives `remaining_fraction`
+  (0..1) per bucket, one weekly and one 5-hour bucket per model group, and the
+  adapter multiplies once. Gemini models are one group and Claude/GPT another, so
+  they are separate allowances.
 - **Never a number nobody published.** A worker with no source says so; `credits.*`
   (typed, stamped `used_at`) and the run ledger ("handoff runs only") are the
   fallbacks, in that order after a probe.
@@ -949,8 +924,7 @@ to the dated price table** — not to savings over real runs, and not "leave it"
   normalises and refuses an absolute path; `status` carries `setup`; the two
   screens say what is missing; and two pty cases — `handoff` on a fresh machine
   meets the wizard before the interface, and `w` hands the terminal over and
-  takes it back. The wizard tests use a fake `antigravity-usage` (so the helper
-  question is not npm-dependent) and a per-case `XDG_CONFIG_HOME`.
+  takes it back. The wizard tests use a per-case `XDG_CONFIG_HOME`.
 - **Gotchas met.** A pty is in canonical mode while the wizard asks, so a test
   that pipes `q` without `\r` hangs until the timeout — the TUI, in raw mode,
   takes a bare key. `yes '' | head -40` reports 141 under `pipefail` (the killed

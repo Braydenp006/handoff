@@ -16,16 +16,6 @@ git -C "$wiz_repo" add .
 git -C "$wiz_repo" commit -qm init
 wiz_home="$wiz_repo/.home"
 mkdir -p "$wiz_home/bin"
-# agy's allowance is only readable through this helper, and its absence is a
-# question about installing it — which needs npm. A fake that answers keeps this
-# case about the wizard, not about what this machine happens to have installed.
-cat >"$wiz_home/bin/antigravity-usage" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' '{"timestamp":"2026-12-03T00:00:00Z","method":"local","email":"a@b.c",
-"promptCredits":{"available":true,"monthly":100,"usedPercentage":0.4,"remainingPercentage":0.6},
-"models":[]}'
-SH
-chmod +x "$wiz_home/bin/antigravity-usage"
 # The case expects every adapter on PATH, a runner has none and a dev machine has
 # the real ones, so the case brings its own.
 for wiz_fake in codex copilot opencode; do
@@ -50,7 +40,6 @@ XML
 wiz_env() {
   printf '%s\n' "XDG_CONFIG_HOME=$wiz_home/config" "XDG_CACHE_HOME=$wiz_home/cache" \
     "XDG_STATE_HOME=$wiz_home/state" "HANDOFF_QUOTA_MODE=local" \
-    "HANDOFF_ANTIGRAVITY_USAGE=$wiz_home/bin/antigravity-usage" \
     "HANDOFF_FX_URL=file://$wiz_home/ecb.xml" "PATH=$wiz_path"
 }
 # The answers, in the order the questions come: every adapter on PATH (agy,
@@ -256,7 +245,7 @@ printf '%s\n' y '1,2' 2 n n n n y 'mistral-large-4-0' vibe \
 set +e
 (cd "$wiz_models" && XDG_CONFIG_HOME="$wiz_models/config" XDG_CACHE_HOME="$wiz_models/cache" \
   XDG_STATE_HOME="$wiz_models/state" HANDOFF_QUOTA_MODE=local \
-  HANDOFF_ANTIGRAVITY_USAGE="$wiz_home/bin/antigravity-usage" PATH="$wiz_path" \
+  PATH="$wiz_path" \
   "$HANDOFF" init --wizard <"$wiz_models/answers.txt" >"$wiz_models/out.txt" 2>&1)
 rc=$?
 set -e
@@ -291,7 +280,7 @@ printf '%s\n' '' 9 9 9 '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' \
 set +e
 (cd "$wiz_models" && XDG_CONFIG_HOME="$wiz_models/config" XDG_CACHE_HOME="$wiz_models/cache" \
   XDG_STATE_HOME="$wiz_models/state" HANDOFF_QUOTA_MODE=local \
-  HANDOFF_ANTIGRAVITY_USAGE="$wiz_home/bin/antigravity-usage" PATH="$wiz_path" \
+  PATH="$wiz_path" \
   "$HANDOFF" init --wizard <"$wiz_models/bad.txt" >"$wiz_models/bad-out.txt" 2>&1)
 rc=$?
 set -e
@@ -336,7 +325,7 @@ printf '\n%.0s' {1..60} >"$wiz_bad/keep.txt"
 set +e
 (cd "$wiz_bad" && XDG_CONFIG_HOME="$wiz_bad/config" XDG_CACHE_HOME="$wiz_bad/cache" \
   XDG_STATE_HOME="$wiz_bad/state" HANDOFF_QUOTA_MODE=local \
-  HANDOFF_ANTIGRAVITY_USAGE="$wiz_home/bin/antigravity-usage" PATH="$wiz_path" \
+  PATH="$wiz_path" \
   "$HANDOFF" init --wizard <"$wiz_bad/keep.txt" >"$wiz_bad/out.txt" 2>&1)
 rc=$?
 set -e
@@ -361,7 +350,7 @@ fi
 set +e
 (cd "$wiz_bad" && XDG_CONFIG_HOME="$wiz_bad/config2" XDG_CACHE_HOME="$wiz_bad/cache" \
   XDG_STATE_HOME="$wiz_bad/state" HANDOFF_QUOTA_MODE=local \
-  HANDOFF_ANTIGRAVITY_USAGE="$wiz_home/bin/antigravity-usage" PATH="$wiz_path" \
+  PATH="$wiz_path" \
   "$HANDOFF" init --wizard --json <"$wiz_bad/keep.txt" >"$wiz_bad/json.txt" 2>/dev/null)
 rc=$?
 set -e

@@ -5,7 +5,7 @@
 # agy 1.5.22 prints the allowance itself: `agy usage --json` answers with groups
 # of buckets carrying a remaining_fraction (a FRACTION, 0..1) and a reset time.
 # The fake on PATH echoes the file named by FAKE_AGY_USAGE_OUT, so no Google
-# account, no IDE and no helper are involved.
+# account and no IDE are involved.
 
 dir="$(new_repo)"
 qcache="$(mktemp -d)"
@@ -42,17 +42,17 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# Without a usage answer it is the helper again, and a missing helper still names
-# the command that would close the gap.
-agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" \
-  HANDOFF_ANTIGRAVITY_USAGE="$dir/not-installed" PATH="$FAKE_BIN:$PATH" \
+# Without a usage answer the gap is stated: the command that would fill it and the
+# version that answers it, rather than a number nobody read.
+agq="$(cd "$dir" && XDG_CACHE_HOME="$qcache" PATH="$FAKE_BIN:$PATH" \
   "$HANDOFF" quota --json --live --worker agy --refresh 2>&1)"
 if jq -e '.workers[0] | (.available | not)
-    and (.reason | test("npm install -g antigravity-usage"))' <<<"$agq" >/dev/null 2>&1; then
-  printf 'ok   %s\n' "agy falls back to naming the antigravity-usage install command"
+    and (.reason | test("agy usage"))
+    and (.reason | test("1.5.22"))' <<<"$agq" >/dev/null 2>&1; then
+  printf 'ok   %s\n' "agy says what it needs when agy usage does not answer"
   PASS=$((PASS + 1))
 else
-  printf 'FAIL agy falls back to naming the antigravity-usage install command\n'
+  printf 'FAIL agy says what it needs when agy usage does not answer\n'
   jq -c '.workers[0]' <<<"$agq" 2>/dev/null | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi

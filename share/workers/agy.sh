@@ -79,45 +79,21 @@ adapter_cap() {
 }
 
 # --- quota -------------------------------------------------------------------
-# agy itself keeps its allowance to itself: it refreshes it over gRPC
-# (fetchQuotaStatus / retrieveUserQuotaSummary) for its own /usage screen and
-# writes neither the numbers nor a reset time to disk.
-#
-# But the numbers are reachable through a small third-party CLI, `antigravity-usage`
-# (npm, MIT), which reads the same account - from the IDE's local server when it is
-# running, otherwise from the Google Cloud Code API. If it is installed, this probe
-# asks it for --json and maps its answer; if it is not, the gap is stated with the
-# command that would fill it, rather than installing anything behind your back.
-#
-# The JSON it prints (version 0.2.9), and what this account actually answers:
-#   $ antigravity-usage quota --json
-#   { "timestamp", "method", "email",
-#     "promptCredits": { "available", "monthly", "usedPercentage", "remainingPercentage" },
-#     "models": [ { "modelId", "label", "remainingPercentage", "isExhausted",
-#                   "resetTime", "timeUntilResetMs", "isAutocompleteOnly" } ] }
-# Where every percentage is a FRACTION (0..1), not a percentage, and
-# promptCredits is the plan-level monthly allowance - hence a monthly window.
-#
-# Only `--method local` (the IDE's own server) fills those in. On `google` - which
-# is what answers when the IDE is not running, and what this machine gets - the
-# snapshot carries `isExhausted` and `resetTime` and NO percentage at all. The
-# helper prints N/A for that third state (it prints EXHAUSTED for isExhausted), and
-# this adapter reads N/A as no usage remaining: 100% used, 0% left, with the reset
-# and a note saying the number came from that reading. A field declared in the
-# package's source is not a field the endpoint promises.
-# Without the helper there is still nothing on disk to read, so the offline hook
-# states the gap - and names the one command that would close it.
+# agy 1.5.22+ prints its own allowance: `agy usage --json` answers with groups of
+# buckets, each a weekly or 5-hour limit, remaining_fraction a FRACTION (0..1) and
+# a reset_time whose 1970 placeholder means "never resets". Older agy, or agy
+# signed in with an API key, has no number to read, so the offline hook states the
+# gap and the probe names the one command that would fill it.
 adapter_quota() {
   jq -nc '{source: null, observed_at: null, windows: [],
-    reason: "agy shows quota only in its own /usage; antigravity-usage can read it (npm install -g antigravity-usage)"}'
+    reason: "agy prints its quota with: agy usage (needs agy 1.5.22 or newer, signed in with a Google account)"}'
 }
 
 adapter_quota_probe() {
-  local tool="" cand own out
+  local own out
   # agy 1.5.22 publishes the allowance itself: `agy usage --json` answers with the
-  # same groups and buckets its own /usage screen draws. Asked first, because it
-  # needs nothing installed and no IDE running; older builds print nothing here
-  # (or fail) and fall through to the helper below with no message.
+  # same groups and buckets its own /usage screen draws. Older builds, and accounts
+  # signed in with an API key, print nothing (or fail), and the gap is stated below.
   #   {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
   #     {"name":"Gemini Models","buckets":[
   #       {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.93,
@@ -151,104 +127,6 @@ adapter_quota_probe() {
       printf '%s' "$out"
       return 0
     }
-  # One escape hatch, which the tests use and a user with an unusual npm prefix
-  # may want: point straight at the helper (an empty or missing path is a gap).
-  if [[ -n "${HANDOFF_ANTIGRAVITY_USAGE:-}" ]]; then
-    command -v "$HANDOFF_ANTIGRAVITY_USAGE" >/dev/null 2>&1 &&
-      tool="$HANDOFF_ANTIGRAVITY_USAGE"
-  else
-    for cand in antigravity-usage antigravity_usage; do
-      if command -v "$cand" >/dev/null 2>&1; then
-        tool="$cand"
-        break
-      fi
-    done
-  fi
-  [[ -n "$tool" ]] || {
-    echo "antigravity-usage is not installed${HANDOFF_ANTIGRAVITY_USAGE:+ at $HANDOFF_ANTIGRAVITY_USAGE}; npm install -g antigravity-usage" >&2
-    return 1
-  }
-  command -v node >/dev/null 2>&1 || {
-    echo "$tool needs node on PATH" >&2
-    return 1
-  }
-  # Its own stderr is the better sentence ("not logged in", "Antigravity is not
-  # running"), so pass it through stripped of the emoji instead of guessing.
-  local body perr why=""
-  perr="$(mktemp 2>/dev/null)" || perr=""
-  body="$("$tool" quota --json 2>"${perr:-/dev/null}")" || {
-    [[ -s "$perr" ]] && why="$(grep -m1 -v '^[[:space:]]*$' "$perr" |
-      sed 's/^[^A-Za-z]*//' | cut -c1-140)"
-    rm -f "$perr"
-    echo "${why:-"$tool quota --json failed (run: $tool login)"}" >&2
-    return 1
-  }
-  rm -f "$perr"
-  local out
-  out="$(printf '%s' "$body" | jq -ce '
-    # Fractions in, percentages out, and nothing invented when a field is missing.
-    def pct($f): if ($f | type) == "number" then ((($f * 100) * 100 | round) / 100) else null end;
-    # Autocomplete-only models never carry the run, so they are not the bar.
-    (.models // [] | map(select(.isAutocompleteOnly != true))) as $models
-    | {
-      source: "antigravity-usage",
-      observed_at: (.timestamp // null),
-      windows: ([
-        (if (((.promptCredits.monthly | type) == "number" and .promptCredits.monthly > 0)
-             or ((.promptCredits.remainingPercentage | type) == "number")) then
-           {kind: "monthly", label: "plan credits", window_s: null,
-            used_percentage: (if (.promptCredits.usedPercentage | type) == "number"
-                              then pct(.promptCredits.usedPercentage)
-                              elif (.promptCredits.remainingPercentage | type) == "number"
-                              then pct(1 - .promptCredits.remainingPercentage)
-                              else null end),
-            resets_at: null,
-            limit: (.promptCredits.monthly | if type == "number" then . else null end),
-            used: (if (.promptCredits.monthly | type) == "number"
-                     and (.promptCredits.available | type) == "number"
-                   then (.promptCredits.monthly - .promptCredits.available) else null end),
-            remaining: (.promptCredits.available | if type == "number" then . else null end),
-            unit: "credits",
-            note: ("antigravity-usage " + (.email // "current account")
-                   + (if .planType then " (" + .planType + ")" else "" end))}
-         else empty end),
-        (if ($models | length) == 0 then empty else
-           # The model that stops a run first: an exhausted one, then one the
-           # provider sent no number for (n/a reads as nothing left), then the
-           # one with the least left.
-           (($models | map(select(.isExhausted == true)) | .[0])
-            // ($models | map(select((.remainingPercentage | type) != "number")) | .[0])
-            // ($models | map(select((.remainingPercentage | type) == "number"))
-                       | sort_by(.remainingPercentage) | .[0])
-            // $models[0]) as $m
-           | {kind: "rolling",
-              label: ($m.modelId // $m.label // "model"),
-              window_s: null,
-              # The helper prints N/A when the response carried no
-              # remainingFraction. Read as "no usage remaining": a model with
-              # nothing left is what the next run would hit, so it is drawn at
-              # 100% used and the note says the number came from that reading
-              # rather than from a percentage the provider sent.
-              used_percentage: (if $m.isExhausted then 100
-                                elif ($m.remainingPercentage | type) == "number"
-                                then pct(1 - $m.remainingPercentage)
-                                else 100 end),
-              resets_at: ($m.resetTime // null),
-              limit: null, used: null, remaining: null, unit: null,
-              note: ("antigravity-usage \u00b7 "
-                     + (if (.method | type) == "string" then .method else "auto" end)
-                     + " \u00b7 " + ($models | length | tostring) + " model(s)"
-                     + (if $m.isExhausted
-                          or ($m.remainingPercentage | type) == "number" then ""
-                        else ", n/a \u2192 no quota left" end)
-                     + (if $m.isExhausted then ", exhausted" else "" end))}
-         end)
-      ] | map(select(. != null)))}
-    | if (.windows | length) == 0
-      then error("no quota fields") else . end
-  ' 2>/dev/null)" || {
-    echo "$tool printed no quota fields" >&2
-    return 1
-  }
-  printf '%s' "$out"
+  echo "agy usage --json did not answer (needs agy 1.5.22 or newer, signed in with a Google account)" >&2
+  return 1
 }
