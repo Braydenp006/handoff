@@ -1,7 +1,7 @@
 {
   "name": "handoff",
   "displayName": "Handoff",
-  "version": "1.23.1",
+  "version": "1.24.0",
   "description": "Hand a scoped, mechanical coding task to a cheaper worker model, then review the diff.",
   "author": {
     "name": "Brayden Paterson",
