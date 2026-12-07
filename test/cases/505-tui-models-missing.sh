@@ -87,3 +87,26 @@ else
   printf '%s\n' "$missing_out" | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi
+
+# A model's detail says how to see what it has not run yet.
+hint_out="$(LIB="$ROOT/lib" python3 - <<'PYEOF'
+import os, sys
+sys.path.insert(0, os.environ["LIB"])
+from tui import views
+
+doc = {"usage": {"groups": [{"model": "vibe:a", "runs": 4, "passed": 3, "pass_rate": 75}],
+                 "categories": [], "picks": [], "history": []},
+       "config": {}, "workers": []}
+rows = views.models_rows(doc)
+row = next(i for i, r in enumerate(rows) if r["kind"] == "model")
+print("\n".join(views.render(doc, "models", 110, {"models": {"row": row}})))
+PYEOF
+)"
+if grep -qF "press m: the fixtures this model has not run" <<<"$hint_out"; then
+  printf 'ok   %s\n' "a model's detail names the m key for the fixtures it has not run"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL a model'"'"'s detail names the m key for the fixtures it has not run\n'
+  printf '%s\n' "$hint_out" | sed 's/^/    /' | head -20
+  FAIL=$((FAIL + 1))
+fi

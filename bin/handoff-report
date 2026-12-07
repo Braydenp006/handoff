@@ -444,12 +444,27 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
   # `reason` string. A row with no tokens whose acceptance says SKIPPED never
   # ran a worker, so it counts for nothing.
   picks_tsv="$(awk -F, -v since="$SINCE" -v suites="$SUITES" \
-    -v weights="$difficulty_weights" "$AWK_LIB"'
+    -v weights="$difficulty_weights" -v std=3 "$AWK_LIB"'
+    function fixture_weight(difficulty) {
+      if (difficulty == "hard") return 4
+      if (difficulty == "medium") return 2
+      return 1
+    }
     BEGIN {
       nw = split(weights, W, " ")
       for (i = 1; i <= nw; i++) {
         split(W[i], kv, "=")
         weight_of[kv[1]] = kv[2]
+      }
+      # Each fixture is worth `std` samples, so a category carries the weight of
+      # the samples it has: what a model never ran is missed weight, not a free
+      # pass. The category is the text before the first `-` of the fixture name.
+      for (f in weight_of) {
+        c = f
+        sub(/-.*/, "", c)
+        w = fixture_weight(weight_of[f])
+        cap_w[c] += w * std
+        cap_n[c] += std
       }
     }
     function row_weight(repo,   base) {
@@ -457,9 +472,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       base = repo
       sub(/.*\//, "", base)
       if (!(base in weight_of)) return 1
-      if (weight_of[base] == "hard") return 4
-      if (weight_of[base] == "medium") return 2
-      return 1
+      return fixture_weight(weight_of[base])
     }
     since != "" && substr(field("timestamp"), 1, 10) < since { next }
     field("stop") == "quota_limit" { next }
@@ -470,8 +483,17 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       m = field("model"); if (m == "") m = "unknown"
       k = c SUBSEP m
       group[k] = 1; cat[k] = c; mdl[k] = m; runs[k]++
-      w = row_weight(field("repo"))
+      repo = field("repo")
+      w = row_weight(repo)
       weight[k] += w
+      # A run in a fixture repo covers one sample of that fixture, up to
+      # `std` of them; the rest of the category stays missed.
+      base = repo
+      sub(/.*\//, "", base)
+      if (suites != "" && index(repo, suites) == 1 && (base in weight_of)) {
+        seen[k, base]++
+        if (seen[k, base] <= std) { cov_w[k] += w; cov_n[k]++ }
+      }
       if (field("acceptance") ~ /^PASS/) { pass[k]++; wpass[k] += w }
       cost[k] += number("cost_usd")
       dur[k, ++ndur[k]] = number("duration_s")
@@ -481,8 +503,15 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
         if (runs[k] < 3) continue
         c = cat[k]; gsub(/\t/, " ", c)
         m = mdl[k]; gsub(/\t/, " ", m)
-        printf "%s\t%s\t%d\t%d\t%.4f\t%.1f\t%d\t%d\n", c, m, runs[k], pass[k],
-          cost[k], median(k, ndur[k], 2), weight[k], wpass[k]
+        # Only a model that ran some of the category'"'"'s fixtures is held to the rest:
+        # one with real briefs alone has no fixture coverage to be short of.
+        miss_w = 0; miss_n = 0
+        if (cov_n[k] > 0) {
+          miss_w = cap_w[cat[k]] - cov_w[k]; if (miss_w < 0) miss_w = 0
+          miss_n = cap_n[cat[k]] - cov_n[k]; if (miss_n < 0) miss_n = 0
+        }
+        printf "%s\t%s\t%d\t%d\t%.4f\t%.1f\t%d\t%d\t%d\t%d\n", c, m, runs[k], pass[k],
+          cost[k], median(k, ndur[k], 2), weight[k], wpass[k], miss_w, miss_n
       }
     }' "$CSV")"
 
@@ -616,10 +645,12 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
        | {category: .[0], model: .[1], runs: (.[2] | tonumber),
           passed: (.[3] | tonumber), cost: (.[4] | tonumber),
           median_s: (.[5] | tonumber), weight: (.[6] | tonumber),
-          wpassed: (.[7] | tonumber)}]
+          wpassed: (.[7] | tonumber),
+          missing_weight: (.[8] | tonumber), unrun: (.[9] | tonumber)}]
       | map(. + {pass_rate: ((.passed * 100 / .runs) | floor),
-                 weighted_pass_rate: (if .weight > 0
-                   then ((.wpassed * 100 / .weight) | floor) else 0 end),
+                 weighted_pass_rate: (if (.weight + .missing_weight) > 0
+                   then ((.wpassed * 100 / (.weight + .missing_weight)) | floor)
+                   else 0 end),
                  cost_per_pass: (if .cost <= 0 or .passed == 0 then null
                                  else (.cost / .passed) end)})
       | sort_by(.category, -.weighted_pass_rate,
@@ -629,7 +660,9 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
       | map(select(length >= 2) | (length) as $n | .[0]
             | {category, model, runs, pass_rate, weighted_pass_rate,
                cost_per_pass, median_s, candidates: $n,
-               reason: "\(.pass_rate)% of \(.runs) runs, weighted \(.weighted_pass_rate)%"})')" \
+               reason: ("\(.pass_rate)% of \(.runs) runs, weighted \(.weighted_pass_rate)%"
+                        + (if .unrun > 0
+                           then " (\(.unrun) fixture sample(s) not run)" else "" end))})')" \
     --argjson single "$(printf '%s' "$picks_tsv" | jq -Rn '
       [inputs | select(length > 0) | split("\t")
        | {category: .[0], model: .[1], runs: (.[2] | tonumber),

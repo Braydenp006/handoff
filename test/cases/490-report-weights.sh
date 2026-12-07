@@ -77,7 +77,7 @@ check "report weights a pass by the difficulty of its fixture" \
   '[.picks[] | select(.category == "benchw")
      | "\(.model) \(.reason) \(.pass_rate) \(.weighted_pass_rate) \(.candidates)"]
    | join(" / ")' \
-  "vibe:hard 66% of 3 runs, weighted 88% 66 88 2"
+  "vibe:hard 66% of 3 runs, weighted 53% (3 fixture sample(s) not run) 66 53 2"
 
 check "report lists a category with one model as single, not as a pick" \
   '[ ([.single[] | select(.category == "docsw")

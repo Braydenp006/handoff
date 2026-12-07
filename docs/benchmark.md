@@ -167,3 +167,18 @@ where you type one. The estimate itself — what claude *would* have cost, and a
 running tally in money and claude tokens — is specified in
 [`docs/forme/savingsnext.md`](forme/savingsnext.md), together with recommendations and
 the marketplace. The Planned tab says the same in the app.
+
+## How `handoff recommend` scores a model
+
+For each category it picks the model with the best **weighted** pass rate. A pass
+on a fixture counts what the fixture is worth (hard 4, medium 2, easy 1); a pass
+on your own brief counts 8. A model needs 3 runs in the category before it can be
+picked, and a category with only one such model is listed as `single` instead.
+
+The rate is weighted passes divided by the weight of everything the category
+holds, not only of what the model happened to run. A model that has run some of a
+category's fixtures is held to the rest at 3 samples each, so passing every
+medium fixture and never touching the hard one scores well under 100% (the pick
+says `(3 fixture sample(s) not run)`). A model with no fixture runs in the
+category, only real briefs, is compared on those alone. `m` on a model in the
+Models tab lists what it has not run, and running that fills the gap.

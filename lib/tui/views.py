@@ -1403,6 +1403,8 @@ def view_models(doc, state=None, width=100):
                              f"{model} clean|fixed|rejected")
             lines.append(f"    best for     "
                          f"{', '.join(best_for.get(model) or []) or '-'}")
+            lines.append("    not run yet  press m: the fixtures this model has not "
+                         "run, then y to run them (asks first)")
             lines.append(f"    raw          median {human(group.get('median_tokens'))}"
                          f" tokens · {human(group.get('cache_read'))} cache read"
                          f" · {seconds(group.get('median_s'))}"
