@@ -1,0 +1,60 @@
+name: release
+
+# Runs when a version tag is pushed (v1.24.0), never on a plain push or on a
+# version bump in plugin.json. The tag is the decision to release; this checks
+# it and publishes nothing if any check fails.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Tag matches the plugin version and is on main
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          have="$(jq -r .version .claude-plugin/plugin.json)"
+          if [ "$tag" != "$have" ]; then
+            echo "tag v$tag but .claude-plugin/plugin.json says $have" >&2
+            exit 1
+          fi
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
+            { echo "tag is not on main" >&2; exit 1; }
+      - name: Syntax
+        run: |
+          for f in bin/handoff bin/handoff-report bin/handoff-session-hint install.sh \
+            lib/handoff/*.sh share/workers/*.sh test/run.sh test/lib.sh test/cases/*.sh; do
+            bash -n "$f"
+          done
+          python3 -m py_compile lib/tui/*.py bin/handoff-tui
+      - name: Suite
+        run: test/run.sh
+
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Source archive and checksums
+        run: |
+          name="handoff-${GITHUB_REF_NAME}"
+          git archive --format=tar.gz --prefix="$name/" -o "$name.tar.gz" "$GITHUB_SHA"
+          sha256sum "$name.tar.gz" install.sh > SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
+            --generate-notes --verify-tag \
+            "handoff-${GITHUB_REF_NAME}.tar.gz" install.sh SHA256SUMS

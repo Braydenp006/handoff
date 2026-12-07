@@ -46,6 +46,40 @@ Every run happens in its own worktree on a `handoff/<slug>` branch. Nothing is
 committed, merged or pushed unless you pass `--commit`; you review the diff and
 merge it yourself.
 
+## Benchmark results
+
+The suite has 36 fixtures in 16 categories, 20 medium and 16 hard. Each is a small
+repo with a check that decides pass or fail from the code alone, and each model
+runs every fixture 3 times. Results as of 2026-12-07 (suite samples only, not real
+briefs):
+
+| Worker:model | Passed | Hard | Medium |
+| --- | --- | --- | --- |
+| vibe:deepseek-v4-1-flash-1017 | 108 / 108 | 48 / 48 | 60 / 60 |
+| vibe:zai-glm-5-3-flash | 101 / 108 | 42 / 48 | 59 / 60 |
+| vibe:mistral-small-4 | 86 / 108 | 30 / 48 | 56 / 60 |
+| vibe:ministral-3-14b | 69 / 108 | 30 / 48 | 39 / 60 |
+| opencode:nemotron-3.5-super-vl-free | 31 / 33 | not run | 31 / 33 |
+| claude:haiku | 108 / 108 | 48 / 48 | 60 / 60 |
+| agy:gemini-4-hydrogen-medium | 108 / 108 | 48 / 48 | 60 / 60 |
+
+Read it with two caveats. deepseek, haiku and Hydrogen all pass everything, so they
+are the ceiling of this suite: the fixtures cannot tell them apart from a better
+model, and harder ones are planned. A model that has not run the hard fixtures (opencode) is not comparable
+on its percentage, so `handoff recommend` counts the fixtures a model never ran
+against it ([how](docs/benchmark.md#how-handoff-recommend-scores-a-model)).
+
+**Models not benchmarked on purpose.** The larger models are not used as workers
+here: Gemini 4 Neon and Carbon, and Claude Sonnet and Opus (through agy or
+directly). They are the ones that would burn the most of a plan's usage for work
+the cheaper models already pass, so only the cheap tier of each provider is
+measured. Nothing stops you running them: `handoff benchmark --suite all
+--workers agy --models gemini-4-neon-medium`.
+
+`handoff benchmark missing --workers W --models M` lists what a model still lacks,
+and `m` on a model in the Models tab runs it. The numbers above come from
+`handoff report`; run it on your own repo to see yours.
+
 ## Documentation
 
 | Doc | What is in it |
