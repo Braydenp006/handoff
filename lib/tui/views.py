@@ -815,11 +815,6 @@ def view_planned(doc, state=None, width=100):
                           "when a run ends, then the same planning request given to each and "
                           "measured by first-try passes and merges that needed a fix.",
          "next-steps.md", "1"),
-        ("hand off more", "partly built: `handoff merge` and `handoff wait` need no model and "
-                          "exist; left: scouting a brief's `Where to look:`, a first-pass "
-                          "review, docs research and test-failure triage, each to a cheap "
-                          "worker or a plain command, saving time and Claude's usage.",
-         "next-steps.md", "2"),
         ("categories", "partly built: a brief's `Category:` line labels the run and routes it "
                        "(`routing.<category>`); left: `workers.<name>.categories`, the "
                        "per-worker claim a recommendation names, written only by you (or by "
@@ -904,7 +899,7 @@ def view_planned(doc, state=None, width=100):
          "githubworkflowsandtools.md", "6.1 Issue Triage"),
     ]
 
-    order = ["verdict", "harder benches", "hand off more", "scope drift", "categories",
+    order = ["verdict", "harder benches", "scope drift", "categories",
              "run line", "new metrics", "free tier", "CI", "orchestrators", "model workers",
              "claude hooks", "test pick", "release", "nightly", "ci failures",
              "bench analysis", "docs upkeep", "issue triage", "registry"]

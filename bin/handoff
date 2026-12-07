@@ -58,7 +58,7 @@ LIB_DIR="$(cd "$LIB_DIR" && pwd)" || {
   echo "error: lib/handoff/ is missing next to bin/handoff" >&2
   exit 3
 }
-for _lib in config common adapters models currency cli doctor init quota credits prices status briefs benchmark review prune mark merge wait digest recommend update run; do
+for _lib in config common adapters models currency cli doctor init quota credits prices status briefs benchmark review prune mark merge wait triage digest recommend update run; do
   # shellcheck source=/dev/null
   source "$LIB_DIR/$_lib.sh"
 done

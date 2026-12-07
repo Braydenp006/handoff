@@ -61,6 +61,7 @@ Usage: handoff [tui]                 open the management interface (a terminal)
        handoff mark --list [--json]
        handoff merge <branch> [--mark clean|fixed [note]] [--force]
        handoff wait [branch…] [--timeout S]
+       handoff triage <log-file|-> [--worker w] [--dry-run]
        handoff config [<action>]      read or edit .handoff.json
        handoff report [--json] [--since DATE] [--fails] [--top N]
        handoff doctor [--json]
@@ -324,6 +325,12 @@ if [[ $# -gt 0 ]]; then
     SUBCOMMAND=wait
     shift
     cmd_wait "$@"
+    exit $?
+    ;;
+  triage)
+    SUBCOMMAND=triage
+    shift
+    cmd_triage "$@"
     exit $?
     ;;
   prune)
