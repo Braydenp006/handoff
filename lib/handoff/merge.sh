@@ -102,10 +102,24 @@ cmd_merge() {
   local base out
   base="$(cat "$rundir/base" 2>/dev/null)"
   [[ -n "$base" ]] || base=HEAD
-  if ! out="$(git -C "$wt" diff --binary "$base" | git -C "$root" apply -3 2>&1)"; then
-    printf '%s\n' "$out" >&2
+  # A run that only added files has no tracked diff: git apply rejects an empty
+  # patch, so apply only when there is one. A temp file, not $(...), keeps a
+  # binary patch's trailing bytes.
+  local patch
+  patch="$(mktemp)"
+  git -C "$wt" diff --binary "$base" >"$patch"
+  if [[ -s "$patch" ]]; then
+    if ! out="$(git -C "$root" apply -3 <"$patch" 2>&1)"; then
+      rm -f "$patch"
+      printf '%s\n' "$out" >&2
+      return 1
+    fi
+  elif [[ "${#untracked[@]}" -eq 0 ]]; then
+    rm -f "$patch"
+    printf 'error: %s changed no files, nothing to merge\n' "$branch" >&2
     return 1
   fi
+  rm -f "$patch"
   for path in "${untracked[@]+"${untracked[@]}"}"; do
     mkdir -p "$(dirname "$root/$path")"
     cp "$wt/$path" "$root/$path"

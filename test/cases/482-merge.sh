@@ -45,3 +45,31 @@ else
   printf '%s\n' "$fail_out" "$missing_out" | grep -v '^\s*$' | tail -20 | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi
+
+# A run that only added files has an empty tracked diff: its new files still
+# land (this used to stop at "No valid patches in input"), and a run that
+# changed nothing at all is refused with a clear line.
+add_repo="$(new_repo)"
+add_brief="$(write_brief 'test -f hello.txt')"
+(cd "$add_repo" && FAKE_MODE=ok PATH="$FAKE_BIN:$PATH" \
+  "$HANDOFF" "$add_brief" >"$add_repo/run.txt" 2>&1) || true
+add_branch="$(tail -n +2 "$add_repo/.handoff/usage.csv" | tail -1 | awk -F, '{print $2}')"
+add_wt="$add_repo/.handoff/worktrees/${add_branch//\//_}"
+git -C "$add_wt" checkout -q -- hello.txt
+mkdir -p "$add_wt/fixtures/one"
+printf 'new\n' >"$add_wt/fixtures/one/a.txt"
+add_rc=0
+add_out="$(cd "$add_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" merge "$add_branch" 2>&1)" || add_rc=$?
+rm -f "$add_wt/fixtures/one/a.txt"
+empty_rc=0
+empty_out="$(cd "$add_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" merge "$add_branch" --force 2>&1)" || empty_rc=$?
+if [[ "$add_rc" -eq 0 ]] && [[ "$(cat "$add_repo/fixtures/one/a.txt" 2>/dev/null)" == "new" ]] &&
+  [[ "$empty_rc" -ne 0 ]] && grep -qF 'nothing to merge' <<<"$empty_out"; then
+  printf 'ok   %s\n' "merge lands a run that only added files, and refuses one that changed nothing"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL %s\n' "merge lands a run that only added files, and refuses one that changed nothing"
+  printf '%s\n' "$add_out" | tail -6 | sed 's/^/    add:   /'
+  printf '%s\n' "$empty_out" | tail -6 | sed 's/^/    empty: /'
+  FAIL=$((FAIL + 1))
+fi
