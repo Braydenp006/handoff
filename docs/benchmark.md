@@ -154,5 +154,5 @@ What that is not yet: an estimate for a worker that reports nothing. Comparing
 agy against claude needs a price for the model, and `handoff prices` ([costs.md](costs.md#prices-and-the-money-you-read-them-in)) is
 where you type one. The estimate itself — what claude *would* have cost, and a
 running tally in money and claude tokens — is specified in
-[`docs/savingsnext.md`](savingsnext.md), together with recommendations and
+[`docs/forme/savingsnext.md`](forme/savingsnext.md), together with recommendations and
 the marketplace. The Planned tab says the same in the app.

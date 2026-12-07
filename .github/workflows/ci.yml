@@ -1,0 +1,33 @@
+name: ci
+
+# Every push to main and every pull request: syntax, then the whole suite.
+# ShellCheck is not here on purpose: add it after a local pass shows how many
+# warnings already exist, or the first run teaches everyone to ignore CI.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Syntax
+        run: |
+          for f in bin/handoff bin/handoff-report bin/handoff-session-hint install.sh \
+            lib/handoff/*.sh share/workers/*.sh test/run.sh test/lib.sh test/cases/*.sh; do
+            bash -n "$f"
+          done
+          python3 -m py_compile lib/tui/*.py bin/handoff-tui
+      - name: Suite
+        run: test/run.sh

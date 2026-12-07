@@ -233,4 +233,4 @@ needed.
 `curses`. Textual contradicts the design's own requirement that a plugin-only
 user must not need it installed, and adds a pip step; `curses` needs nothing
 beyond the python3 already on the machine. The whole design, with a status table
-of what is built, is in [`docs/TUI-DESIGN.md`](TUI-DESIGN.md).
+of what is built, is in [`docs/forme/TUI-DESIGN.md`](forme/TUI-DESIGN.md).

@@ -1,0 +1,41 @@
+name: maintenance
+
+# Nightly health check. Read-only: it reports a failure (the Actions tab, and an
+# email to whoever last changed this schedule) and never changes the repository.
+# Real worker CLIs are not installed on a runner, so nothing here calls a provider.
+on:
+  schedule:
+    - cron: "17 3 * * *" # 03:17 UTC; GitHub runs it late when busy
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: test/run.sh
+
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: A clean install links the binaries and the CLI starts
+        run: |
+          d="$(mktemp -d)"
+          HANDOFF_BIN_DIR="$d/bin" CLAUDE_COMMANDS_DIR="$d/cmd" CLAUDE_SKILLS_DIR="$d/skills" ./install.sh
+          test -x "$d/bin/handoff"
+          test -L "$d/skills/handoff-brief"
+          "$d/bin/handoff" --help >/dev/null
+
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Local documentation links resolve
+        run: python3 test/check-links.py
