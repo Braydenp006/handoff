@@ -622,6 +622,19 @@ def view_overview(doc, state=None, width=100):
     return lines
 
 
+def model_time_limit(doc, model):
+    """'none' when the model runs without a time limit, f'{n}s' for its own limit, '' when it has none of its own."""
+    if not model:
+        return ""
+    models = ((doc.get("config") or {}).get("timeouts") or {}).get("models") or {}
+    if model not in models:
+        return ""
+    value = models.get(model)
+    if value == 0:
+        return "none"
+    return f"{int(value)}s"
+
+
 def view_workers(doc, state=None, width=100):
     """The worker list, the selected worker in full, and what can be done to it."""
     cfg = doc.get("config") or {}
@@ -692,12 +705,22 @@ def view_workers(doc, state=None, width=100):
     name = worker.get("name", "?")
     stat = stats.get(name) or {}
     lines += ["", section(name, width)]
+    limit = model_time_limit(doc, worker.get("default_model") or "")
+    if limit == "none":
+        limit_text = "none — l restores the normal limit"
+    elif limit:
+        limit_text = f"{limit} (this model's own)"
+    elif worker.get("default_model"):
+        limit_text = "normal — l turns it off for this model"
+    else:
+        limit_text = "pick a model first (m)"
     pairs = [
         ("command", worker.get("command") or "-"),
         ("on PATH", "yes" if worker.get("installed") else "no — install the CLI"),
         ("adapter", "ready" if worker.get("ready", True) else "still a template, will not run"),
         ("provider", worker.get("provider") or "(the adapter's own answer)"),
         ("default model", worker.get("default_model") or "(the adapter's own)"),
+        ("time limit", limit_text),
         ("models", ", ".join(worker.get("models") or []) or "(no list configured)"),
         ("resumes", worker.get("resume") or "no resume flag"),
         ("in config", "yes" if worker.get("configured") else "no — press a to add it"),
@@ -725,6 +748,7 @@ def view_workers(doc, state=None, width=100):
                           "handoff never stores them"]
     lines += [S_DIM + "    d pick the default worker · e enable/disable · "
                       "m pick a model (t types one) · M next configured model · "
+                      "l time limit on/off · "
                       "a add to config · x remove"]
     return lines
 

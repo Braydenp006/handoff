@@ -250,8 +250,16 @@ cmd_config() {
         echo "error: timeouts.models.<model> needs a model id" >&2
         exit 3
       }
-      write_cfg --arg m "$tmodel" --argjson v "$(number "$value" "$key")" \
-        '.timeouts.models = ((.timeouts.models // {}) + {($m): $v})'
+      # `default` drops the model's own limit, and the empty groups above it.
+      if [[ "$value" == "default" ]]; then
+        write_cfg --arg m "$tmodel" '
+          del(.timeouts.models[$m])
+          | if (.timeouts.models // {}) == {} then del(.timeouts.models) else . end
+          | if (.timeouts // {}) == {} then del(.timeouts) else . end'
+      else
+        write_cfg --arg m "$tmodel" --argjson v "$(number "$value" "$key")" \
+          '.timeouts.models = ((.timeouts.models // {}) + {($m): $v})'
+      fi
       ;;
     timeouts.accept)
       write_cfg --argjson v "$(number "$value" timeouts.accept)" '.timeouts.accept = $v'

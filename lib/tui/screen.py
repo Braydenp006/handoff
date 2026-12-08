@@ -14,7 +14,8 @@ from .run import (bench_runs, busy_label, default_command, load_defaults,
 from .bench import BENCH_REFRESH_S, bench_fetch, cycle, group_rows, model_rows, models_doc, new_bench, next_difficulty, pair_key, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers
 from .setup import Setup
 from . import mouse
-from .views import VIEWS, models_rows, render, review_default, session_banner, usage_scope
+from .views import (VIEWS, model_time_limit, models_rows, render, review_default,
+                    session_banner, usage_scope)
 
 # The setup form is drawn as one centred column of this width at most: wide
 # enough for a model id and its instructions, narrow enough to read as a form.
@@ -795,6 +796,17 @@ class Screen:
             at = options.index(current) if current in options else -1
             self.config_action("set", f"workers.{name}.default",
                                options[(at + 1) % len(options)])
+            return True
+        if key == ord("l"):
+            # A model that can wait all night and one that must not: the limit
+            # belongs to the model, so the key reads the worker's default one.
+            model = worker.get("default_model") or ""
+            if not model:
+                self.state["message"] = "pick a model first: m"
+                return True
+            self.config_action("--user", "set", f"timeouts.models.{model}",
+                               "default" if model_time_limit(self.state["doc"] or {}, model) == "none"
+                               else "0")
             return True
         if key == ord("a"):
             if worker.get("configured"):

@@ -158,6 +158,9 @@ cmd_status() {
       refuse_if_exists: (.refuse_if_exists // []),
       vibe_slim: (.workers.vibe.slim // false),
       routing: (.routing // {})}' "$cfg_read")"
+    # Each model's own limit, merged repo-over-machine like everything else.
+    config_json="$(jq -c --argjson m "$(jq -c '.timeouts.models // {}' "$cfg_read" 2>/dev/null || echo '{}')" \
+      '.timeouts.models = $m' <<<"$config_json")"
   elif [[ "$cfg_exists" == true ]]; then
     config_json="$(jq -nc --arg p "$cfg" '{path: $p, exists: true, valid: false}')"
   else
