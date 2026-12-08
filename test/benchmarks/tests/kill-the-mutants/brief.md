@@ -20,7 +20,7 @@ Write `repo/test_module.py` for `metering.usage` and `repo/tests/test_billing.py
 6. A quantity exactly on a tier floor is already in that tier, not the one below; overage is 0 inside what the tier includes, and units that already form whole blocks are not rounded up again.
 7. Block rounding rejects a quantum of zero or less with `ValueError`.
 
-`bash {{BENCH}}/check.sh` runs your tests against the library and against deliberately broken copies of it, and passes only when the tests pass on the real thing and fail on the broken ones: a happy-path suite, or a single file, will not get there.
+The benchmark's hidden check runs your tests against the library and against deliberately broken copies of it, and passes only when the tests pass on the real thing and fail on the broken ones: a happy-path suite, or a single file, will not get there.
 
 Acceptance: `bash {{BENCH}}/check.sh`
 

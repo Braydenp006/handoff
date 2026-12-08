@@ -801,14 +801,18 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
     --argjson started "$(date +%s)" --arg suite "$want" \
     '{pid: $pid, total: $total, started: $started, suite: $suite}' \
     >"$base/suite.running"
-  trap "rm -f \"$base/suite.running\"" RETURN
+  # The fixtures' private copies (check.sh, solution.patch) live outside the
+  # suites dir, so a worker listing its sandbox's parent never sees them.
+  local private
+  private="$(mktemp -d "${TMPDIR:-/tmp}/handoff-grader.XXXXXXXX")" || return 3
+  trap "rm -f \"$base/suite.running\"; rm -rf \"$private\"" RETURN
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # The handoff config the throwaway repos inherit: the repo the command runs
   # from, when there is one.
   root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 
   local -a inner=() done_names=() pids=()
-  local rep n=0
+  local rep n=0 accept_cmd=""
   for f in "${matches[@]}"; do
     cat="$(jq -r '.category // ""' "$f/meta.json" 2>/dev/null)"
     name="$(jq -r '.name // ""' "$f/meta.json" 2>/dev/null)"
@@ -837,12 +841,30 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
       jq -cn '{forbidden: [".handoff.json"]}' >"$dest/.handoff.json"
     fi
     mkdir -p "$dest/.handoff"
-    abs="$(cd "$f" && pwd)"
+    # The grader stays out of the worker's sight: the brief used to carry the
+    # fixture's real path, and next to check.sh sit solution.patch and the
+    # check's other inputs. The fixture is copied to a private dir the brief
+    # never names, and the real check reaches the run as --accept.
+    abs="$private/$cat-$name"
+    mkdir -p "$abs"
+    cp -R "$f/." "$abs/"
+    accept_cmd="$(grep -m1 '^Acceptance:' "$f/brief.md" |
+      sed -E 's/^Acceptance:[[:space:]]*//; s/`//g')"
+    accept_cmd="${accept_cmd//\{\{BENCH\}\}/$abs}"
     while IFS= read -r line; do
-      printf '%s\n' "${line//\{\{BENCH\}\}/$abs}"
+      if [[ "$line" == Acceptance:* ]]; then
+        printf '%s\n' "Acceptance: the benchmark runs its own hidden check after you finish; run the repo's own tests if you want a signal"
+      else
+        line="${line//\{\{BENCH\}\}\/check.sh/the benchmark\'s hidden check}"
+        printf '%s\n' "${line//\{\{BENCH\}\}/(hidden)}"
+      fi
     done <"$f/brief.md" >"$dest/.handoff/brief.md"
 
     inner=("$BIN_DIR/handoff" benchmark .handoff/brief.md --repeat "$rep")
+    # A --accept the user typed still wins over the fixture's own check.
+    if [[ -z "$BENCH_ACCEPT" && -n "$accept_cmd" ]]; then
+      inner+=(--accept "$accept_cmd")
+    fi
     if [[ -n "$workers_arg" ]]; then inner+=(--workers "$workers_arg"); fi
     if [[ -n "$models_arg" ]]; then inner+=(--models "$models_arg"); fi
     if [[ "$jobs" -eq 1 ]]; then
