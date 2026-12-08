@@ -42,8 +42,9 @@ adapter_args() {
     --dangerously-skip-permissions
     --output-format json
     --json-schema "$SCHEMA"
-    --print-timeout "${ROUND_TIMEOUT}s"
   )
+  # A 0 timeout is no limit: the turn cap bounds the round instead.
+  [[ "${ROUND_TIMEOUT:-0}" -gt 0 ]] && ARGS+=(--print-timeout "${ROUND_TIMEOUT}s")
   [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
   [[ -n "$EFFORT" ]] && ARGS+=(--effort "$EFFORT")
   [[ -n "$conv" ]] && ARGS+=(--conversation "$conv")

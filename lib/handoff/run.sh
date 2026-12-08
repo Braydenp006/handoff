@@ -166,7 +166,13 @@ if [[ "$EFFORT_SET" -eq 0 ]]; then
   EFFORT="$(jq -r --arg w "$WORKER" '.workers[$w].effort // empty' "$CONFIG_READ")"
 fi
 if [[ "$TIMEOUT_SET" -eq 0 ]]; then
-  TIMEOUT="$(cfg '.timeouts.worker')"
+  # A model may carry its own limit, for a local model that is slow but never
+  # stuck; the repo-wide worker timeout is the fallback.
+  TIMEOUT=""
+  if [[ -n "$MODEL" ]]; then
+    TIMEOUT="$(jq -r --arg m "$MODEL" '.timeouts.models[$m] // empty' "$CONFIG_READ")"
+  fi
+  [[ -n "$TIMEOUT" ]] || TIMEOUT="$(cfg '.timeouts.worker')"
   TIMEOUT="${TIMEOUT:-420}"
 fi
 if [[ "$CONTINUE_ROUNDS_SET" -eq 0 ]]; then
@@ -221,9 +227,16 @@ validate_flags() {
   exit 3
 }
 # Each round may use the full worker timeout, so the default total grows with
-# the number of resume rounds instead of starving the first one.
-CONTINUE_BUDGET="${CONTINUE_BUDGET:-$((TIMEOUT * (CONTINUE_ROUNDS + 1)))}"
-[[ "$CONTINUE_BUDGET" =~ ^[0-9]+$ && "$CONTINUE_BUDGET" -ge 1 ]] || {
+# the number of resume rounds instead of starving the first one. A timeout of 0
+# is no limit, so the rounds are bounded only by the turn cap.
+if [[ -z "$CONTINUE_BUDGET" ]]; then
+  if [[ "$TIMEOUT" -eq 0 ]]; then
+    CONTINUE_BUDGET=0
+  else
+    CONTINUE_BUDGET=$((TIMEOUT * (CONTINUE_ROUNDS + 1)))
+  fi
+fi
+[[ "$CONTINUE_BUDGET" =~ ^[0-9]+$ ]] || {
   echo "error: --continue-budget must be a whole number of seconds" >&2
   exit 3
 }
@@ -586,15 +599,20 @@ RESUME_NOTES=()
 CONTINUE_STOPPED=""
 
 while :; do
+  # A budget of 0 is no budget: only the round and turn caps stop the run.
   REMAINING=$((CONTINUE_BUDGET - (SECONDS - BUDGET_START)))
-  if [[ "$ROUND_INDEX" -gt 0 && "$REMAINING" -lt 10 ]]; then
+  if [[ "$CONTINUE_BUDGET" -gt 0 && "$ROUND_INDEX" -gt 0 && "$REMAINING" -lt 10 ]]; then
     CONTINUE_STOPPED="budget"
     break
   fi
   ROUND_INDEX=$((ROUND_INDEX + 1))
   ROUND_TIMEOUT="$TIMEOUT"
-  if [[ "$REMAINING" -lt "$ROUND_TIMEOUT" ]]; then ROUND_TIMEOUT="$REMAINING"; fi
-  [[ "$ROUND_TIMEOUT" -ge 1 ]] || ROUND_TIMEOUT=1
+  if [[ "$CONTINUE_BUDGET" -gt 0 && "$REMAINING" -lt "$ROUND_TIMEOUT" ]]; then
+    ROUND_TIMEOUT="$REMAINING"
+  fi
+  if [[ "$TIMEOUT" -gt 0 ]]; then
+    [[ "$ROUND_TIMEOUT" -ge 1 ]] || ROUND_TIMEOUT=1
+  fi
   ROUND_MAX_TURNS=$((MAX_TURNS * ROUND_INDEX))
   mark_stage worker "$ROUND_INDEX"
   adapter_args "$ROUND_PROMPT" "$ROUND_CONV"
@@ -606,7 +624,9 @@ while :; do
 
   RUN_T0=$SECONDS
   set +e
-  (cd "$WT_PATH" && exec timeout "$((ROUND_TIMEOUT + 60))" "${WORKER_ENV[@]}" "${ARGS[@]}") \
+  # GNU timeout reads 0 as "no limit", which is what a 0 timeout means here.
+  (cd "$WT_PATH" && exec timeout "$((ROUND_TIMEOUT > 0 ? ROUND_TIMEOUT + 60 : 0))" \
+    "${WORKER_ENV[@]}" "${ARGS[@]}") \
     >"$RUN_DIR/$ADAPTER_RAW" 2>"$RUN_DIR/last-run.stderr"
   WORKER_EXIT=$?
   RUN_ELAPSED=$((SECONDS - RUN_T0))
@@ -667,7 +687,7 @@ while :; do
     break
   fi
   REMAINING=$((CONTINUE_BUDGET - (SECONDS - BUDGET_START)))
-  if [[ "$REMAINING" -lt 10 ]]; then
+  if [[ "$CONTINUE_BUDGET" -gt 0 && "$REMAINING" -lt 10 ]]; then
     CONTINUE_STOPPED="budget"
     break
   fi

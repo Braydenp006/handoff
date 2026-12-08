@@ -243,6 +243,16 @@ cmd_config() {
     timeouts.worker)
       write_cfg --argjson v "$(number "$value" timeouts.worker)" '.timeouts.worker = $v'
       ;;
+    timeouts.models.*)
+      # A slow local model needs a limit of its own; 0 means no wall-clock one.
+      local tmodel="${key#timeouts.models.}"
+      [[ -n "$tmodel" ]] || {
+        echo "error: timeouts.models.<model> needs a model id" >&2
+        exit 3
+      }
+      write_cfg --arg m "$tmodel" --argjson v "$(number "$value" "$key")" \
+        '.timeouts.models = ((.timeouts.models // {}) + {($m): $v})'
+      ;;
     timeouts.accept)
       write_cfg --argjson v "$(number "$value" timeouts.accept)" '.timeouts.accept = $v'
       ;;
@@ -621,7 +631,7 @@ cmd_config() {
     *)
       echo "error: unknown key: $key" >&2
       echo "       keys: default_worker, branch_prefix, forbidden, refuse_if_exists," >&2
-      echo "             timeouts.worker, timeouts.accept," >&2
+      echo "             timeouts.worker, timeouts.accept, timeouts.models.<model>," >&2
       echo "             continue.rounds, continue.budget, warnings.files," >&2
       echo "             warnings.cache_read_tokens, preflight.max_lines," >&2
       echo "             preflight.max_read_only, quota.mode, quota.ttl," >&2

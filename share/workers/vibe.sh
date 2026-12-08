@@ -49,8 +49,9 @@ adapter_args() {
     --output json
     --output-dir "$RUN_DIR/vibe-out"
     --max-turns "$ROUND_MAX_TURNS"
-    --time-limit "$ROUND_TIMEOUT"
   )
+  # A 0 timeout is no limit: the turn cap bounds the round instead.
+  [[ "${ROUND_TIMEOUT:-0}" -gt 0 ]] && ARGS+=(--time-limit "$ROUND_TIMEOUT")
   if [[ -n "$conv" ]]; then
     ARGS+=(--resume "$conv")
   else
