@@ -7,11 +7,11 @@ import threading
 import time
 
 from .style import MARKS, PALETTES, S_BAD, S_DIM, S_HEAD, S_OK, S_ON, S_OVER, S_PICK, S_STRONG, S_TIGHT, S_WARN, S_WORSE, clip, plain
-from .core import brief_candidates, handoff, handoff_live, plan, status
+from .core import brief_candidates, handoff, handoff_live, plan, status, stop_sweeps
 from .quota import QUOTA_REFRESH_S
 from .run import (bench_runs, busy_label, default_command, load_defaults,
                   new_defaults, new_run, run_brief, run_is_busy, run_rows, start_core)
-from .bench import BENCH_REFRESH_S, bench_fetch, cycle, group_rows, model_rows, models_doc, new_bench, pair_key, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers
+from .bench import BENCH_REFRESH_S, bench_fetch, cycle, group_rows, model_rows, models_doc, new_bench, next_difficulty, pair_key, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers
 from .setup import Setup
 from . import mouse
 from .views import VIEWS, models_rows, render, review_default, session_banner, usage_scope
@@ -724,7 +724,9 @@ class Screen:
                 self.state["message"] = "no explicit model id to run missing samples for"
                 return True
             jobs = self.state["bench"].get("jobs") or 3
-            dry, err = suite_plan("all", [worker], [model], jobs, missing=True)
+            difficulty = self.state["bench"].get("difficulty") or ""
+            dry, err = suite_plan("all", [worker], [model], jobs, missing=True,
+                                  difficulty=difficulty)
             if dry is None:
                 self.state["message"] = f"plan failed: {err}"[:110]
                 return True
@@ -733,7 +735,7 @@ class Screen:
                 return True
             entry = {"label": row["model"], "worker": worker, "model": model,
                      "argv": suite_argv("all", [worker], [model], jobs,
-                                        missing=True),
+                                        missing=True, difficulty=difficulty),
                      "dry": dry, "run": None, "missing": True}
             self.state["bench"].update(suite="all", workers=[worker],
                                        suite_models=[model], suite_dry=None,
@@ -1071,6 +1073,33 @@ class Screen:
                      suite_error="", marks=[], multi=[])
         self.state["offset"] = 0
 
+    def rebuild_suite_entries(self, bench):
+        """Rebuild every planned entry's argv and dry run from the bench values.
+
+        `j`, `r` and `d` each change one value on the confirmation and nothing
+        else, so one loop serves all three: what the screen shows is exactly
+        what `y` would run.
+        """
+        jobs = bench.get("jobs") or 3
+        repeat = bench.get("repeat") or 3
+        difficulty = bench.get("difficulty") or ""
+        failed = ""
+        for entry in bench.get("multi") or []:
+            missing = entry.get("missing", False)
+            argv = suite_argv(bench.get("suite") or "all",
+                              [entry["worker"]], [entry["model"]], jobs,
+                              missing=missing, repeat=repeat,
+                              difficulty=difficulty)
+            dry, err = suite_plan(bench.get("suite") or "all",
+                                  [entry["worker"]], [entry["model"]],
+                                  jobs, missing=missing, repeat=repeat,
+                                  difficulty=difficulty)
+            entry["argv"] = argv
+            entry["dry"] = dry or []
+            failed = err or failed
+        bench["suite_error"] = failed or ""
+        return jobs, repeat, difficulty
+
     def bench_keys(self, key):
         """A preset or a sweep started from the Run tab: pick, confirm, run."""
         bench = self.state["bench"]
@@ -1190,12 +1219,14 @@ class Screen:
                     chosen = [rows[index].get("pair") or {}]
                 jobs = bench.get("jobs") or 3
                 repeat = bench.get("repeat") or 3
+                difficulty = bench.get("difficulty") or ""
                 multi = []
                 for pair in chosen:
                     worker = pair.get("worker") or ""
                     model = pair.get("model") or ""
                     dry, err = suite_plan(suite, [worker], [model], jobs,
-                                          repeat=repeat)
+                                          repeat=repeat,
+                                          difficulty=difficulty)
                     if dry is None:
                         self.state["message"] = f"plan failed: {err}"[:110]
                         bench["multi"] = []
@@ -1203,7 +1234,8 @@ class Screen:
                     multi.append({"label": pair.get("label") or pair_key(pair),
                                   "worker": worker, "model": model,
                                   "argv": suite_argv(suite, [worker], [model],
-                                                     jobs, repeat=repeat),
+                                                     jobs, repeat=repeat,
+                                                     difficulty=difficulty),
                                   "dry": dry, "run": None})
                 bench.update(suite=suite, workers=[e["worker"] for e in multi],
                              suite_models=[e["model"] for e in multi],
@@ -1218,29 +1250,17 @@ class Screen:
             return False
 
         if stage == "suite_confirm":
-            if key in (ord("j"), ord("r")):
-                jobs = bench.get("jobs") or 3
-                repeat = bench.get("repeat") or 3
+            if key in (ord("j"), ord("r"), ord("d")):
                 if key == ord("j"):
-                    jobs = cycle(jobs, 8)
-                    bench["jobs"] = jobs
+                    bench["jobs"] = cycle(bench.get("jobs") or 3, 8)
+                elif key == ord("r"):
+                    bench["repeat"] = cycle(bench.get("repeat") or 3, 10)
                 else:
-                    repeat = cycle(repeat, 10)
-                    bench["repeat"] = repeat
-                failed = ""
-                for entry in bench.get("multi") or []:
-                    missing = entry.get("missing", False)
-                    argv = suite_argv(bench.get("suite") or "all",
-                                      [entry["worker"]], [entry["model"]], jobs,
-                                      missing=missing, repeat=repeat)
-                    dry, err = suite_plan(bench.get("suite") or "all",
-                                          [entry["worker"]], [entry["model"]],
-                                          jobs, missing=missing, repeat=repeat)
-                    entry["argv"] = argv
-                    entry["dry"] = dry or []
-                    failed = err or failed
-                bench["suite_error"] = failed or ""
-                self.state["message"] = f"jobs {jobs} · repeat {repeat}"
+                    bench["difficulty"] = next_difficulty(
+                        bench.get("difficulty") or "")
+                jobs, repeat, difficulty = self.rebuild_suite_entries(bench)
+                self.state["message"] = (f"jobs {jobs} · repeat {repeat} · "
+                                         f"difficulty {difficulty or 'all'}")
                 return True
             if key == ord("y"):
                 entries = bench.get("multi") or []
@@ -1251,7 +1271,8 @@ class Screen:
                                       bench.get("workers") or [],
                                       bench.get("suite_models") or [],
                                       bench.get("jobs") or 3,
-                                      repeat=bench.get("repeat") or 3)
+                                      repeat=bench.get("repeat") or 3,
+                                      difficulty=bench.get("difficulty") or "")
                     entries = [{"label": " ".join(argv), "argv": argv, "run": None,
                                 "dry": [], "worker": "", "model": ""}]
                     bench["multi"] = entries
@@ -1290,15 +1311,26 @@ class Screen:
                 # process that is still running.
                 if any(slot.get("abort_armed") for slot in runs):
                     failed = ""
+                    last = ""
                     for slot in runs:
                         slot["abort_armed"] = False
                         if slot.get("stage") != "running":
                             continue
+                        # The core stops the sweep and every worker under it; the
+                        # marker is what it knows, so the pid is only the key.
+                        try:
+                            ok, msg = stop_sweeps(slot["proc"].pid)
+                        except (AttributeError, OSError):
+                            ok, msg = False, ""
+                        if ok:
+                            last = msg
+                            continue
+                        failed = msg
                         try:
                             slot["proc"].terminate()
                         except (AttributeError, OSError) as exc:
                             failed = f"could not terminate: {exc}"
-                    self.state["message"] = failed or "sent SIGTERM to the sweep"
+                    self.state["message"] = failed or last or "sent SIGTERM to the sweep"
                 else:
                     for slot in runs:
                         slot["abort_armed"] = True
@@ -1469,6 +1501,8 @@ class Screen:
                 self.state["message"] = ("showing every repo's runs" if wide
                                          else "showing this repo's runs")
                 continue
+            if view == "Overview" and key != ord("x"):
+                self.state["stop_armed"] = False
             if view == "Overview" and key == ord("h"):
                 # A machine setting, written by the core like every other one.
                 on = (self.state.get("doc") or {}).get("session_hint", True)
@@ -1478,6 +1512,22 @@ class Screen:
                                          "not told to delegate" if on else
                                          "handoff on: new Claude sessions plan "
                                          "and delegate")
+                continue
+            if view == "Overview" and key == ord("x"):
+                # A sweep this session did not start is still a sweep: the core
+                # knows every marker, so x stops them all from here.
+                sweeps = (self.state.get("doc") or {}).get("sweeps") or []
+                if not any(sweep.get("state") == "running" for sweep in sweeps):
+                    self.state["message"] = "no sweep is running"
+                    continue
+                if self.state.get("stop_armed"):
+                    self.state["stop_armed"] = False
+                    _ok, msg = stop_sweeps()
+                    self.state["message"] = msg
+                    self.request_load()
+                else:
+                    self.state["stop_armed"] = True
+                    self.state["message"] = "press x again to stop every running sweep"
                 continue
             if view == "Workers" and self.worker_keys(key):
                 continue

@@ -186,14 +186,19 @@ def bench_flow(doc, state=None, width=100):
         for i, entry in enumerate(multi, 1):
             argv_text = f"{i}/{total} handoff " + " ".join(entry.get("argv") or [])
             lines += wrap_line(argv_text, width)
-        # Two keys on this screen pick the counts, so the line says both values
-        # and neither the range nor the key that walks it is left to memory.
+        # Three keys on this screen pick what runs, so the line says every
+        # value; the ranges would push it past 80 columns, so the hints get a
+        # line of their own and the values stay on one.
         jobs = bench.get("jobs") or 3
         rep = ("as needed" if multi and all(e.get("missing") for e in multi)
                else bench.get("repeat") or 3)
+        diff = bench.get("difficulty") or "all"
         lines.append(S_DIM + clip(
             f"    jobs {jobs} {g['dot']} repeat {rep} {g['dot']} "
-            f"j changes jobs (1-8) {g['dot']} r changes repeat (1-10)", width))
+            f"difficulty {diff}", width))
+        lines.append(S_DIM + clip(
+            f"    j changes jobs (1-8) {g['dot']} r changes repeat (1-10) "
+            f"{g['dot']} d changes difficulty", width))
         # The gate is printed before the plans and the plans are clipped: a
         # 28-fixture sweep printed every line of its dry run, which pushed the
         # one line that says this spends quota off the bottom of the screen.
@@ -387,6 +392,8 @@ def sweep_lines(sweeps, width=100):
         with_bar = f"  {suite}  {bar(pct, 20)}{tail}"
         lines.append(S_OK + (with_bar if len(with_bar) <= width
                              else clip(f"  {suite}{tail}", width)))
+    if any(sweep.get("state") == "running" for sweep in sweeps):
+        lines.append(S_DIM + "  x twice stops every running sweep")
     return lines
 
 

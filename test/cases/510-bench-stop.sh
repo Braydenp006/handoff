@@ -113,3 +113,5 @@ fi
 for p in "${LEFTOVER[@]}"; do
   kill -KILL "$p" 2>/dev/null || true
 done
+# The sweep dirs are shared state: a later file (440) asserts no sweep ran.
+rm -rf "$SUITES"/suite-live "$SUITES"/suite-bypid "$SUITES"/suite-other

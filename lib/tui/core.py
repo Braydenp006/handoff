@@ -36,6 +36,20 @@ def handoff_live(*args):
         return 127
 
 
+def stop_sweeps(target=""):
+    """Stop a running sweep (or every one when target is empty); returns (ok, message)."""
+    code, out, err = handoff("benchmark", "stop",
+                             *([str(target)] if target else []), timeout=30)
+    lines = [line.strip() for part in (out, err) for line in part.splitlines()
+             if line.strip()]
+    message = "; ".join(lines)
+    if message.startswith("error: "):
+        message = message[len("error: "):]
+    if not message:
+        message = f"handoff exited {code}"
+    return code == 0, message
+
+
 def status():
     code, out, err = handoff("status", "--json")
     if code != 0 or not out.strip():

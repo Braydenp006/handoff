@@ -71,7 +71,7 @@ def new_bench(initial=""):
         "preset": "all", "pairs": [], "pair_index": 0,
         "models": {}, "suite": "all", "suite_models": [],
         "suite_dry": None, "suite_error": "", "marks": [], "multi": [],
-        "free_only": False, "jobs": 3, "repeat": 3,
+        "free_only": False, "jobs": 3, "repeat": 3, "difficulty": "",
     }
 
 
@@ -202,7 +202,20 @@ def cycle(value, top):
     return value % top + 1 if 1 <= value <= top else 1
 
 
-def suite_argv(suite, workers, models, jobs, missing=False, repeat=None):
+# The order `d` walks: no filter first, then the three difficulties. An empty
+# value is not a difficulty, it is the absence of one — every fixture runs.
+DIFFICULTIES = ["", "easy", "medium", "hard"]
+
+
+def next_difficulty(value):
+    """The next difficulty, wrapping: one key walks all four choices."""
+    if value not in DIFFICULTIES:
+        return ""
+    return DIFFICULTIES[(DIFFICULTIES.index(value) + 1) % len(DIFFICULTIES)]
+
+
+def suite_argv(suite, workers, models, jobs, missing=False, repeat=None,
+               difficulty=""):
     """The command the suite confirmation shows, and the one that runs."""
     argv = ["benchmark", "--suite", suite]
     if workers:
@@ -215,13 +228,18 @@ def suite_argv(suite, workers, models, jobs, missing=False, repeat=None):
         argv += ["--repeat", str(repeat)]
     if missing:
         argv.append("--missing")
+    # `--missing` filters too: the difficulty narrows which fixtures count.
+    if difficulty:
+        argv += ["--difficulty", difficulty]
     return argv + ["--jobs", str(jobs)]
 
 
-def suite_plan(suite, workers, models, jobs, missing=False, repeat=None):
+def suite_plan(suite, workers, models, jobs, missing=False, repeat=None,
+               difficulty=""):
     """The core's own dry run, kept as its output lines: a typo costs nothing."""
     code, out, err = handoff(*suite_argv(suite, workers, models, jobs,
-                                        missing=missing, repeat=repeat),
+                                        missing=missing, repeat=repeat,
+                                        difficulty=difficulty),
                              "--dry-run", timeout=120)
     if code != 0:
         return None, (err.strip() or out.strip() or f"handoff exited {code}")
