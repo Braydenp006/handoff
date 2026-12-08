@@ -52,8 +52,11 @@ Usage: handoff [tui]                 open the management interface (a terminal)
        handoff benchmark show [<id>] [--json]
        handoff benchmark suites [--json]
        handoff benchmark validate [<category|category/name|all>] [--json]
+       handoff benchmark --suite <category|all> [--workers a,b] [--models x,y]
+                      [--repeat N] [--difficulty easy,medium,hard] [--dry-run]
        handoff benchmark try <category/name> [--workers a,b] [--models x,y]
-                      [--repeat N] [--dry-run] [--json]
+                      [--repeat N] [--difficulty easy,medium,hard] [--dry-run] [--json]
+       handoff benchmark stop [<id>|<pid>]  stop a running suite sweep and its workers
        handoff briefs [--json]
        handoff digest
        handoff recommend [--category X] [--json]

@@ -535,6 +535,8 @@ BENCH_BRIEF=""
 BENCH_ACCEPT=""
 BENCH_TIMEOUT=""
 BENCH_ACCEPT_TIMEOUT=""
+# Which fixture difficulties a suite sweep runs: empty means all of them.
+BENCH_DIFFICULTY=""
 
 # The one place that composes a sample's command, so the pre-spend plan check,
 # --dry-run and the sweep can never ask for different things.
@@ -675,6 +677,24 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
       matches+=("$(dirname "$f")")
     done
   fi
+  # --difficulty: keep only the fixtures whose meta.json asks for one of those
+  # difficulties. Every later step (missing, totals, dry run, the sweep) reads
+  # this filtered list, so the plan matches what would run.
+  if [[ -n "${BENCH_DIFFICULTY:-}" ]]; then
+    local -a keep=()
+    local d
+    for f in "${matches[@]}"; do
+      d="$(jq -r '.difficulty // ""' "$f/meta.json" 2>/dev/null)"
+      [[ -n "$d" && ",$BENCH_DIFFICULTY," == *",$d,"* ]] || continue
+      keep+=("$f")
+    done
+    if [[ ${#keep[@]} -eq 0 ]]; then
+      printf 'no %s benchmarks in %s\n' "$BENCH_DIFFICULTY" "$want"
+      return 0
+    fi
+    matches=("${keep[@]}")
+  fi
+
   if [[ ${#matches[@]} -eq 0 ]]; then
     printf 'no benchmark suites in %s\n' "$suites"
     return 0
@@ -748,10 +768,11 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
     if [[ "$json" -eq 1 ]]; then
       printf '%s\n' "$doc"
     else
-      printf '%s' "$doc" | jq -r '
+      printf '%s' "$doc" | jq -r --arg difficulty "${BENCH_DIFFICULTY:-}" '
         "suite \(.suite)   (dry run: nothing is spent)",
         ("  \(.benchmarks | length) benchmark(s), \(.runs) run(s), repeat: \(.repeat)"),
-        "  jobs: \(.jobs)",
+        ("  jobs: \(.jobs)" +
+          (if $difficulty != "" then "  difficulty: \($difficulty)" else "" end)),
         "",
         (.benchmarks[] | "  \(.)")'
     fi
@@ -993,14 +1014,123 @@ bench_validate() { # <all|category|category/name> <json>
   return 0
 }
 
+# Every process below a pid: children, grandchildren, and so on, one per line.
+#
+# A sweep cannot be stopped by signalling its process group. Its samples run
+# under `timeout`, which moves itself into a process group of its own, so a group
+# kill leaves every sample's worker running. The parent→child tree is the honest
+# walk.
+bench_descendants() { # <pid> -> descendant pids, one per line
+  ps -eo pid=,ppid= |
+    awk -v root="$1" '
+      { kids[$2] = kids[$2] " " $1 }
+      END {
+        queue = root
+        while (queue != "") {
+          nextq = ""
+          split(queue, cur, " ")
+          for (i in cur) {
+            n = split(kids[cur[i]], ch, " ")
+            for (j = 1; j <= n; j++) {
+              if (ch[j] == "" || seen[ch[j]]++) continue
+              print ch[j]
+              nextq = nextq " " ch[j]
+            }
+          }
+          queue = nextq
+        }
+      }'
+}
+
+# Stop a running sweep and every process under it.
+#
+#   handoff benchmark stop [<id>|<pid>]
+#
+# A sweep in flight says so with <state>/handoff/suites/<id>/suite.running, and
+# removes it when it returns. A sweep that was killed keeps the file, so the pid
+# in it decides: a marker whose pid is gone, or whose pid is not a benchmark
+# process, is stale and only removed. A live one is stopped from its descendants
+# up, so a sample's worker dies with the sample.
+bench_stop() { # [<id>|<pid>]
+  local target="${1:-}"
+  local dir="${XDG_STATE_HOME:-$HOME/.local/state}/handoff/suites"
+  local marker id pid cmd list p count alive waited live
+  local -a selected=()
+
+  for marker in "$dir"/*/suite.running; do
+    if [[ ! -f "$marker" ]]; then continue; fi
+    id="$(basename "$(dirname "$marker")")"
+    if [[ -z "$target" ]]; then
+      selected+=("$marker")
+    elif [[ "$target" =~ ^[0-9]+$ ]]; then
+      pid="$(jq -r '.pid // 0' "$marker" 2>/dev/null || printf '0')"
+      if [[ "$pid" == "$target" ]]; then selected+=("$marker"); fi
+    else
+      if [[ "$id" == "$target" ]]; then selected+=("$marker"); fi
+    fi
+  done
+
+  if [[ ${#selected[@]} -eq 0 ]]; then
+    if [[ -n "$target" ]]; then
+      printf 'error: no running sweep: %s\n' "$target" >&2
+      return 1
+    fi
+    # The common answer, and not an error: nothing was asked to stop.
+    printf 'no sweep is running\n'
+    return 0
+  fi
+
+  for marker in "${selected[@]}"; do
+    id="$(basename "$(dirname "$marker")")"
+    pid="$(jq -r '.pid // 0' "$marker" 2>/dev/null || printf '0')"
+    live=0
+    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+      cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
+      # Both words as whole arguments: a reused pid that merely mentions one
+      # (an editor on benchmark.sh) is not a sweep.
+      if [[ " $cmd " == *handoff* && " $cmd " == *" benchmark "* ]]; then live=1; fi
+    fi
+    if [[ "$live" -eq 0 ]]; then
+      rm -f "$marker"
+      printf 'stale %s: removed its marker\n' "$id"
+      continue
+    fi
+
+    list="$(bench_descendants "$pid" | tr '\n' ' ')"
+    list="$pid${list:+ $list}"
+    count=0
+    for p in $list; do
+      count=$((count + 1))
+      kill -TERM "$p" 2>/dev/null || true
+    done
+    waited=0
+    while [[ "$waited" -lt 25 ]]; do
+      alive=0
+      for p in $list; do
+        if kill -0 "$p" 2>/dev/null; then alive=1; fi
+      done
+      if [[ "$alive" -eq 0 ]]; then break; fi
+      sleep 0.2
+      waited=$((waited + 1))
+    done
+    for p in $list; do
+      if kill -0 "$p" 2>/dev/null; then kill -KILL "$p" 2>/dev/null || true; fi
+    done
+    rm -f "$marker"
+    printf 'stopped %s (%s process(es))\n' "$id" "$count"
+  done
+  return 0
+}
+
 # benchmark: one brief across several workers and models.
 #
 #   handoff benchmark <brief> [--workers a,b] [--models x,y] [--repeat N]
 #   handoff benchmark list [--json]
 #   handoff benchmark show [<id>] [--json]
 #   handoff benchmark suites [--json]
+#   handoff benchmark stop [<id>|<pid>]
 #   handoff benchmark --suite <category|all> [--workers a,b] [--models x,y]
-#       [--repeat N] [--dry-run]
+#       [--repeat N] [--difficulty easy,medium,hard] [--dry-run]
 #
 # Nothing here decides whether a sample passed: the core's own verdict is the
 # answer, and its exit code is what the sweep reports. A sweep exits 0 when every
@@ -1012,7 +1142,7 @@ cmd_benchmark() {
   local brief="" id="" suite="" repeat_given=0 jobs=1 min=3 missing=0
 
   case "${1:-}" in
-  list | show | suites | validate | try | missing)
+  list | show | suites | validate | try | missing | stop)
     action="$1"
     shift
     ;;
@@ -1069,6 +1199,10 @@ cmd_benchmark() {
       BENCH_TIMEOUT="${2:?--timeout needs seconds}"
       shift 2
       ;;
+    --difficulty)
+      BENCH_DIFFICULTY="${2:?--difficulty needs easy, medium or hard}"
+      shift 2
+      ;;
     --accept-timeout)
       BENCH_ACCEPT_TIMEOUT="${2:?--accept-timeout needs seconds}"
       shift 2
@@ -1091,6 +1225,33 @@ cmd_benchmark() {
       ;;
     esac
   done
+
+  # Stopping a sweep needs neither a repo nor a brief: the argument that would
+  # otherwise be the brief is the sweep's id, or the pid it wrote to its marker.
+  if [[ "$action" == "stop" ]]; then
+    bench_stop "$brief"
+    return $?
+  fi
+
+  # --difficulty is a list of easy, medium or hard: anything else would filter
+  # every fixture out and look like an empty suite.
+  if [[ -n "${BENCH_DIFFICULTY:-}" ]]; then
+    local -a diffs=()
+    local d norm=""
+    IFS=, read -r -a diffs <<<"$BENCH_DIFFICULTY"
+    for d in "${diffs[@]}"; do
+      d="${d//[[:space:]]/}"
+      case "$d" in
+      easy | medium | hard) ;;
+      *)
+        printf 'error: --difficulty takes easy, medium or hard (comma separated)\n' >&2
+        return 3
+        ;;
+      esac
+      norm+="${norm:+,}$d"
+    done
+    BENCH_DIFFICULTY="$norm"
+  fi
 
   [[ "$repeat" =~ ^[1-9][0-9]*$ ]] || {
     printf 'error: --repeat must be a whole number of at least 1\n' >&2

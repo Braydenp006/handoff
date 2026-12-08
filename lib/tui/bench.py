@@ -71,7 +71,7 @@ def new_bench(initial=""):
         "preset": "all", "pairs": [], "pair_index": 0,
         "models": {}, "suite": "all", "suite_models": [],
         "suite_dry": None, "suite_error": "", "marks": [], "multi": [],
-        "free_only": False,
+        "free_only": False, "jobs": 3, "repeat": 3,
     }
 
 
@@ -197,7 +197,12 @@ def group_rows(pairs, opened=None):
     return rows
 
 
-def suite_argv(suite, workers, models, jobs, missing=False):
+def cycle(value, top):
+    """The next value in 1..top, wrapping: one key walks the whole range."""
+    return value % top + 1 if 1 <= value <= top else 1
+
+
+def suite_argv(suite, workers, models, jobs, missing=False, repeat=None):
     """The command the suite confirmation shows, and the one that runs."""
     argv = ["benchmark", "--suite", suite]
     if workers:
@@ -205,15 +210,18 @@ def suite_argv(suite, workers, models, jobs, missing=False):
     picked = [model for model in models or [] if model]
     if picked:
         argv += ["--models", ",".join(picked)]
+    # `--missing` decides its own repeat count, so only a full suite is told.
+    if repeat and not missing:
+        argv += ["--repeat", str(repeat)]
     if missing:
         argv.append("--missing")
     return argv + ["--jobs", str(jobs)]
 
 
-def suite_plan(suite, workers, models, jobs, missing=False):
+def suite_plan(suite, workers, models, jobs, missing=False, repeat=None):
     """The core's own dry run, kept as its output lines: a typo costs nothing."""
     code, out, err = handoff(*suite_argv(suite, workers, models, jobs,
-                                        missing=missing),
+                                        missing=missing, repeat=repeat),
                              "--dry-run", timeout=120)
     if code != 0:
         return None, (err.strip() or out.strip() or f"handoff exited {code}")

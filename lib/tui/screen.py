@@ -11,7 +11,7 @@ from .core import brief_candidates, handoff, handoff_live, plan, status
 from .quota import QUOTA_REFRESH_S
 from .run import (bench_runs, busy_label, default_command, load_defaults,
                   new_defaults, new_run, run_brief, run_is_busy, run_rows, start_core)
-from .bench import BENCH_REFRESH_S, bench_fetch, group_rows, model_rows, models_doc, new_bench, pair_key, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers
+from .bench import BENCH_REFRESH_S, bench_fetch, cycle, group_rows, model_rows, models_doc, new_bench, pair_key, suite_argv, suite_plan, sweep_argv, sweep_plan, sweep_workers
 from .setup import Setup
 from . import mouse
 from .views import VIEWS, models_rows, render, review_default, session_banner, usage_scope
@@ -723,7 +723,8 @@ class Screen:
             if not worker or not model or model == "default":
                 self.state["message"] = "no explicit model id to run missing samples for"
                 return True
-            dry, err = suite_plan("all", [worker], [model], 3, missing=True)
+            jobs = self.state["bench"].get("jobs") or 3
+            dry, err = suite_plan("all", [worker], [model], jobs, missing=True)
             if dry is None:
                 self.state["message"] = f"plan failed: {err}"[:110]
                 return True
@@ -731,8 +732,9 @@ class Screen:
                 self.state["message"] = dry[0]
                 return True
             entry = {"label": row["model"], "worker": worker, "model": model,
-                     "argv": suite_argv("all", [worker], [model], 3, missing=True),
-                     "dry": dry, "run": None}
+                     "argv": suite_argv("all", [worker], [model], jobs,
+                                        missing=True),
+                     "dry": dry, "run": None, "missing": True}
             self.state["bench"].update(suite="all", workers=[worker],
                                        suite_models=[model], suite_dry=None,
                                        suite_error="", multi=[entry], marks=[])
@@ -1186,18 +1188,22 @@ class Screen:
                           if mark in known]
                 if not chosen:
                     chosen = [rows[index].get("pair") or {}]
+                jobs = bench.get("jobs") or 3
+                repeat = bench.get("repeat") or 3
                 multi = []
                 for pair in chosen:
                     worker = pair.get("worker") or ""
                     model = pair.get("model") or ""
-                    dry, err = suite_plan(suite, [worker], [model], 3)
+                    dry, err = suite_plan(suite, [worker], [model], jobs,
+                                          repeat=repeat)
                     if dry is None:
                         self.state["message"] = f"plan failed: {err}"[:110]
                         bench["multi"] = []
                         return True
                     multi.append({"label": pair.get("label") or pair_key(pair),
                                   "worker": worker, "model": model,
-                                  "argv": suite_argv(suite, [worker], [model], 3),
+                                  "argv": suite_argv(suite, [worker], [model],
+                                                     jobs, repeat=repeat),
                                   "dry": dry, "run": None})
                 bench.update(suite=suite, workers=[e["worker"] for e in multi],
                              suite_models=[e["model"] for e in multi],
@@ -1212,6 +1218,30 @@ class Screen:
             return False
 
         if stage == "suite_confirm":
+            if key in (ord("j"), ord("r")):
+                jobs = bench.get("jobs") or 3
+                repeat = bench.get("repeat") or 3
+                if key == ord("j"):
+                    jobs = cycle(jobs, 8)
+                    bench["jobs"] = jobs
+                else:
+                    repeat = cycle(repeat, 10)
+                    bench["repeat"] = repeat
+                failed = ""
+                for entry in bench.get("multi") or []:
+                    missing = entry.get("missing", False)
+                    argv = suite_argv(bench.get("suite") or "all",
+                                      [entry["worker"]], [entry["model"]], jobs,
+                                      missing=missing, repeat=repeat)
+                    dry, err = suite_plan(bench.get("suite") or "all",
+                                          [entry["worker"]], [entry["model"]],
+                                          jobs, missing=missing, repeat=repeat)
+                    entry["argv"] = argv
+                    entry["dry"] = dry or []
+                    failed = err or failed
+                bench["suite_error"] = failed or ""
+                self.state["message"] = f"jobs {jobs} · repeat {repeat}"
+                return True
             if key == ord("y"):
                 entries = bench.get("multi") or []
                 if not entries:
@@ -1219,7 +1249,9 @@ class Screen:
                     # process, so this screen is never a dead end.
                     argv = suite_argv(bench.get("suite") or "all",
                                       bench.get("workers") or [],
-                                      bench.get("suite_models") or [], 3)
+                                      bench.get("suite_models") or [],
+                                      bench.get("jobs") or 3,
+                                      repeat=bench.get("repeat") or 3)
                     entries = [{"label": " ".join(argv), "argv": argv, "run": None,
                                 "dry": [], "worker": "", "model": ""}]
                     bench["multi"] = entries
