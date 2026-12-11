@@ -202,13 +202,13 @@ def cycle(value, top):
     return value % top + 1 if 1 <= value <= top else 1
 
 
-# The order `d` walks: no filter first, then the five difficulties. An empty
+# The order `d` walks: no filter first, then the seven difficulties. An empty
 # value is not a difficulty, it is the absence of one — every fixture runs.
-DIFFICULTIES = ["", "easy", "medium", "hard", "harder", "deadly"]
+DIFFICULTIES = ["", "easy", "medium", "hard", "harder", "deadly", "impossible", "deadliest"]
 
 
 def next_difficulty(value):
-    """The next difficulty, wrapping: one key walks all six choices."""
+    """The next difficulty, wrapping: one key walks all eight choices."""
     if value not in DIFFICULTIES:
         return ""
     return DIFFICULTIES[(DIFFICULTIES.index(value) + 1) % len(DIFFICULTIES)]

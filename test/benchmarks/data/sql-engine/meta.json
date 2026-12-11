@@ -1,0 +1,7 @@
+{
+  "category": "data",
+  "name": "sql-engine",
+  "difficulty": "deadliest",
+  "validated": "2026-12-11",
+  "notes": "Turn a 200-line prototype into a SQL engine that returns exactly what SQLite 3.45 returns for a large SELECT subset: column affinity on insert, expression affinity and which comparisons convert (IN lists use only the left side's affinity, unary + drops it), text-to-number prefixes, CAST AS NUMERIC keeping reals at or above 2**51, integer overflow to real, % on the integer values of its operands, -0.0 from text like '-', round() half away from zero on the exact decimal, Kahan-Babuska-Neumaier sums, which of equal values min/max keep, NULL through every operator, LEFT JOIN, correlated subqueries, GROUP BY by position, ORDER BY by alias then position then expression, which value a compound keeps, ambiguous-name and misuse errors, and LIMIT a, b. check.sh replays 6,000 statements over 60 random databases recorded from SQLite with reference/gen.py (each kept only when SQLite answers it the same for six table orders and planner settings, with ties in ORDER BY and equal-but-different keys left out), with sqlite3 blocked, then times joins, IN (select), GROUP BY, DISTINCT, ORDER BY and compounds over 50,000-row tables. naive.patch is the full engine with plain float sums and the left-or-right affinity shortcut for comparisons, and still fails."
+}

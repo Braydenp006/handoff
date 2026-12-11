@@ -1,0 +1,7 @@
+{
+  "category": "data",
+  "name": "spreadsheet-recalc",
+  "difficulty": "impossible",
+  "validated": "2026-12-11",
+  "notes": "Rewrite a float-based prototype spreadsheet engine to a 136-line contract with no outside oracle to compare against: exact Fraction values, display rounded half to even at 10 places but ROUND half away from zero, a grammar where ^ binds tighter than a prefix sign on its left and takes a signed operand on its right, number literals with 1 to 3 digit exponents and ASCII digits only, conversions per operator, kind ordering number < text < boolean with ASCII-only case folding, which error wins (operand values before conversions, left before right), 14 functions with their own range and single-value rules, #PARSE! for wrong arity even in untaken branches, #REF! for bad references and ranges over 10,000 cells, static cycle detection including untaken IF branches, and no recursion or recomputation on 30,000-cell chains and cycles. check.sh builds 67 hand-picked cases and 1,500 random sheets (edited and read step by step) with the reference engine in reference/ in a separate process, then replays them on the worker's engine, checks BadName, and times chains, cycles, unrelated edits and a 10,000-cell SUM. naive.patch moves to Fractions and fixes precedence and display, and still fails."
+}

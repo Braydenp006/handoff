@@ -860,9 +860,10 @@ def view_planned(doc, state=None, width=100):
         ("harder benches", "partly built: deepseek-v4-1-flash-1017 passes every hard and "
                            "medium sample (108 of 108), so two tiers now sit above hard: five "
                            "harder fixtures (several related bugs under an exact contract) and "
-                           "two deadly ones (a new algorithm with a speed limit); left: running "
-                           "every worker on them, and more deadly fixtures if any worker passes "
-                           "them all.",
+                           "two deadly ones (a new algorithm with a speed limit), and above those "
+                           "two impossible fixtures and a deadliest one (a SQL engine that must "
+                           "match SQLite); Opus passed all of them; left: Sonnet and Haiku on "
+                           "them, every other worker, and an opus killer tier.",
          "recommendations-and-suites.md", "1"),
         ("registry", "a catalogue for workers: where its index lives (a URL, a bundled list, a "
                      "git repo) and how the adapter scripts it hands you are trusted. Until that "

@@ -427,8 +427,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
     }' "$CSV")"
 
   # A suite row is a benchmark fixture, not real work, so a pass there weighs
-  # what the fixture is worth: deadly 8, harder 6, hard 4, medium 2, easy or
-  # unknown 1. A real brief weighs 8. The difficulty comes from the fixture's own meta.json, keyed by
+  # what the fixture is worth: deadliest 12, impossible 10, deadly 8, harder 6, hard 4,
+  # medium 2, easy or unknown 1. A real brief weighs 8. The difficulty comes from the fixture's own meta.json, keyed by
   # `<category>-<name>` because that is what a suite repo is called.
   SUITES_DIR="${HANDOFF_SUITES_DIR:-$(dirname "$0")/../test/benchmarks}"
   difficulty_weights=""
@@ -446,6 +446,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
   picks_tsv="$(awk -F, -v since="$SINCE" -v suites="$SUITES" \
     -v weights="$difficulty_weights" -v std=3 "$AWK_LIB"'
     function fixture_weight(difficulty) {
+      if (difficulty == "deadliest") return 12
+      if (difficulty == "impossible") return 10
       if (difficulty == "deadly") return 8
       if (difficulty == "harder") return 6
       if (difficulty == "hard") return 4

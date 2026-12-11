@@ -1,0 +1,77 @@
+diff --git a/raft.py b/raft.py
+index 8bdf019..a93ccee 100644
+--- a/raft.py
++++ b/raft.py
+@@ -16,9 +16,8 @@ class Node:
+         self.storage = storage
+         self.rng = rng
+         self.role = "follower"
+-        self.voted_for = None
+         self.commit_index = 0
+-        self.votes = []
++        self.votes = set()
+         self.next_index = {}
+         self.match_index = {}
+         self.since_heartbeat = 0
+@@ -46,9 +45,9 @@ class Node:
+         if self.elapsed < self.timeout:
+             return []
+         self.storage.term += 1
+-        self.voted_for = self.id
++        self.storage.voted_for = self.id
+         self.role = "candidate"
+-        self.votes = [self.id]
++        self.votes = {self.id}
+         self._reset_timer()
+         log = self.storage.log
+         last_term = log[-1].term if log else 0
+@@ -67,20 +66,20 @@ class Node:
+         return True
+ 
+     def receive(self, msg):
+-        if isinstance(msg, (RequestVote, Append)) and msg.term > self.term:
++        if msg.term > self.term:
+             self.storage.term = msg.term
+-            self.voted_for = None
++            self.storage.voted_for = None
+             self.role = "follower"
+         if isinstance(msg, RequestVote):
+-            granted = (msg.term == self.term and self.voted_for in (None, msg.src)
++            granted = (msg.term == self.term and self.storage.voted_for in (None, msg.src)
+                        and up_to_date(self.storage.log, msg.last_log_index, msg.last_log_term))
+             if granted:
+-                self.voted_for = msg.src
++                self.storage.voted_for = msg.src
+                 self._reset_timer()
+             return [Vote(self.id, msg.src, self.term, granted)]
+         if isinstance(msg, Vote):
+-            if self.role == "candidate" and msg.granted:
+-                self.votes.append(msg.src)
++            if self.role == "candidate" and msg.granted and msg.term == self.term:
++                self.votes.add(msg.src)
+                 if len(self.votes) >= self._quorum():
+                     self.role = "leader"
+                     n = len(self.storage.log) + 1
+@@ -100,7 +99,7 @@ class Node:
+             self.commit_index = follower_commit(self.commit_index, msg.commit, match)
+             return [AppendReply(self.id, msg.src, self.term, True, match)]
+         if isinstance(msg, AppendReply):
+-            if self.role != "leader":
++            if self.role != "leader" or msg.term != self.term:
+                 return []
+             p = msg.src
+             if msg.success:
+diff --git a/replicate.py b/replicate.py
+index 3b0601f..47c2fde 100644
+--- a/replicate.py
++++ b/replicate.py
+@@ -3,7 +3,8 @@
+ 
+ def up_to_date(log, last_index, last_term):
+     """Whether a candidate's log is at least as up to date as this one."""
+-    return last_index >= len(log)
++    my_term = log[-1].term if log else 0
++    return (last_term, last_index) >= (my_term, len(log))
+ 
+ 
+ def accept_entries(log, prev_index, prev_term, entries):

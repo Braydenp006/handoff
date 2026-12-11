@@ -158,6 +158,21 @@ cases a reference model or Python itself decides, plus a speed requirement the
 start code cannot meet. Both kinds keep the same layout and the same brief size,
 and `--difficulty harder,deadly` runs only them.
 
+Two more sit above those, because a strong model passed every harder and deadly
+fixture. An **impossible** fixture is a rewrite against a long written contract
+with no outside oracle to compare against (a spreadsheet engine with exact
+fractions, a Raft log under random crashes and partitions), checked against a
+reference on thousands of random cases. A **deadliest** fixture is a SQL engine
+in pure Python that must return exactly what SQLite 3.45 returns, value and type,
+on 6,000 recorded random statements, and stay fast on 50,000-row tables; the
+answers were recorded once with `reference/gen.py`, so the check does not depend
+on the SQLite your Python links.
+
+These tiers get more time. A fixture's worker timeout is raised to at least 20
+minutes for harder, 45 for deadly and 60 for impossible and deadliest, and its
+acceptance check to at least 15 minutes. A longer limit the repo already sets is
+kept, 0 (no limit) stays 0, and `--timeout` on the command line still wins.
+
 `benchmark validate` is the check that keeps the fixtures honest, and it asks no
 worker: it copies the fixture's repo to a temp directory, runs `check.sh` (which
 must **fail** — a fixture whose check already passes proves nothing), applies
@@ -180,8 +195,8 @@ the marketplace. The Planned tab says the same in the app.
 ## How `handoff recommend` scores a model
 
 For each category it picks the model with the best **weighted** pass rate. A pass
-on a fixture counts what the fixture is worth (deadly 8, harder 6, hard 4, medium 2,
-easy 1); a pass
+on a fixture counts what the fixture is worth (deadliest 12, impossible 10, deadly 8,
+harder 6, hard 4, medium 2, easy 1); a pass
 on your own brief counts 8. A model needs 3 runs in the category before it can be
 picked, and a category with only one such model is listed as `single` instead.
 

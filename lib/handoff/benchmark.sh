@@ -552,6 +552,38 @@ bench_invoke() { # <repo> <worker> <model or ""> <branch> [extra args...]
   ( cd "$repo" && "$BIN_DIR/handoff" "${args[@]}" )
 }
 
+# The worker time a fixture of each tier gets at least, in seconds. The tiers
+# above hard ask for a rewrite or a new algorithm, and a strong model took about
+# 19 minutes on a deadly fixture, so the repo's everyday worker timeout (420s by
+# default) would stop it before it is wrong or right. Easy to hard keep the
+# repo's own timeout. A limit the repo already sets higher stays higher, and
+# --timeout on the command line still wins over both.
+bench_tier_floor() { # <difficulty> -> seconds, or nothing
+  case "$1" in
+  harder) printf '1200' ;;
+  deadly) printf '2700' ;;
+  impossible | deadliest | opus-killer | opus-killer-2) printf '3600' ;;
+  esac
+}
+
+# Raise a sandbox config's worker timeouts, the repo-wide one and any per-model
+# ones, to the tier's floor. The acceptance check gets 15 minutes at least too:
+# these checks compare thousands of random cases against a reference.
+bench_tier_timeouts() { # <difficulty> <config file>
+  local floor tmp
+  floor="$(bench_tier_floor "$1")"
+  [[ -n "$floor" ]] || return 0
+  tmp="$2.tmp"
+  jq --argjson f "$floor" '
+      # 0 is "no limit", which is already as forgiving as it gets.
+      def atleast($n): if type == "number" and (. == 0 or . >= $n) then . else $n end;
+      .timeouts = ((.timeouts // {})
+        | .worker |= atleast($f)
+        | .accept |= atleast(900)
+        | if (.models | type) == "object" then .models |= map_values(atleast($f)) else . end)' \
+    "$2" >"$tmp" && mv "$tmp" "$2"
+}
+
 # Where the shipped benchmark fixtures live: one dir per category, one per
 # benchmark, each with brief.md, repo/, check.sh and meta.json.
 bench_suites_dir() {
@@ -840,6 +872,8 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
     else
       jq -cn '{forbidden: [".handoff.json"]}' >"$dest/.handoff.json"
     fi
+    bench_tier_timeouts "$(jq -r '.difficulty // ""' "$f/meta.json" 2>/dev/null)" \
+      "$dest/.handoff.json"
     mkdir -p "$dest/.handoff"
     # The grader stays out of the worker's sight: the brief used to carry the
     # fixture's real path, and next to check.sh sit solution.patch and the
@@ -1155,7 +1189,7 @@ bench_stop() { # [<id>|<pid>]
 #   handoff benchmark suites [--json]
 #   handoff benchmark stop [<id>|<pid>]
 #   handoff benchmark --suite <category|all> [--workers a,b] [--models x,y]
-#       [--repeat N] [--difficulty easy,medium,hard,harder,deadly] [--dry-run]
+#       [--repeat N] [--difficulty easy,medium,hard,harder,deadly,impossible,deadliest] [--dry-run]
 #
 # Nothing here decides whether a sample passed: the core's own verdict is the
 # answer, and its exit code is what the sweep reports. A sweep exits 0 when every
@@ -1225,7 +1259,7 @@ cmd_benchmark() {
       shift 2
       ;;
     --difficulty)
-      BENCH_DIFFICULTY="${2:?--difficulty needs easy, medium, hard, harder or deadly}"
+      BENCH_DIFFICULTY="${2:?--difficulty needs easy, medium, hard, harder, deadly, impossible or deadliest}"
       shift 2
       ;;
     --accept-timeout)
@@ -1258,7 +1292,7 @@ cmd_benchmark() {
     return $?
   fi
 
-  # --difficulty is a list of easy, medium, hard, harder or deadly: anything
+  # --difficulty is a list of easy, medium, hard, harder, deadly, impossible or deadliest: anything
   # else would filter every fixture out and look like an empty suite.
   if [[ -n "${BENCH_DIFFICULTY:-}" ]]; then
     local -a diffs=()
@@ -1267,9 +1301,9 @@ cmd_benchmark() {
     for d in "${diffs[@]}"; do
       d="${d//[[:space:]]/}"
       case "$d" in
-      easy | medium | hard | harder | deadly) ;;
+      easy | medium | hard | harder | deadly | impossible | deadliest) ;;
       *)
-        printf 'error: --difficulty takes easy, medium, hard, harder or deadly (comma separated)\n' >&2
+        printf 'error: --difficulty takes easy, medium, hard, harder, deadly, impossible or deadliest (comma separated)\n' >&2
         return 3
         ;;
       esac

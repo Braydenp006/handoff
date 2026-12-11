@@ -1,0 +1,929 @@
+diff --git a/evaluate.py b/evaluate.py
+index d8c7eb4..d5864bd 100644
+--- a/evaluate.py
++++ b/evaluate.py
+@@ -1,95 +1,263 @@
+-"""Working out a formula tree."""
++"""Working out a parsed formula, given the values of the cells it names."""
++
++from fractions import Fraction
+ 
+ from errors import SheetError
+-from numfmt import display, literal_value
++from numfmt import display, literal_value, strip_blanks
++from parser import ARITY, range_cells
++
++EMPTY = None
++_RANGE_VALUE = SheetError("#VALUE!")
++
++
++def is_err(v):
++    return isinstance(v, SheetError)
++
+ 
++def is_num(v):
++    return isinstance(v, Fraction)
+ 
+-def number(v):
++
++def to_number(v):
++    if is_num(v):
++        return v
+     if v is None:
+-        return 0.0
++        return Fraction(0)
+     if isinstance(v, bool):
+-        return float(v)
+-    if isinstance(v, float):
+-        return v
+-    n = literal_value(v)
+-    if n is None:
+-        raise ValueError(v)
+-    return n
++        return Fraction(int(v))
++    q = literal_value(strip_blanks(v))
++    return q if q is not None else SheetError("#VALUE!")
+ 
+ 
+-def text(v):
++def to_text(v):
+     if v is None:
+         return ""
+     if isinstance(v, bool):
+         return "TRUE" if v else "FALSE"
+-    if isinstance(v, float):
++    if is_num(v):
+         return display(v)
+     return v
+ 
+ 
+-def evaluate(node, sheet):
+-    kind = node[0]
+-    if kind == "val":
+-        return node[1]
+-    if kind == "ref":
+-        return sheet.value(node[1])
+-    if kind == "neg":
+-        return -number(evaluate(node[1], sheet))
+-    if kind == "range":
+-        return SheetError("#VALUE!")
+-    if kind == "call":
+-        return call(node[1], node[2], sheet)
+-    op, a, b = node[1], evaluate(node[2], sheet), evaluate(node[3], sheet)
+-    for v in (a, b):
+-        if isinstance(v, SheetError):
+-            return v
+-    try:
++def to_bool(v):
++    if isinstance(v, bool):
++        return v
++    if v is None:
++        return False
++    if is_num(v):
++        return v != 0
++    t = strip_blanks(v).upper()
++    if t == "TRUE":
++        return True
++    if t == "FALSE":
++        return False
++    return SheetError("#VALUE!")
++
++
++def _fold(s):
++    return s.translate(_LOWER)
++
++
++_LOWER = {c: c + 32 for c in range(65, 91)}
++
++
++def _kind(v):
++    if is_num(v):
++        return 0
++    if isinstance(v, bool):
++        return 2
++    return 1
++
++
++def compare(op, a, b):
++    if a is None and b is None:
++        c = 0
++    else:
++        if a is None:
++            a = Fraction(0) if is_num(b) else (False if isinstance(b, bool) else "")
++        if b is None:
++            b = Fraction(0) if is_num(a) else (False if isinstance(a, bool) else "")
++        ka, kb = _kind(a), _kind(b)
++        if ka != kb:
++            c = -1 if ka < kb else 1
++        else:
++            if ka == 1:
++                a, b = _fold(a), _fold(b)
++            c = (a > b) - (a < b)
++    return {"=": c == 0, "<>": c != 0, "<": c < 0, "<=": c <= 0, ">": c > 0, ">=": c >= 0}[op]
++
++
++def power(a, b):
++    if b.denominator != 1 or abs(b) > 1000:
++        return SheetError("#NUM!")
++    if a == 0 and b < 0:
++        return SheetError("#DIV/0!")
++    return a ** int(b)
++
++
++def arith(op, a, b):
++    if op == "+":
++        return a + b
++    if op == "-":
++        return a - b
++    if op == "*":
++        return a * b
++    if op == "/":
++        return SheetError("#DIV/0!") if b == 0 else a / b
++    return power(a, b)
++
++
++class Evaluator:
++    def __init__(self, get):
++        self.get = get  # (col, row) -> value
++
++    def single(self, node):
++        if node[0] == "range":
++            return _RANGE_VALUE
++        return self.eval(node)
++
++    def eval(self, node):
++        kind = node[0]
++        if kind == "val":
++            return node[1]
++        if kind == "ref":
++            return SheetError("#REF!") if node[1] is None else self.get(node[1])
++        if kind == "range":
++            return _RANGE_VALUE
++        if kind == "name":
++            return SheetError("#NAME?")
++        if kind == "paren":
++            return self.single(node[1])
++        if kind in ("neg", "pos"):
++            v = self.eval(node[1])
++            if is_err(v):
++                return v
++            q = to_number(v)
++            if is_err(q):
++                return q
++            return -q if kind == "neg" else q
++        if kind == "bin":
++            return self.binary(node[1], self.eval(node[2]), self.eval(node[3]))
++        if kind == "call":
++            return self.call(node[1], node[2])
++        raise AssertionError(kind)
++
++    def binary(self, op, a, b):
++        if is_err(a):
++            return a
++        if is_err(b):
++            return b
+         if op == "&":
+-            return text(a) + text(b)
++            return to_text(a) + to_text(b)
+         if op in ("=", "<>", "<", "<=", ">", ">="):
+-            x, y = (number(a), number(b)) if not isinstance(a, str) else (a, b)
+-            return {"=": x == y, "<>": x != y, "<": x < y, "<=": x <= y,
+-                    ">": x > y, ">=": x >= y}[op]
+-        x, y = number(a), number(b)
+-        if op == "+":
+-            return x + y
+-        if op == "-":
+-            return x - y
+-        if op == "*":
+-            return x * y
+-        if op == "/":
+-            return x / y
+-        return x ** y
+-    except ZeroDivisionError:
+-        return SheetError("#DIV/0!")
+-    except (ValueError, TypeError):
+-        return SheetError("#VALUE!")
+-
+-
+-def cells(node, sheet):
+-    first, last = node[1], node[2]
+-    out = []
+-    for col in range(ord(first[0]), ord(last[0]) + 1):
+-        for row in range(int(first[1:]), int(last[1:]) + 1):
+-            out.append(sheet.value(chr(col) + str(row)))
+-    return out
+-
+-
+-def call(name, args, sheet):
+-    values = []
+-    for arg in args:
+-        values.extend(cells(arg, sheet) if arg[0] == "range" else [evaluate(arg, sheet)])
+-    for v in values:
+-        if isinstance(v, SheetError):
+-            return v
+-    if name == "SUM":
+-        return sum(number(v) for v in values if not isinstance(v, str))
+-    if name == "COUNT":
+-        return float(sum(1 for v in values if isinstance(v, float)))
+-    if name == "IF":
+-        return values[1] if values[0] else (values[2] if len(values) > 2 else False)
+-    if name == "CONCAT":
+-        return "".join(text(v) for v in values)
+-    if name == "LEN":
+-        return float(len(text(values[0])))
+-    return SheetError("#NAME?")
++            return compare(op, a, b)
++        x = to_number(a)
++        if is_err(x):
++            return x
++        y = to_number(b)
++        if is_err(y):
++            return y
++        return arith(op, x, y)
++
++    def values(self, args):
++        """[(is_range_cell, value)] in order, ranges flattened."""
++        out = []
++        for arg in args:
++            if arg[0] == "range":
++                cells = range_cells(arg[1], arg[2])
++                if cells is None:
++                    out.append((False, SheetError("#REF!")))
++                else:
++                    out.extend((True, self.get(c)) for c in cells)
++            else:
++                out.append((False, self.eval(arg)))
++        return out
++
++    def call(self, name, args):
++        if name not in ARITY:
++            return SheetError("#NAME?")
++        if name == "IF":
++            test = self.single(args[0])
++            if is_err(test):
++                return test
++            b = to_bool(test)
++            if is_err(b):
++                return b
++            if b:
++                return self.single(args[1])
++            return self.single(args[2]) if len(args) == 3 else False
++        if name == "IFERROR":
++            v = self.single(args[0])
++            return self.single(args[1]) if is_err(v) else v
++        if name == "COUNT":
++            return Fraction(sum(1 for _, v in self.values(args) if is_num(v)))
++        single_only = name in ("NOT", "LEN", "ABS", "ROUND")
++        if single_only:
++            vals = [(False, self.single(a)) for a in args]
++        else:
++            vals = self.values(args)
++        for _, v in vals:
++            if is_err(v):
++                return v
++        if name in ("SUM", "AVERAGE", "MIN", "MAX"):
++            nums = []
++            for in_range, v in vals:
++                if in_range:
++                    if is_num(v):
++                        nums.append(v)
++                else:
++                    q = to_number(v)
++                    if is_err(q):
++                        return q
++                    nums.append(q)
++            if name == "SUM":
++                return sum(nums, Fraction(0))
++            if name == "AVERAGE":
++                return SheetError("#DIV/0!") if not nums else sum(nums, Fraction(0)) / len(nums)
++            if not nums:
++                return Fraction(0)
++            return min(nums) if name == "MIN" else max(nums)
++        if name in ("AND", "OR"):
++            bools = []
++            for in_range, v in vals:
++                if in_range:
++                    if isinstance(v, bool):
++                        bools.append(v)
++                    elif is_num(v):
++                        bools.append(v != 0)
++                else:
++                    b = to_bool(v)
++                    if is_err(b):
++                        return b
++                    bools.append(b)
++            if not bools:
++                return SheetError("#VALUE!")
++            return all(bools) if name == "AND" else any(bools)
++        if name == "CONCAT":
++            return "".join(to_text(v) for _, v in vals)
++        if name == "NOT":
++            b = to_bool(vals[0][1])
++            return b if is_err(b) else not b
++        if name == "LEN":
++            return Fraction(len(to_text(vals[0][1])))
++        if name == "ABS":
++            q = to_number(vals[0][1])
++            return q if is_err(q) else abs(q)
++        if name == "ROUND":
++            x = to_number(vals[0][1])
++            if is_err(x):
++                return x
++            p = to_number(vals[1][1])
++            if is_err(p):
++                return p
++            places = int(p)  # toward zero
++            if abs(places) > 10:
++                return SheetError("#NUM!")
++            scale = Fraction(10) ** places
++            y = abs(x) * scale
++            n = int(y)
++            if y - n >= Fraction(1, 2):
++                n += 1
++            r = Fraction(n) / scale
++            return -r if x < 0 else r
++        return SheetError("#NAME?")
+diff --git a/numfmt.py b/numfmt.py
+index feeedf6..effceb9 100644
+--- a/numfmt.py
++++ b/numfmt.py
+@@ -1,19 +1,51 @@
+ """Number literals and how numbers display."""
+ 
+ import re
++from fractions import Fraction
+ 
+-_LITERAL = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
++_LITERAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?\Z")
++_UNSIGNED = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?(?![0-9])")
+ 
+ 
+ def literal_value(text):
+-    """The value of a number literal, or None."""
++    """The exact value of a number literal (sign allowed), or None."""
+     if not _LITERAL.match(text):
+         return None
+-    return float(text)
++    sign = 1
++    if text[0] in "+-":
++        sign = -1 if text[0] == "-" else 1
++        text = text[1:]
++    mant, _, exp = text.replace("E", "e").partition("e")
++    whole, _, frac = mant.partition(".")
++    digits = (whole + frac) or "0"
++    value = Fraction(int(digits), 10 ** len(frac))
++    if exp:
++        e = int(exp)
++        value = value * 10 ** e if e >= 0 else value / 10 ** (-e)
++    return sign * value
+ 
+ 
+-def display(x):
+-    x = round(x, 10)
+-    if x == int(x):
+-        return str(int(x))
+-    return repr(x)
++def scan_unsigned(text, pos):
++    """The end of an unsigned number literal starting at pos, or None."""
++    m = _UNSIGNED.match(text, pos)
++    return m.end() if m else None
++
++
++def strip_blanks(text):
++    return text.strip(" \t")
++
++
++def display(q):
++    """A number's text: exact up to 10 places, else rounded half to even."""
++    scaled = q * 10 ** 10
++    if scaled.denominator == 1:
++        n = scaled.numerator
++    else:
++        n = round(scaled)  # Fraction rounds ties to even
++    if n == 0:
++        return "0"
++    sign = "-" if n < 0 else ""
++    n = abs(n)
++    whole, frac = divmod(n, 10 ** 10)
++    frac_text = ("%010d" % frac).rstrip("0")
++    return sign + str(whole) + ("." + frac_text if frac_text else "")
+diff --git a/parser.py b/parser.py
+index 8614ae8..b8d95fb 100644
+--- a/parser.py
++++ b/parser.py
+@@ -1,105 +1,236 @@
+-"""Formula text to a tree."""
++"""Formula text to a tree. A formula that does not parse raises ParseError."""
+ 
+ import re
+ 
+-_TOKEN = re.compile(r"\s*(?:(\d+\.?\d*(?:[eE][+-]?\d+)?)|(\"[^\"]*\")|([A-Za-z_][A-Za-z0-9_]*)|(<>|<=|>=|[-+*/^&=<>(),:]))")
++from numfmt import literal_value, scan_unsigned
++
++ARITY = {
++    "SUM": (1, None), "AVERAGE": (1, None), "MIN": (1, None), "MAX": (1, None),
++    "COUNT": (1, None), "AND": (1, None), "OR": (1, None), "CONCAT": (1, None),
++    "NOT": (1, 1), "IF": (2, 3), "IFERROR": (2, 2), "LEN": (1, 1), "ABS": (1, 1),
++    "ROUND": (2, 2),
++}
++
++_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
++_REF = re.compile(r"([A-Za-z]+)([0-9]+)\Z")
++_OPS = ["<>", "<=", ">=", "+", "-", "*", "/", "^", "&", "=", "<", ">", "(", ")", ",", ":"]
+ 
+ 
+ class ParseError(Exception):
+     pass
+ 
+ 
++def cell_key(col_letters, row_digits):
++    """(col, row) numbers for a valid reference, else None."""
++    if len(col_letters) > 2 or row_digits[0] == "0" or len(row_digits) > 4:
++        return None
++    col = 0
++    for ch in col_letters.upper():
++        col = col * 26 + (ord(ch) - 64)
++    return (col, int(row_digits))
++
++
+ def tokenize(text):
+-    pos, out = 0, []
+-    text = text.rstrip()
+-    while pos < len(text):
+-        m = _TOKEN.match(text, pos)
+-        if not m:
+-            raise ParseError(text[pos:])
+-        num, string, name, op = m.groups()
+-        if num:
+-            out.append(("num", float(num)))
+-        elif string:
+-            out.append(("str", string[1:-1]))
+-        elif name:
+-            out.append(("name", name))
++    tokens = []
++    i, n = 0, len(text)
++    while i < n:
++        ch = text[i]
++        if ch in " \t":
++            i += 1
++            continue
++        if ch.isascii() and (ch.isdigit() or ch == "."):
++            end = scan_unsigned(text, i)
++            if end is None:
++                raise ParseError("bad number")
++            tokens.append(("num", literal_value(text[i:end])))
++            i = end
++            continue
++        if ch == '"':
++            j = i + 1
++            out = []
++            while True:
++                if j >= n:
++                    raise ParseError("unterminated string")
++                if text[j] == '"':
++                    if j + 1 < n and text[j + 1] == '"':
++                        out.append('"')
++                        j += 2
++                        continue
++                    break
++                out.append(text[j])
++                j += 1
++            tokens.append(("str", "".join(out)))
++            i = j + 1
++            continue
++        m = _NAME.match(text, i)
++        if m:
++            tokens.append(("name", m.group()))
++            i = m.end()
++            continue
++        for op in _OPS:
++            if text.startswith(op, i):
++                tokens.append(("op", op))
++                i += len(op)
++                break
+         else:
+-            out.append(("op", op))
+-        pos = m.end()
+-    out.append(("end", None))
+-    return out
++            raise ParseError("bad character %r" % ch)
++    tokens.append(("end", None))
++    return tokens
+ 
+ 
+-class Parser:
+-    def __init__(self, text):
+-        self.toks = tokenize(text)
++class _Parser:
++    def __init__(self, tokens):
++        self.t = tokens
+         self.i = 0
+ 
+     def peek(self):
+-        return self.toks[self.i]
++        return self.t[self.i]
+ 
+-    def next(self):
++    def take(self):
++        tok = self.t[self.i]
+         self.i += 1
+-        return self.toks[self.i - 1]
++        return tok
++
++    def is_op(self, *ops):
++        kind, val = self.peek()
++        return kind == "op" and val in ops
+ 
+-    def binary(self, ops, sub):
+-        node = sub()
+-        while self.peek() in [("op", o) for o in ops]:
+-            node = ("bin", self.next()[1], node, sub())
++    def expect(self, op):
++        if not self.is_op(op):
++            raise ParseError("expected %s" % op)
++        self.take()
++
++    def formula(self):
++        node = self.compare()
++        if self.peek()[0] != "end":
++            raise ParseError("trailing input")
+         return node
+ 
+-    def expr(self):
+-        return self.binary(["=", "<>", "<", "<=", ">", ">="], self.concat)
++    def compare(self):
++        node = self.concat()
++        while self.is_op("=", "<>", "<", "<=", ">", ">="):
++            op = self.take()[1]
++            node = ("bin", op, node, self.concat())
++        return node
+ 
+     def concat(self):
+-        return self.binary(["&"], self.add)
+-
+-    def add(self):
+-        return self.binary(["+", "-"], self.mul)
++        node = self.additive()
++        while self.is_op("&"):
++            self.take()
++            node = ("bin", "&", node, self.additive())
++        return node
+ 
+-    def mul(self):
+-        return self.binary(["*", "/"], self.pow)
++    def additive(self):
++        node = self.term()
++        while self.is_op("+", "-"):
++            op = self.take()[1]
++            node = ("bin", op, node, self.term())
++        return node
+ 
+-    def pow(self):
+-        return self.binary(["^"], self.unary)
++    def term(self):
++        node = self.unary()
++        while self.is_op("*", "/"):
++            op = self.take()[1]
++            node = ("bin", op, node, self.unary())
++        return node
+ 
+     def unary(self):
+-        if self.peek() == ("op", "-"):
+-            self.next()
+-            return ("neg", self.unary())
+-        return self.atom()
+-
+-    def atom(self):
+-        kind, val = self.next()
+-        if kind in ("num", "str"):
++        if self.is_op("-", "+"):
++            op = self.take()[1]
++            return ("neg" if op == "-" else "pos", self.unary())
++        return self.power()
++
++    def power(self):
++        base = self.primary()
++        if self.is_op("^"):
++            self.take()
++            return ("bin", "^", base, self.unary())
++        return base
++
++    def reference(self, text):
++        m = _REF.match(text)
++        if not m:
++            return None
++        return ("ref", cell_key(m.group(1), m.group(2)))
++
++    def primary(self):
++        kind, val = self.take()
++        if kind == "num":
++            return ("val", val)
++        if kind == "str":
+             return ("val", val)
+-        if (kind, val) == ("op", "("):
+-            node = self.expr()
+-            if self.next() != ("op", ")"):
+-                raise ParseError("missing )")
+-            return node
++        if kind == "op" and val == "(":
++            node = self.compare()
++            self.expect(")")
++            return ("paren", node)
+         if kind == "name":
+-            if self.peek() == ("op", "("):
+-                self.next()
++            if self.is_op("("):
++                self.take()
+                 args = []
+-                while self.peek() != ("op", ")"):
+-                    args.append(self.expr())
+-                    if self.peek() == ("op", ","):
+-                        self.next()
+-                self.next()
+-                return ("call", val.upper(), args)
+-            if self.peek() == ("op", ":"):
+-                self.next()
+-                return ("range", val.upper(), self.next()[1].upper())
++                if not self.is_op(")"):
++                    args.append(self.argument())
++                    while self.is_op(","):
++                        self.take()
++                        args.append(self.argument())
++                self.expect(")")
++                fname = val.upper()
++                if fname in ARITY:
++                    lo, hi = ARITY[fname]
++                    if len(args) < lo or (hi is not None and len(args) > hi):
++                        raise ParseError("wrong number of arguments")
++                return ("call", fname, args)
++            ref = self.reference(val)
++            if ref is not None:
++                if self.is_op(":"):
++                    self.take()
++                    kind2, val2 = self.take()
++                    other = self.reference(val2) if kind2 == "name" else None
++                    if other is None or self.is_op("("):
++                        raise ParseError("bad range")
++                    return ("range", ref[1], other[1])
++                return ref
+             if val.upper() in ("TRUE", "FALSE"):
+                 return ("val", val.upper() == "TRUE")
+-            return ("ref", val.upper())
+-        raise ParseError("unexpected %r" % (val,))
++            return ("name", val)
++        raise ParseError("unexpected token")
++
++    def argument(self):
++        return self.compare()
+ 
+ 
+ def parse(text):
+-    p = Parser(text)
+-    node = p.expr()
+-    if p.peek()[0] != "end":
+-        raise ParseError("trailing input")
+-    return node
++    return _Parser(tokenize(text)).formula()
++
++
++MAX_RANGE = 10000
++
++
++def range_cells(a, b):
++    """The cells of a range, row by row, or None when it is bad."""
++    if a is None or b is None:
++        return None
++    c0, c1 = sorted((a[0], b[0]))
++    r0, r1 = sorted((a[1], b[1]))
++    if (c1 - c0 + 1) * (r1 - r0 + 1) > MAX_RANGE:
++        return None
++    return [(c, r) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)]
++
++
++def dependencies(node, out):
++    kind = node[0]
++    if kind == "ref":
++        if node[1] is not None:
++            out.add(node[1])
++    elif kind == "range":
++        cells = range_cells(node[1], node[2])
++        if cells:
++            out.update(cells)
++    elif kind in ("neg", "pos", "paren"):
++        dependencies(node[1], out)
++    elif kind == "bin":
++        dependencies(node[2], out)
++        dependencies(node[3], out)
++    elif kind == "call":
++        for arg in node[2]:
++            dependencies(arg, out)
++    return out
+diff --git a/sheet.py b/sheet.py
+index 1e32ee0..6d98208 100644
+--- a/sheet.py
++++ b/sheet.py
+@@ -1,47 +1,95 @@
+-"""The sheet: cells and their values."""
++"""The sheet: cells, their contents, and values kept up to date."""
+ 
+ import re
++from fractions import Fraction
+ 
+ from errors import BadName, SheetError
+-from evaluate import evaluate
+-from numfmt import display as number_display, literal_value
+-from parser import ParseError, parse
++from evaluate import Evaluator
++from numfmt import display as number_display, literal_value, strip_blanks
++from parser import ParseError, dependencies, parse, range_cells
+ 
+-_CELL = re.compile(r"[A-Za-z]{1,2}\d+$")
++_CELL = re.compile(r"([A-Za-z]{1,2})([1-9][0-9]{0,3})\Z")
++_PARSE = SheetError("#PARSE!")
++_CYCLE = SheetError("#CYCLE!")
++
++
++def cell_key(name):
++    m = _CELL.match(name) if isinstance(name, str) else None
++    if not m:
++        raise BadName(name)
++    col = 0
++    for ch in m.group(1).upper():
++        col = col * 26 + ord(ch) - 64
++    return (col, int(m.group(2)))
++
++
++class _Cell:
++    __slots__ = ("kind", "data", "deps")
++
++    def __init__(self, kind, data, deps):
++        self.kind = kind  # "const" or "formula"
++        self.data = data  # the value, or the parsed tree (None: #PARSE!)
++        self.deps = deps
+ 
+ 
+ class Sheet:
+     def __init__(self):
+-        self.cells = {}
++        self._cells = {}
++        self._cache = {}
++        self._users = {}  # cell -> cells whose formulas name it
+ 
+-    def set(self, name, content):
+-        if not _CELL.match(name):
+-            raise BadName(name)
+-        self.cells[name.upper()] = content
+-
+-    def value(self, name):
+-        if not _CELL.match(name):
+-            raise BadName(name)
+-        content = self.cells.get(name.upper(), "")
++    def _classify(self, content):
+         if content == "":
+             return None
+-        if content.startswith("="):
++        if content[0] == "=":
+             try:
+                 tree = parse(content[1:])
+             except ParseError:
+-                return SheetError("#PARSE!")
+-            try:
+-                return evaluate(tree, self)
+-            except RecursionError:
+-                return SheetError("#CYCLE!")
+-        if content.startswith("'"):
+-            return content[1:]
+-        n = literal_value(content.strip())
+-        if n is not None:
+-            return n
+-        if content.strip().upper() in ("TRUE", "FALSE"):
+-            return content.strip().upper() == "TRUE"
+-        return content
++                return _Cell("formula", None, frozenset())
++            return _Cell("formula", tree, frozenset(dependencies(tree, set())))
++        if content[0] == "'":
++            return _Cell("const", content[1:], frozenset())
++        stripped = strip_blanks(content)
++        q = literal_value(stripped)
++        if q is not None:
++            return _Cell("const", q, frozenset())
++        if stripped.upper() in ("TRUE", "FALSE"):
++            return _Cell("const", stripped.upper() == "TRUE", frozenset())
++        return _Cell("const", content, frozenset())
++
++    def set(self, name, content):
++        key = cell_key(name)
++        if not isinstance(content, str):
++            raise TypeError("content must be a str")
++        old = self._cells.get(key)
++        if old is not None:
++            for d in old.deps:
++                users = self._users.get(d)
++                if users is not None:
++                    users.discard(key)
++        cell = self._classify(content)
++        if cell is None:
++            self._cells.pop(key, None)
++        else:
++            self._cells[key] = cell
++            for d in cell.deps:
++                self._users.setdefault(d, set()).add(key)
++        self._invalidate(key)
++
++    def _invalidate(self, key):
++        stack = [key]
++        cache = self._cache
++        seen = {key}
++        while stack:
++            k = stack.pop()
++            cache.pop(k, None)
++            for u in self._users.get(k, ()):
++                if u not in seen and u in cache:
++                    seen.add(u)
++                    stack.append(u)
++
++    def value(self, name):
++        return self._value(cell_key(name))
+ 
+     def display(self, name):
+         v = self.value(name)
+@@ -49,8 +97,78 @@ class Sheet:
+             return ""
+         if isinstance(v, bool):
+             return "TRUE" if v else "FALSE"
+-        if isinstance(v, float):
++        if isinstance(v, Fraction):
+             return number_display(v)
+         if isinstance(v, SheetError):
+             return v.code
+         return v
++
++    def _value(self, key):
++        if key in self._cache:
++            return self._cache[key]
++        cell = self._cells.get(key)
++        if cell is None:
++            return None
++        if cell.kind == "const":
++            return cell.data
++        self._resolve(key)
++        return self._cache[key]
++
++    def _pending(self, key):
++        cell = self._cells.get(key)
++        return cell is not None and cell.kind == "formula" and key not in self._cache
++
++    def _resolve(self, root):
++        """Tarjan's SCCs over formula cells not yet worked out, without recursion."""
++        index = {}
++        low = {}
++        on_stack = set()
++        stack = []
++        counter = 0
++        work = [(root, iter(self._cells[root].deps))]
++        index[root] = low[root] = counter
++        counter += 1
++        stack.append(root)
++        on_stack.add(root)
++        while work:
++            node, it = work[-1]
++            advanced = False
++            for dep in it:
++                if not self._pending(dep):
++                    continue
++                if dep not in index:
++                    index[dep] = low[dep] = counter
++                    counter += 1
++                    stack.append(dep)
++                    on_stack.add(dep)
++                    work.append((dep, iter(self._cells[dep].deps)))
++                    advanced = True
++                    break
++                if dep in on_stack:
++                    low[node] = min(low[node], index[dep])
++            if advanced:
++                continue
++            work.pop()
++            if work:
++                parent = work[-1][0]
++                low[parent] = min(low[parent], low[node])
++            if low[node] == index[node]:
++                component = []
++                while True:
++                    w = stack.pop()
++                    on_stack.discard(w)
++                    component.append(w)
++                    if w == node:
++                        break
++                if len(component) > 1 or node in self._cells[node].deps:
++                    for w in component:
++                        self._cache[w] = _CYCLE
++                else:
++                    self._cache[node] = self._compute(node)
++
++    def _compute(self, key):
++        tree = self._cells[key].data
++        if tree is None:
++            return _PARSE
++        v = Evaluator(self._value).single(tree)
++        return Fraction(0) if v is None else v

@@ -48,14 +48,19 @@ merge it yourself.
 
 ## Benchmark results
 
-The suite has 43 fixtures in 16 categories: 20 medium, 16 hard, 5 harder and 2
-deadly. Each is a small repo with a check that decides pass or fail from the code
+The suite has 46 fixtures in 16 categories: 20 medium, 16 hard, 5 harder, 2
+deadly, 2 impossible and 1 deadliest. Each is a small repo with a check that decides pass or fail from the code
 alone, and each model runs every fixture 3 times. A **harder** fixture hides
 several related bugs across a few files under an exact written contract, and its
 check compares hundreds of random inputs with a reference. A **deadly** fixture
 needs a new algorithm, not a fix: a linear-time regex engine that must agree with
 Python's `re`, and cron's next run time across daylight saving changes in ten
-time zones. Results as of 2026-12-07 for the first two tiers (suite samples only,
+time zones. An **impossible** fixture is a rewrite against a long contract with
+no outside oracle: a spreadsheet engine with exact fractions and its own error
+rules, and a Raft log that must stay safe under random crashes and partitions. A
+**deadliest** fixture is a SQL engine in pure Python that must return exactly
+what SQLite 3.45 returns, type for type, on 6,000 recorded random statements,
+and stay fast on 50,000-row tables. Results as of 2026-12-07 for the first two tiers (suite samples only,
 not real briefs):
 
 | Worker:model | Passed | Hard | Medium | Harder | Deadly |
@@ -72,15 +77,21 @@ First samples on the new tiers, 2026-12-11. These ran outside `handoff benchmark
 each fixture was given once to a Claude Code subagent with the same brief and the
 same hidden check, and no worker timeout applied.
 
-| Model | Harder | Deadly |
-| --- | --- | --- |
-| claude-opus-5-5 | 5 / 5 | 2 / 2 |
-| claude-sonnet-5-5 | not run | not run |
-| claude-haiku-5-5 | not run | not run |
+| Model | Harder | Deadly | Impossible | Deadliest |
+| --- | --- | --- | --- | --- |
+| claude-opus-5-5 | 5 / 5 | 2 / 2 | 2 / 2 | 1 / 1 |
+| claude-sonnet-5-5 | not run | not run | not run | not run |
+| claude-haiku-5-5 | not run | not run | not run | not run |
 
-Opus took about 19 minutes on the regex engine, well past the worker's 420 second
-limit, so through `handoff` that sample would most likely have timed out. Its first
-cron sample failed only on upper-case macros, which the fixture's README did not
+Sonnet and Haiku have not run these tiers yet: they need a signed-in `claude` CLI,
+which the machine these samples ran on did not have.
+
+Opus took about 19 minutes on the regex engine, about 6 and 4 minutes on the two
+impossible fixtures, and about 45 minutes on the SQL engine. `handoff benchmark`
+now gives the tiers above hard more time than the worker's everyday 420 seconds:
+20 minutes for harder, 45 for deadly and 60 for impossible and deadliest (a
+longer limit the repo already sets is kept, and `--timeout` still wins), so all
+of these samples would fit. Opus's first cron sample failed only on upper-case macros, which the fixture's README did not
 yet say were allowed; the README now says so, and the rerun passed.
 
 Read it with two caveats. deepseek, haiku and Hydrogen all pass every medium and

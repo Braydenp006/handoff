@@ -1,0 +1,7 @@
+{
+  "category": "bugfix",
+  "name": "raft-under-chaos",
+  "difficulty": "impossible",
+  "validated": "2026-12-11",
+  "notes": "A Raft node that passes its tests on a perfect network and breaks under a real one. The start code keeps voted_for in memory, counts repeated votes, only steps down on a higher term in requests, takes votes and replies from old terms, judges up-to-date logs by length, truncates the log on every append (so a late append erases newer entries), lets a follower commit past what the append vouched for, and lets a leader commit an older term's entry by counting replicas (Raft's figure 8). check.sh runs 1,200 seeded clusters of 3 and 5 nodes with drops, duplicates, delays up to 20 ticks, two and three way partitions, random and leader crashes with restarts from Storage alone, checks election safety, log matching, committed-entry stability and leader completeness after every step, then heals the network and requires a new leader's command committed everywhere within 400 ticks. Planted single bugs in the reference: 7 of 9 are caught (figure 8 included). naive.patch fixes the vote, term and up-to-date bugs and still fails."
+}

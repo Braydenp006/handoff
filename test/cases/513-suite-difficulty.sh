@@ -2,7 +2,7 @@
 # Sourced by test/run.sh after test/lib.sh; see share/tests.md.
 
 # --- --suite --difficulty runs only the fixtures of those difficulties -------
-# Every fixture's meta.json says easy, medium, hard, harder or deadly. --difficulty keeps only
+# Every fixture's meta.json says easy, medium, hard, harder, deadly, impossible or deadliest. --difficulty keeps only
 # the matching ones, and every later step (totals, dry run, the sweep) sees the
 # filtered list; a list that matches nothing is not an error, just nothing to do.
 sd_env() { # <repo> <suites> -> the environment lines for one suite case
@@ -135,7 +135,7 @@ sd_run "$sd_repo5" "$sd_suites" FAKE_MODE=ok "$HANDOFF" \
 sd_rc=$?
 set -e
 if [[ "$sd_rc" -eq 3 ]] &&
-  grep -q 'error: --difficulty takes easy, medium, hard, harder or deadly' "$sd_repo5/out.txt"; then
+  grep -q 'error: --difficulty takes easy, medium, hard, harder, deadly, impossible or deadliest' "$sd_repo5/out.txt"; then
   printf 'ok   %s\n' "benchmark --difficulty extreme exits 3 with the message on stderr"
   PASS=$((PASS + 1))
 else

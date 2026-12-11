@@ -1,0 +1,162 @@
+diff --git a/evaluate.py b/evaluate.py
+index d8c7eb4..8ab1c11 100644
+--- a/evaluate.py
++++ b/evaluate.py
+@@ -1,15 +1,17 @@
+ """Working out a formula tree."""
+ 
++from fractions import Fraction
++
+ from errors import SheetError
+ from numfmt import display, literal_value
+ 
+ 
+ def number(v):
+     if v is None:
+-        return 0.0
++        return Fraction(0)
+     if isinstance(v, bool):
+-        return float(v)
+-    if isinstance(v, float):
++        return Fraction(int(v))
++    if isinstance(v, Fraction):
+         return v
+     n = literal_value(v)
+     if n is None:
+@@ -22,7 +24,7 @@ def text(v):
+         return ""
+     if isinstance(v, bool):
+         return "TRUE" if v else "FALSE"
+-    if isinstance(v, float):
++    if isinstance(v, Fraction):
+         return display(v)
+     return v
+ 
+@@ -59,7 +61,9 @@ def evaluate(node, sheet):
+             return x * y
+         if op == "/":
+             return x / y
+-        return x ** y
++        if y.denominator != 1:
++            return SheetError("#NUM!")
++        return x ** int(y)
+     except ZeroDivisionError:
+         return SheetError("#DIV/0!")
+     except (ValueError, TypeError):
+@@ -83,13 +87,13 @@ def call(name, args, sheet):
+         if isinstance(v, SheetError):
+             return v
+     if name == "SUM":
+-        return sum(number(v) for v in values if not isinstance(v, str))
++        return sum((number(v) for v in values if not isinstance(v, str)), Fraction(0))
+     if name == "COUNT":
+-        return float(sum(1 for v in values if isinstance(v, float)))
++        return Fraction(sum(1 for v in values if isinstance(v, Fraction)))
+     if name == "IF":
+         return values[1] if values[0] else (values[2] if len(values) > 2 else False)
+     if name == "CONCAT":
+         return "".join(text(v) for v in values)
+     if name == "LEN":
+-        return float(len(text(values[0])))
++        return Fraction(len(text(values[0])))
+     return SheetError("#NAME?")
+diff --git a/numfmt.py b/numfmt.py
+index feeedf6..46fe5a5 100644
+--- a/numfmt.py
++++ b/numfmt.py
+@@ -1,6 +1,7 @@
+ """Number literals and how numbers display."""
+ 
+ import re
++from fractions import Fraction
+ 
+ _LITERAL = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
+ 
+@@ -9,11 +10,14 @@ def literal_value(text):
+     """The value of a number literal, or None."""
+     if not _LITERAL.match(text):
+         return None
+-    return float(text)
++    return Fraction(text)
+ 
+ 
+ def display(x):
+-    x = round(x, 10)
+-    if x == int(x):
+-        return str(int(x))
+-    return repr(x)
++    n = round(Fraction(x) * 10 ** 10)
++    if n == 0:
++        return "0"
++    sign = "-" if n < 0 else ""
++    whole, frac = divmod(abs(n), 10 ** 10)
++    frac = ("%010d" % frac).rstrip("0")
++    return sign + str(whole) + ("." + frac if frac else "")
+diff --git a/parser.py b/parser.py
+index 8614ae8..e17b8e6 100644
+--- a/parser.py
++++ b/parser.py
+@@ -1,6 +1,7 @@
+ """Formula text to a tree."""
+ 
+ import re
++from fractions import Fraction
+ 
+ _TOKEN = re.compile(r"\s*(?:(\d+\.?\d*(?:[eE][+-]?\d+)?)|(\"[^\"]*\")|([A-Za-z_][A-Za-z0-9_]*)|(<>|<=|>=|[-+*/^&=<>(),:]))")
+ 
+@@ -18,7 +19,7 @@ def tokenize(text):
+             raise ParseError(text[pos:])
+         num, string, name, op = m.groups()
+         if num:
+-            out.append(("num", float(num)))
++            out.append(("num", Fraction(num)))
+         elif string:
+             out.append(("str", string[1:-1]))
+         elif name:
+@@ -58,16 +59,20 @@ class Parser:
+         return self.binary(["+", "-"], self.mul)
+ 
+     def mul(self):
+-        return self.binary(["*", "/"], self.pow)
+-
+-    def pow(self):
+-        return self.binary(["^"], self.unary)
++        return self.binary(["*", "/"], self.unary)
+ 
+     def unary(self):
+         if self.peek() == ("op", "-"):
+             self.next()
+             return ("neg", self.unary())
+-        return self.atom()
++        return self.pow()
++
++    def pow(self):
++        base = self.atom()
++        if self.peek() == ("op", "^"):
++            self.next()
++            return ("bin", "^", base, self.unary())
++        return base
+ 
+     def atom(self):
+         kind, val = self.next()
+diff --git a/sheet.py b/sheet.py
+index 1e32ee0..a8ed89c 100644
+--- a/sheet.py
++++ b/sheet.py
+@@ -1,6 +1,7 @@
+ """The sheet: cells and their values."""
+ 
+ import re
++from fractions import Fraction
+ 
+ from errors import BadName, SheetError
+ from evaluate import evaluate
+@@ -49,7 +50,7 @@ class Sheet:
+             return ""
+         if isinstance(v, bool):
+             return "TRUE" if v else "FALSE"
+-        if isinstance(v, float):
++        if isinstance(v, Fraction):
+             return number_display(v)
+         if isinstance(v, SheetError):
+             return v.code
