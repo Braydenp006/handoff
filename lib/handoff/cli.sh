@@ -206,6 +206,11 @@ Subcommands:
                         (one that is not running is already done). --timeout S
                         (default 3600) gives up with exit 4. Exit 0 only when
                         every line is PASS, 2 otherwise.
+  trust                 use this repo's .handoff.json as it is now. A config
+                        from a repo whose origin is not yours (trust.owners in
+                        the user config, else github.user, else your gh login)
+                        is asked about on a terminal and refused elsewhere;
+                        HANDOFF_REPO_CONFIG=trust|ignore decides one run.
   config                read or edit .handoff.json (the TUI's worker screen
                         calls this; nothing else writes the config):
                           handoff config                    show it
@@ -428,6 +433,12 @@ if [[ $# -gt 0 ]]; then
     SUBCOMMAND=uninstall
     shift
     cmd_uninstall "$@"
+    exit $?
+    ;;
+  trust)
+    SUBCOMMAND=trust
+    shift
+    cmd_trust "$@"
     exit $?
     ;;
   help | --help | -h)

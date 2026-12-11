@@ -25,6 +25,9 @@ export HANDOFF_QUOTA_MODE=local
 # hide; 485-sandbox.sh turns it on where it is tested.
 export HANDOFF_SANDBOX=off
 unset HANDOFF_SANDBOX_WRITABLE
+# Some cases run from this checkout, whose origin may not be the account this
+# machine is signed in as; 520-unowned-config.sh tests the ownership check.
+export HANDOFF_REPO_CONFIG=trust
 unset HANDOFF_QUOTA_TTL
 
 cleanup() {

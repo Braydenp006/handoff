@@ -68,6 +68,7 @@ trap on_exit EXIT
 main() {
 # The subcommand table exits for every word it recognises, so what follows
 # only runs for a brief: parse the options, refuse early, then run.
+  repo_config_gate "$@"
   dispatch_subcommand "$@"
   parse_options "$@"
   startup

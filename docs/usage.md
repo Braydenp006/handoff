@@ -34,9 +34,13 @@ Options:
 - `--commit` (commit on the handoff branch after a passing acceptance),
   `--dry-run`
 - `--sandbox` (require the bubblewrap sandbox; agy also gets its own
-  `--sandbox`), `--no-sandbox` (run without it), `--dirty-ok` (accepted and ignored; a run no longer needs a
-  clean tree)
+  `--sandbox`), `--no-sandbox` (run without it), `--dirty-ok` (accepted and
+  ignored; a run no longer needs a clean tree)
 - `--json` — one JSON object instead of the prose report
+
+In a repo whose `origin` is not yours, handoff asks before it uses the repo's
+`.handoff.json` (see the README's safety model). `handoff trust` keeps the file
+as it is now; `HANDOFF_REPO_CONFIG=trust` or `=ignore` decides one run.
 
 `handoff status [--json]` prints one object describing the repo (config,
 workers, git, worktrees, usage, diagnostics, setup, currency and how many models

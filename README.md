@@ -109,6 +109,15 @@ through, such as `~/.cargo` for an acceptance command that downloads crates.
 These are read from the environment only, so a repo's `.handoff.json` cannot
 loosen them. The network is not blocked.
 
+A repo's `.handoff.json` can choose the command each worker runs as and the
+file sent to the model, so handoff only uses one it can tell is yours: the
+repo's `origin` belongs to you (`trust.owners` in your user config, else
+`git config github.user`, else the account `gh` is signed in as), or the repo
+has no origin. Anyone else's asks first on a terminal (yes for this exact file,
+always for that owner, or no and run on your own settings), and stops a
+non-interactive run with what to rerun: `handoff trust` to keep this file, or
+`HANDOFF_REPO_CONFIG=trust|ignore` for one run. A changed file asks again.
+
 Whether or not the sandbox ran, the harness hashes `share/`, the repo's git
 hooks and config and the worktree's `.git` file before and after each run, and a
 change to any of them fails the run with exit 4. It also warns when files in

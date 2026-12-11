@@ -25,6 +25,16 @@ USER_KEYS='["default_worker","workers","routing","timeouts","continue","warnings
 # doctor reports that instead.
 effective_config() { # <repo config path>
   local repo_cfg="${1:-}"
+  # A repo file the user chose not to use: their own settings, plus the repo's
+  # forbidden paths and refuse_if_exists, which can only make a run stricter.
+  if [[ "${HANDOFF_REPO_CONFIG:-}" == ignore && -f "$repo_cfg" ]]; then
+    jq -s --argjson keys "$USER_KEYS" '
+      (.[0] // {} | with_entries(select(.key as $k | $keys | index($k))))
+      + ((.[1] // {}) | with_entries(select(.key == "forbidden" or .key == "refuse_if_exists")))' \
+      <(if [[ -f "$USER_CONFIG" ]]; then cat "$USER_CONFIG"; else printf '{}'; fi) "$repo_cfg" 2>/dev/null && return 0
+    printf '{}\n'
+    return 0
+  fi
   if [[ -f "$repo_cfg" && -f "$USER_CONFIG" ]]; then
     jq -s --argjson keys "$USER_KEYS" '
       (.[0] // {} | with_entries(select(.key as $k | $keys | index($k)))) as $user
@@ -56,6 +66,177 @@ cfg_merged() { # <repo config path> -> path to the merged view
 }
 
 cfg() { jq -r "$1 // empty" "$CONFIG_READ"; }
+
+# --- whose config is this -----------------------------------------------------
+# A repo's .handoff.json chooses the command each worker runs as and the file
+# sent to the model as the worker card, so a config from someone else's repo is
+# not used until the user says so. Yours (origin owned by you, or no origin at
+# all) is used as before, on any machine. Who "you" are: trust.owners in the
+# user config, else `git config github.user`, else the login `gh` is signed in
+# as. A yes to someone else's file is remembered by its hash, so an edit to it
+# (a pull, say) asks again.
+TRUST_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/handoff/trusted-configs"
+
+repo_origin_owner() { # <repo> -> host/owner of origin, or nothing
+  local url host rest
+  url="$(git -C "$1" remote get-url origin 2>/dev/null)" || return 0
+  url="${url%/}"
+  case "$url" in
+  *://*)
+    url="${url#*://}"
+    url="${url#*@}"
+    host="${url%%/*}"
+    rest="${url#*/}"
+    ;;
+  *@*:*)
+    url="${url#*@}"
+    host="${url%%:*}"
+    rest="${url#*:}"
+    ;;
+  *) return 0 ;; # a path on this disk
+  esac
+  [[ "$rest" == */* ]] || return 0
+  printf '%s/%s\n' "${host%%:*}" "${rest%%/*}" | tr '[:upper:]' '[:lower:]'
+}
+
+my_owner_names() { # one name per line, lower case: host/owner or a bare owner
+  local login
+  if [[ -f "$USER_CONFIG" ]] &&
+    jq -e '.trust.owners | type == "array" and length > 0' "$USER_CONFIG" >/dev/null 2>&1; then
+    jq -r '.trust.owners[] | strings' "$USER_CONFIG" | tr '[:upper:]' '[:lower:]'
+    return 0
+  fi
+  login="$(git config --get github.user 2>/dev/null || true)"
+  if [[ -z "$login" ]] && command -v gh >/dev/null 2>&1; then
+    login="$(timeout 5 gh api user --jq .login 2>/dev/null || true)"
+    [[ -n "$login" ]] && login="github.com/$login"
+  fi
+  [[ -n "$login" ]] && printf '%s\n' "$login" | tr '[:upper:]' '[:lower:]'
+  return 0
+}
+
+owner_is_mine() { # <host/owner>
+  local name
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    if [[ "$name" == */* ]]; then
+      [[ "$name" == "$1" ]] && return 0
+    else
+      [[ "$name" == "${1#*/}" ]] && return 0
+    fi
+  done < <(my_owner_names)
+  return 1
+}
+
+config_hash() { sha256sum "$1" | awk '{print $1}'; }
+
+trust_config_file() { # <config path> <label>
+  mkdir -p "$(dirname "$TRUST_FILE")"
+  printf '%s %s\n' "$(config_hash "$1")" "$2" >>"$TRUST_FILE"
+}
+
+trust_owner() { # <host/owner>
+  local tmp
+  mkdir -p "$(dirname "$USER_CONFIG")"
+  tmp="$(mktemp)"
+  { if [[ -f "$USER_CONFIG" ]]; then cat "$USER_CONFIG"; else printf '{}'; fi; } |
+    jq --arg o "$1" '.trust.owners = ((.trust.owners // []) + [$o] | unique)' >"$tmp" &&
+    mv "$tmp" "$USER_CONFIG"
+}
+
+# repo_config_gate <args>: settles HANDOFF_REPO_CONFIG (trust or ignore) for
+# this process and every handoff it starts. Commands that only read or write
+# config and history pass through; everything else is gated.
+repo_config_gate() {
+  local root cfgf owner ans
+  case "${HANDOFF_REPO_CONFIG:-}" in
+  trust | ignore)
+    export HANDOFF_REPO_CONFIG
+    return 0
+    ;;
+  "") ;;
+  *)
+    echo "error: HANDOFF_REPO_CONFIG must be trust or ignore (got $HANDOFF_REPO_CONFIG)" >&2
+    exit 3
+    ;;
+  esac
+  case "${1:-}" in
+  config | init | trust | help | -h | --help | update | uninstall | report | status | prices | currency | \
+    mark | wait | digest | merge | prune | briefs) return 0 ;;
+  esac
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
+  cfgf="$root/.handoff.json"
+  [[ -f "$cfgf" ]] || return 0
+  owner="$(repo_origin_owner "$root")"
+  if [[ -z "$owner" ]] || owner_is_mine "$owner" ||
+    grep -qs "^$(config_hash "$cfgf") " "$TRUST_FILE"; then
+    export HANDOFF_REPO_CONFIG=trust
+    return 0
+  fi
+  if [[ -t 0 && -t 2 ]]; then
+    cat >&2 <<EOF
+This repo's .handoff.json is from $owner, not from you. Its settings choose
+which command runs as each worker and which file is sent to the model.
+Use this repo's handoff settings?
+  y  yes, and remember this exact file (an edit to it asks again)
+  a  always: $owner is me, or someone I trust
+  n  no, use only my own settings (default)
+EOF
+    printf '> ' >&2
+    read -r ans || ans=""
+    case "$ans" in
+    y | Y | yes)
+      trust_config_file "$cfgf" "$owner"
+      export HANDOFF_REPO_CONFIG=trust
+      ;;
+    a | A | always)
+      trust_owner "$owner"
+      export HANDOFF_REPO_CONFIG=trust
+      ;;
+    *)
+      echo "using only your own settings for this run" >&2
+      export HANDOFF_REPO_CONFIG=ignore
+      ;;
+    esac
+    return 0
+  fi
+  cat >&2 <<EOF
+error: this repo's .handoff.json is from $owner, not from you, and it can choose
+the command each worker runs as and the file sent to the model. Ask the user
+whether to use it, then rerun:
+  yes, remember this file:  handoff trust
+  yes, this run only:       HANDOFF_REPO_CONFIG=trust handoff ...
+  no, use my own settings:  HANDOFF_REPO_CONFIG=ignore handoff ...
+EOF
+  exit 3
+}
+
+# trust: remember the current .handoff.json as one the user chose to use.
+cmd_trust() {
+  local root cfgf
+  case "${1:-}" in
+  -h | --help)
+    echo "usage: handoff trust   use this repo's .handoff.json as it is now, from now on"
+    return 0
+    ;;
+  "") ;;
+  *)
+    echo "error: trust takes no arguments (got: $1)" >&2
+    return 3
+    ;;
+  esac
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+    echo "error: not inside a git repository" >&2
+    return 3
+  }
+  cfgf="$root/.handoff.json"
+  [[ -f "$cfgf" ]] || {
+    echo "error: $cfgf is missing" >&2
+    return 3
+  }
+  trust_config_file "$cfgf" "$(repo_origin_owner "$root")"
+  echo "trusted $cfgf as it is now; an edit to it asks again"
+}
 
 # config: the only writer of .handoff.json. The TUI offers worker management, so
 # the writes have to live here — an interface that edits the config itself is a
