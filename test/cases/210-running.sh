@@ -29,7 +29,7 @@ if jq -e '(.running | length) == 1
   grep -qF 'fake-model' <<<"$live_out" &&
   grep -qF 'worker 2' <<<"$live_out" &&
   grep -qF 'RUNNING' <<<"$live_narrow" &&
-  [[ "$(printf '%s\n' "$live_narrow" | awk 'length > 40 { n++ } END { print n + 0 }')" == "0" ]]; then
+  [[ -z "$(printf '%s\n' "$live_narrow" | over_width 40)" ]]; then
   printf 'ok   %s\n' "a live run is listed, with the stage and round it is on"
   PASS=$((PASS + 1))
 else

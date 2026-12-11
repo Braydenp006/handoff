@@ -11,9 +11,16 @@ json_lines() {
     printf '[]'
   fi
 }
+# A forbidden entry covers that exact path and, as a folder, everything under it.
+# It is matched by whole path parts: "secret" covers secret and secret/key, never
+# secretary.txt.
 is_forbidden() {
-  local f="$1" p
-  for p in "${FORBIDDEN[@]}"; do [[ "$f" == "$p"* ]] && return 0; done
+  local f="${1#./}" p
+  for p in "${FORBIDDEN[@]}"; do
+    p="${p#./}"; p="${p%/}"
+    [[ -z "$p" ]] && continue
+    [[ "$f" == "$p" || "$f" == "$p/"* ]] && return 0
+  done
   return 1
 }
 
@@ -68,7 +75,24 @@ sandbox_args() {
   for p in "${extra[@]+"${extra[@]}"}"; do
     if [[ -n "$p" && -e "$p" ]]; then SANDBOX_ARGS+=(--bind "$p" "$p"); fi
   done
+  # A benchmark's hidden check: the worker never sees it, and the acceptance
+  # command may read it but not change it.
+  if [[ -n "${HANDOFF_GRADER_DIR:-}" && -d "$HANDOFF_GRADER_DIR" ]]; then
+    if [[ "$kind" == worker ]]; then
+      SANDBOX_ARGS+=(--tmpfs "$HANDOFF_GRADER_DIR")
+    else
+      SANDBOX_ARGS+=(--ro-bind "$HANDOFF_GRADER_DIR" "$HANDOFF_GRADER_DIR")
+    fi
+  fi
   SANDBOX_ARGS+=(--setenv TMPDIR /tmp --)
+}
+# grader_hash: every file of a benchmark's hidden check, so a change made while
+# the worker or its code ran is caught. Bytecode a check leaves behind is not a
+# change.
+grader_hash() { # <dir>
+  (cd "$1" 2>/dev/null &&
+    find . -type f ! -name '*.pyc' ! -path '*/__pycache__/*' -print0 |
+    LC_ALL=C sort -z | xargs -0 -r sha256sum) | sha256sum | awk '{print $1}'
 }
 # git_guard_hash: the repo's git hooks and config, and the worktree's .git
 # pointer. None of them is in a diff, and a change to any of them runs code the

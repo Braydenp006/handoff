@@ -30,6 +30,25 @@ unset HANDOFF_SANDBOX_WRITABLE
 export HANDOFF_REPO_CONFIG=trust
 unset HANDOFF_QUOTA_TTL
 
+# Lines of stdin wider than $1 columns, each as "<width>: <line>"; nothing when
+# every line fits. Characters are counted, not bytes, so a box-drawing rule is one
+# column whatever awk this machine has (mawk counts bytes).
+over_width() {
+  python3 -I -c '
+import sys
+w = int(sys.argv[1])
+for line in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
+    if len(line) > w:
+        print(f"{len(line)}: {line}")' "$1"
+}
+
+# The widest line of stdin, in characters.
+max_width() {
+  python3 -I -c '
+import sys
+print(max([len(l) for l in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n")] + [0]))'
+}
+
 cleanup() {
   local d
   for d in "${TMPDIRS[@]}"; do rm -rf "$d"; done

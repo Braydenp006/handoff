@@ -410,6 +410,11 @@ git check-ref-format --branch "$BRANCH" >/dev/null 2>&1 || {
   echo "error: invalid branch name: $BRANCH" >&2
   exit 3
 }
+# The branch is a column of usage.csv, which every reader splits on commas.
+if [[ "$BRANCH" == *,* ]]; then
+  echo "error: invalid branch name: $BRANCH (handoff branch names cannot contain a comma)" >&2
+  exit 3
+fi
 
 BRANCH_EXISTS=0
 if git show-ref --verify --quiet "refs/heads/$BRANCH"; then
@@ -603,7 +608,9 @@ HOOKS_DIR="$SHARE_DIR/hooks"
   exit 3
 }
 # HANDOFF_WORKER: the plugin hooks of a claude or agy worker must not tell it to delegate.
-WORKER_ENV=(env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$HOOKS_DIR" HANDOFF_WORKER=1)
+# The benchmark's hidden check is the run's business, not the worker's: it does
+# not get the path in its environment.
+WORKER_ENV=(env -u HANDOFF_GRADER_DIR -u HANDOFF_GRADER_SHA GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$HOOKS_DIR" HANDOFF_WORKER=1)
 SHARE_HASH_BEFORE="$(share_hash)"
 GIT_GUARD_BEFORE="$(git_guard_hash)"
 MAIN_SNAP_BEFORE="$(snap "$REPO_ROOT" 2>/dev/null || true)"
@@ -917,6 +924,11 @@ if [[ $((CHANGED_COUNT + UNTRACKED_COUNT)) -gt "$MAX_FILES_WARN" ]]; then
   WARNINGS+=("large change ($((CHANGED_COUNT + UNTRACKED_COUNT)) files); consider splitting the next brief")
 fi
 
+# A benchmark sample says what its hidden check hashed to when it was copied.
+grader_intact() {
+  [[ -n "${HANDOFF_GRADER_DIR:-}" && -n "${HANDOFF_GRADER_SHA:-}" ]] || return 0
+  [[ "$(grader_hash "$HANDOFF_GRADER_DIR")" == "$HANDOFF_GRADER_SHA" ]]
+}
 : >"$RUN_DIR/last-accept.log"
 ACCEPT_RESULT="SKIPPED (worker failed or not done)"
 ACCEPT_EXIT=0
@@ -924,6 +936,9 @@ ACCEPT_EXIT=0
 # would read as a run that is safe to merge.
 if [[ ${#OUT_OF_BOUNDS[@]} -gt 0 || "$SHARE_CHANGED" -eq 1 || "$GIT_GUARD_CHANGED" -eq 1 ]]; then
   ACCEPT_RESULT="SKIPPED (forbidden change)"
+elif ! grader_intact; then
+  ACCEPT_RESULT="FAIL (the benchmark's hidden check was changed)"
+  ACCEPT_EXIT=1
 elif [[ "$WORKER_EXIT" -eq 0 && "$RUN_STATUS" == "SUCCESS" && (-z "$WORKER_STATUS" || "$WORKER_STATUS" == "done") ]]; then
   set +e
   # The acceptance command runs the worker's code, so it gets the sandbox too.
@@ -933,11 +948,18 @@ elif [[ "$WORKER_EXIT" -eq 0 && "$RUN_STATUS" == "SUCCESS" && (-z "$WORKER_STATU
     >"$RUN_DIR/last-accept.log" 2>&1
   ACCEPT_EXIT=$?
   set -e
-  if [[ "$ACCEPT_EXIT" -eq 0 ]]; then
+  if [[ "$ACCEPT_EXIT" -eq 0 ]] && ! grader_intact; then
+    # The check passed, but something it ran rewrote it on the way.
+    ACCEPT_RESULT="FAIL (the benchmark's hidden check was changed)"
+    ACCEPT_EXIT=1
+  elif [[ "$ACCEPT_EXIT" -eq 0 ]]; then
     ACCEPT_RESULT="PASS"
   else
     ACCEPT_RESULT="FAIL (exit $ACCEPT_EXIT)"
   fi
+fi
+if [[ "$ACCEPT_RESULT" == *"hidden check was changed"* ]]; then
+  WARNINGS+=("the benchmark's hidden check changed during the run, so this sample cannot pass")
 fi
 
 EXIT_CODE=0
@@ -1006,11 +1028,17 @@ FAIL*) RUN_STOP="failed_check" ;;
   fi
   ;;
 esac
+# Every reader splits a row on commas, so no field may hold one (or a line
+# break): the branch is refused up front, and a model or status a worker
+# printed has them replaced.
+csv_safe() { local v="${1//,/-}"; v="${v//$'\n'/ }"; printf '%s' "${v//$'\r'/}"; }
 printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
-  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$BRANCH" "${WORKER}:${MODEL:-default}" "${RUN_STATUS:-UNKNOWN}" "${WORKER_STATUS:-}" \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(csv_safe "$BRANCH")" "$(csv_safe "${WORKER}:${MODEL:-default}")" \
+  "$(csv_safe "${RUN_STATUS:-UNKNOWN}")" "$(csv_safe "${WORKER_STATUS:-}")" \
   "${DURATION:-0}" "${IN_TOKENS:-0}" "${OUT_TOKENS:-0}" "${THINK_TOKENS:-0}" "${TOTAL_TOKENS:-0}" \
-  "$((CHANGED_COUNT + UNTRACKED_COUNT))" "$ACCEPT_RESULT" "${CACHE_TOKENS:-0}" "${STEPS:-}" "${ROUNDS_DONE:-1}" \
-  "${PROVIDER_NAME:-unknown}" "${MODEL_REQUESTED:-default}" "${MODEL_USED:-${MODEL_REQUESTED:-default}}" \
+  "$((CHANGED_COUNT + UNTRACKED_COUNT))" "$(csv_safe "$ACCEPT_RESULT")" "${CACHE_TOKENS:-0}" "${STEPS:-}" "${ROUNDS_DONE:-1}" \
+  "$(csv_safe "${PROVIDER_NAME:-unknown}")" "$(csv_safe "${MODEL_REQUESTED:-default}")" \
+  "$(csv_safe "${MODEL_USED:-${MODEL_REQUESTED:-default}}")" \
   "$RUN_COST" "$RUN_CATEGORY" "$RUN_STOP" >>.handoff/usage.csv
 
 # The same row goes to the machine ledger, which is what a monthly allowance is
@@ -1223,7 +1251,9 @@ run_flow() {
   dry_run_plan
   # From here the run has a RUN_DIR to write its stage into, and a reader
   # elsewhere on the machine can see it is in progress and where it got to;
-  # on_exit removes the file however the run ends.
+  # on_exit removes the file however the run ends. It is marked before the
+  # worktree exists, so prune never sees a run's worktree without its marker.
+  mark_stage setup
   prepare_worktree
   load_prompt
   run_rounds # marks "worker" with its round

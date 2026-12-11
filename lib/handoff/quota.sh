@@ -75,9 +75,9 @@ quota_hook() { # <file> <hook> <seconds>
 
 # One worker's entry, in its own subshell so that one slow probe cannot hold the
 # rest of the table back. It writes a quota object (possibly only a reason).
-quota_worker() { # <name> <adapter file> <out file>
-  local name="$1" file="$2" out="$3"
-  local entry="" raw="" rc=0 at="" epoch="" source="" note="" local_raw=""
+quota_worker() { # <name> <adapter file> <out file> [why not probed]
+  local name="$1" file="$2" out="$3" skip="${4:-}"
+  local entry="" raw="" rc=0 at="" epoch="" source="" note="" local_raw="" probe_failed=0
 
   # --cached shows any cached entry, whatever its ttl: the entry still carries its own
   # observed_at, so an old reading is shown as old rather than hidden.
@@ -97,7 +97,7 @@ quota_worker() { # <name> <adapter file> <out file>
     fi
   fi
 
-  if [[ "$QuotaLive" -eq 1 ]]; then
+  if [[ "$QuotaLive" -eq 1 && -z "$skip" ]]; then
     # One call, both streams. Asking a second time only for the message would send
     # two requests per failure - the hammering this command exists to avoid.
     local pout perr
@@ -121,6 +121,7 @@ quota_worker() { # <name> <adapter file> <out file>
       else
         # Keep what the probe said, so a 401 reads as a 401 and a 429 as a 429.
         [[ -n "$note" ]] || note="the live probe failed"
+        probe_failed=1
       fi
     fi
   fi
@@ -160,6 +161,13 @@ quota_worker() { # <name> <adapter file> <out file>
     fi
   fi
 
+  # Asked for live readings, but this worker was not probed: when the disk had
+  # nothing either, saying why is the useful sentence.
+  if [[ "$QuotaLive" -eq 1 && -n "$skip" ]] &&
+    [[ "$(printf '%s' "$entry" | jq -r '(.windows // []) | length' 2>/dev/null || printf 0)" -eq 0 ]]; then
+    entry="$(printf '%s' "$entry" | jq -c --arg r "$skip" '.reason = $r')"
+  fi
+
   # A probe that failed for a passing reason (throttled, a server error, the
   # network) says nothing about the account, so the last good reading is still
   # the truth: keep it, with its own observed_at so its real age shows. A probe
@@ -195,11 +203,21 @@ quota_worker() { # <name> <adapter file> <out file>
   at="$(printf '%s' "$entry" | jq -r '.observed_at // empty')"
   epoch=""
   [[ -n "$at" ]] && epoch="$(date -u -d "$at" +%s 2>/dev/null || true)"
-  # A 429 (or any refusal) is the provider asking for quiet: remember it for five
-  # minutes, so a repaint cannot turn a throttle into a hammer.
-  local cool=""
-  if [[ -n "$note" ]] && grep -qiE '429|rate.?limit|too many requests' <<<"$note"; then
-    cool="300"
+  # A probe that failed is not asked again on every repaint: five minutes after
+  # the first failure, doubling each time it fails again, up to an hour. A 429
+  # is the provider asking for quiet, and a 401 or a missing key will not fix
+  # itself in 15 seconds either. --refresh still asks at once.
+  local cool="" fails=0
+  if [[ "$probe_failed" -eq 1 ]]; then
+    if [[ -f "$QuotaCache" ]]; then
+      fails="$(jq -r --arg w "$name" '.workers[$w].probe_failures // 0' "$QuotaCache" 2>/dev/null || printf 0)"
+    fi
+    [[ "$fails" =~ ^[0-9]+$ ]] || fails=0
+    fails=$((fails + 1))
+    cool=300
+    local i
+    for ((i = 1; i < fails && cool < 3600; i++)); do cool=$((cool * 2)); done
+    ((cool > 3600)) && cool=3600
   fi
   # A probe that worked is worth trusting for five minutes: the endpoint speaks
   # for the account, and asking it every $QuotaTtl seconds is what makes it
@@ -209,11 +227,12 @@ quota_worker() { # <name> <adapter file> <out file>
     probe_ttl="300"
   fi
   printf '%s' "$entry" | jq -c --argjson e "${epoch:-$QuotaNow}" --arg cool "$cool" \
-    --argjson now "$QuotaNow" --arg probe "$probe_ttl" \
-    '. + {observed_epoch: $e}
+    --argjson now "$QuotaNow" --arg probe "$probe_ttl" --argjson fails "$fails" \
+    'del(.probe_failures, .retry_after_epoch) + {observed_epoch: $e}
      + (if $probe == "" then {} else {cache_ttl_s: ($probe | tonumber)} end)
      + (if $cool == "" then {}
-        else {cache_ttl_s: ($cool | tonumber), retry_after_epoch: ($now + 300)} end)' \
+        else {cache_ttl_s: ($cool | tonumber), retry_after_epoch: ($now + ($cool | tonumber)),
+              probe_failures: $fails} end)' \
     >"$out"
   return 0
 }
@@ -327,6 +346,25 @@ quota_spent() { # <key> <cycle start ISO>
 }
 
 # Add a monthly window to every worker a credits.<key> entry names.
+# Why a worker gets no live probe, or nothing when it may have one. A probe
+# reads the CLI's own credential (or gh's token) and sends it to the provider, so
+# only a worker this machine actually uses is asked: one that is disabled, or
+# whose CLI is not installed, is read from disk only. Naming it with --worker
+# asks for it anyway.
+quota_probe_skip() { # <name>
+  local name="$1" command=""
+  [[ -n "${QuotaOnly:-}" ]] && return 0
+  if [[ -n "${QuotaCfg:-}" && -f "$QuotaCfg" ]]; then
+    if [[ "$(jq -r --arg w "$name" 'if .workers[$w].enabled == false then "off" else "" end' "$QuotaCfg" 2>/dev/null)" == "off" ]]; then
+      printf '%s is disabled, so it was not probed' "$name"
+      return 0
+    fi
+    command="$(jq -r --arg w "$name" '.workers[$w].command // empty' "$QuotaCfg" 2>/dev/null || true)"
+  fi
+  command -v "${command:-$name}" >/dev/null 2>&1 && return 0
+  printf '%s is not installed, so it was not probed' "${command:-$name}"
+}
+
 cmd_quota() {
   local json=0 only=""
   QuotaLive=0
@@ -410,6 +448,7 @@ cmd_quota() {
     exit 3
   fi
 
+  QuotaOnly="$only"
   local tmp
   tmp="$(mktemp -d)"
   local f name
@@ -419,7 +458,7 @@ cmd_quota() {
     name="$(basename "$f" .sh)"
     [[ -n "$only" && "$name" != "$only" ]] && continue
     names+=("$name")
-    quota_worker "$name" "$f" "$tmp/$name.json" &
+    quota_worker "$name" "$f" "$tmp/$name.json" "$(quota_probe_skip "$name")" &
   done
   wait
 

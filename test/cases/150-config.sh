@@ -251,14 +251,14 @@ fi
 # spends the space: the layout is measured, not assumed.
 out="$(cd "$dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump workers --width 40 2>&1)"
 wide="$(cd "$dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump workers --width 120 2>&1)"
-widest="$(printf '%s\n' "$wide" | awk '{ if (length > n) n = length } END { print n + 0 }')"
-if [[ -n "$out" ]] && awk 'length > 40 {bad=1} END {exit bad}' <<<"$out" &&
+widest="$(printf '%s\n' "$wide" | max_width)"
+if [[ -n "$out" ]] && [[ -z "$(over_width 40 <<<"$out")" ]] &&
   grep -q "…" <<<"$out" && [[ "$widest" -gt 90 ]]; then
   printf 'ok   %s\n' "tui layout follows the terminal width"
   PASS=$((PASS + 1))
 else
   printf 'FAIL tui layout follows the terminal width (widest wide line: %s)\n' "$widest"
-  printf '%s\n' "$out" | awk 'length > 40 {print "    long: " $0}'
+  over_width 40 <<<"$out" | sed 's/^/    long /'
   FAIL=$((FAIL + 1))
 fi
 

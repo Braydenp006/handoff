@@ -2,6 +2,15 @@
 # prune.sh — `handoff prune`: worktrees whose work is already committed
 #
 # Sourced by bin/handoff; defines functions only, runs nothing.
+
+prune_live() { # $1 repo, $2 worktree key (branch with / as _)
+  local state="$1/.handoff/runs/$2/state.json" pid
+  [[ -f "$state" ]] || return 1
+  pid="$(jq -r '.pid // 0' "$state" 2>/dev/null | head -1)"
+  [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 0 ]] || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
 cmd_prune() {
   local force=0
   while [[ $# -gt 0 ]]; do
@@ -38,6 +47,13 @@ cmd_prune() {
   while IFS= read -r wt; do
     [[ -d "$wt" ]] || continue
     branch="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    # A run still going owns its worktree, --force or not: its state.json is
+    # there and its pid answers, exactly as `handoff wait` decides.
+    if prune_live "$repo" "${wt##*/}"; then
+      printf 'keep    %s (a run is still using it)\n' "${wt#"$repo"/}"
+      kept=$((kept + 1))
+      continue
+    fi
     if [[ -z "$branch" ]]; then
       printf 'keep    %s (not a git worktree)\n' "${wt#"$repo"/}"
       kept=$((kept + 1))

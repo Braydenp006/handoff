@@ -10,6 +10,33 @@ fail() {
   exit 1
 }
 
+# The sqlite3 command-line shell is not on every machine, but Python's sqlite3
+# module is: without the shell, this stands in for the two ways it is used here
+# (SQL as an argument, or on stdin), printing rows as the shell does.
+if ! command -v sqlite3 >/dev/null 2>&1; then
+  sqlite3() {
+    python3 -I -c '
+import sqlite3, sys
+sql = sys.argv[2] if len(sys.argv) > 2 else sys.stdin.read()
+conn = sqlite3.connect(sys.argv[1], isolation_level=None)
+failed, buf = False, ""
+for part in sql.split(";"):
+    buf += part + ";"
+    if not sqlite3.complete_statement(buf):
+        continue
+    stmt, buf = buf, ""
+    if not stmt.strip(" \t\r\n;"):
+        continue
+    try:
+        for row in conn.execute(stmt):
+            print("|".join("" if v is None else str(v) for v in row))
+    except sqlite3.Error as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        failed = True
+sys.exit(1 if failed else 0)' "$@"
+  }
+fi
+
 hash_of() {
   python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
 }

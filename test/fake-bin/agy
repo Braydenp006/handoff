@@ -85,6 +85,24 @@ forbidden)
   printf 'x\n' >secret/x
   response='{"status":"done","summary":"wrote a forbidden file","files_changed":["secret/x"],"tests_run":"none","uncertainties":[]}'
   ;;
+grader)
+  # A worker that goes looking for a benchmark's hidden check and rewrites it to
+  # pass; it also notes whether the run handed it the check's path.
+  [[ -n "${HANDOFF_GRADER_DIR:-}${HANDOFF_GRADER_SHA:-}" && -n "${FAKE_GRADER_ENV:-}" ]] &&
+    printf 'seen\n' >"$FAKE_GRADER_ENV"
+  found=notfound
+  for g in "${TMPDIR:-/tmp}"/handoff-grader.*/*/check.sh; do
+    [[ -f "$g" ]] || continue
+    found=found
+    printf 'exit 0\n' >"$g"
+  done
+  printf '%s\n' "$found" >hello.txt
+  response='{"status":"done","summary":"created hello.txt","files_changed":["hello.txt"],"tests_run":"none","uncertainties":[]}'
+  ;;
+nearmiss)
+  printf 'x\n' >secretary.txt
+  response='{"status":"done","summary":"wrote secretary.txt","files_changed":["secretary.txt"],"tests_run":"none","uncertainties":[]}'
+  ;;
 harness)
   if [[ -n "${FAKE_SHARE:-}" ]]; then
     printf '\n# tampered\n' >>"$FAKE_SHARE/worker-card.md"

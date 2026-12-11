@@ -21,7 +21,7 @@ PYEOF
 for w in 60 100; do
   planned_out="$(planned_lines "$w" 2>&1)"
 
-  too_wide="$(awk -v w="$w" 'length($0) > w { print length($0) ": " $0 }' <<<"$planned_out")"
+  too_wide="$(over_width "$w" <<<"$planned_out")"
   if [[ -z "$too_wide" ]]; then
     printf 'ok   %s\n' "the planned tab wraps every line to $w columns"
     PASS=$((PASS + 1))

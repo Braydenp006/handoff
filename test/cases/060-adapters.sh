@@ -100,10 +100,13 @@ git -C "$dir" config user.name Test
 printf 'hello\n' >"$dir/hello.txt"
 git -C "$dir" add .
 git -C "$dir" commit -qm init
-(cd "$dir" && "$HANDOFF" init >/dev/null 2>&1) || true
-if jq -e '.workers | has("agy") and has("vibe") and has("copilot") and has("opencode")' \
+# The default is the first adapter whose CLI is on PATH; the fake agy comes
+# first, so what else this machine has installed does not change the answer.
+(cd "$dir" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" init >/dev/null 2>&1) || true
+shipped="$(cd "$ROOT/share/workers" && ls ./*.sh | sed 's|^\./||; s/[.]sh$//' | jq -Rn '[inputs]')"
+if jq -e --argjson s "$shipped" '.workers as $w | all($s[]; . as $n | $w | has($n))' \
   "$dir/.handoff.json" >/dev/null 2>&1 &&
-  jq -e '.default_worker | IN("agy","vibe","copilot","opencode")' "$dir/.handoff.json" >/dev/null 2>&1; then
+  jq -e '.default_worker == "agy"' "$dir/.handoff.json" >/dev/null 2>&1; then
   printf 'ok   %s\n' "init scaffolds adapters"
   PASS=$((PASS + 1))
 else

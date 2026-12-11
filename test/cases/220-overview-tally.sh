@@ -27,14 +27,14 @@ narrow="$(cd "$dir" && HANDOFF_ASCII=1 PATH="$FAKE_BIN:$PATH" \
   "$ROOT/bin/handoff-tui" --dump overview --width 40 2>&1)"
 rc=$?
 set -e
-if [[ "$rc" -eq 0 ]] && [[ -z "$(awk 'length > 40' <<<"$narrow")" ]] &&
+if [[ "$rc" -eq 0 ]] && [[ -z "$(over_width 40 <<<"$narrow")" ]] &&
   grep -qF "7.0K delegated (2 runs)" <<<"$narrow" &&
   grep -qF "3.0K to claude (2 runs)" <<<"$narrow"; then
   printf 'ok   %s\n' "overview tally fits width 40"
   PASS=$((PASS + 1))
 else
   printf 'FAIL overview tally fits width 40: exit %s\n' "$rc"
-  awk 'length > 40 {print "    long(" length "): " $0}' <<<"$narrow"
+  over_width 40 <<<"$narrow" | sed 's/^/    long /'
   sed 's/^/    /' <<<"$narrow" | sed -n '/USAGE/,/RECENT/p'
   FAIL=$((FAIL + 1))
 fi

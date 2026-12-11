@@ -48,13 +48,13 @@ fi
 
 narrow_out="$(money_lines "$priced_savings" 40 2>&1)"
 narrow_usage="$(sed -n '/USAGE/,$p' <<<"$narrow_out")"
-if [[ -z "$(awk 'length > 40' <<<"$narrow_usage")" ]] &&
+if [[ -z "$(over_width 40 <<<"$narrow_usage")" ]] &&
   grep -qF 'money     ~$4.50 saved' <<<"$narrow_usage"; then
   printf 'ok   %s\n' "overview money fits width 40"
   PASS=$((PASS + 1))
 else
   printf 'FAIL overview money fits width 40\n'
-  awk 'length > 40 {print "    long(" length "): " $0}' <<<"$narrow_usage"
+  over_width 40 <<<"$narrow_usage" | sed 's/^/    long /'
   sed 's/^/    /' <<<"$narrow_out"
   FAIL=$((FAIL + 1))
 fi

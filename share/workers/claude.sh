@@ -176,10 +176,10 @@ adapter_quota_probe() {
     echo "claude's stored token has expired; open claude once to refresh it" >&2
     return 1
   fi
-  # The token is passed as a header and never printed: a failed probe says why,
-  # not with what.
+  # The token is passed as a header on stdin (-H @-), so it never shows in the
+  # process list, and never printed: a failed probe says why, not with what.
   body="$(curl -sS -m 10 -w '\n%{http_code}' https://api.anthropic.com/api/oauth/usage \
-    -H "Authorization: Bearer $token" -H "anthropic-beta: oauth-2025-04-20" 2>/dev/null)" || {
+    -H @- -H "anthropic-beta: oauth-2025-04-20" <<<"Authorization: Bearer $token" 2>/dev/null)" || {
     echo "the usage endpoint did not answer" >&2
     return 1
   }

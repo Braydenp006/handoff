@@ -92,7 +92,7 @@ and a rate you type yourself wins.
 Two config keys exist because the wizard needed them:
 
 ```bash
-handoff config set forbidden "src/legacy/, vendor/"   # prefixes, repo-relative
+handoff config set forbidden "src/legacy/, vendor/"   # files or folders, repo-relative
 handoff config set refuse_if_exists ".env, data/"     # must not exist before a run
 ```
 
@@ -179,8 +179,10 @@ Every repo needs a tracked `.handoff.json` at its root:
 }
 ```
 
-- `forbidden` — prefixes the worker must never change. A brief whose `Scope:`
-  names one is refused; a run that touches one exits 4.
+- `forbidden` — files or folders the worker must never change. An entry covers
+  that path and everything under it, matched by whole path parts: `secret`
+  covers `secret/key` but not `secretary.txt`. A brief whose `Scope:` names one
+  is refused; a run that touches one exits 4.
 - `refuse_if_exists` — paths that must not exist while a run starts, such as
   real user data or secrets. The matching `allow_refuse_env` variable bypasses
   the check for sample data only.

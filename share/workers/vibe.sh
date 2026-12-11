@@ -144,8 +144,9 @@ adapter_quota_probe() {
     echo "curl is not on PATH" >&2
     return 1
   }
+  # The key goes in on stdin (-H @-), so it never shows in the process list.
   body="$(curl -sS -m 12 -w '\n%{http_code}' https://api.mistral.ai/v1/billing/budget \
-    -H "Authorization: Bearer $key" 2>/dev/null)" || {
+    -H @- <<<"Authorization: Bearer $key" 2>/dev/null)" || {
     echo "the billing endpoint did not answer" >&2
     return 1
   }

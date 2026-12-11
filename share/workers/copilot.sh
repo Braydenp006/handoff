@@ -135,8 +135,9 @@ adapter_quota_probe() {
     echo "no GitHub token: run gh auth login, or set GH_TOKEN" >&2
     return 1
   }
+  # The token goes in on stdin (-H @-), so it never shows in the process list.
   body="$(curl -sS -m 10 -w '\n%{http_code}' https://api.github.com/copilot_internal/user \
-    -H "Authorization: token $token" 2>/dev/null)" || {
+    -H @- <<<"Authorization: token $token" 2>/dev/null)" || {
     echo "the copilot endpoint did not answer" >&2
     return 1
   }

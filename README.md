@@ -141,7 +141,11 @@ non-interactive run with what to rerun: `handoff trust` to keep this file, or
 Whether or not the sandbox ran, the harness hashes `share/`, the repo's git
 hooks and config and the worktree's `.git` file before and after each run, and a
 change to any of them fails the run with exit 4. It also warns when files in
-your main checkout changed during the run. The worker's own state dirs are
+your main checkout changed during the run. In a benchmark sweep the hidden
+check is copied to a private temp dir that the sandbox hides from the worker
+and shows the acceptance read-only; with or without the sandbox it is hashed
+when copied and again around the acceptance, so a sample whose check changed
+fails. Without the sandbox a worker can still read it. The worker's own state dirs are
 writable, so a worker could still change that CLI's settings; use a container or
 VM if the code is untrusted, and never put real user data in a repo that is
 handed to an outside model.

@@ -860,7 +860,10 @@ bench_suite_run() { # <category|all> <workers_arg> <models_arg> <repeat> <dry> <
       fi
     done <"$f/brief.md" >"$dest/.handoff/brief.md"
 
-    inner=("$BIN_DIR/handoff" benchmark .handoff/brief.md --repeat "$rep")
+    # Each run is told where the check is and what it hashed to now: the
+    # sandbox hides it from the worker, and a run whose check changed fails.
+    inner=(env "HANDOFF_GRADER_DIR=$abs" "HANDOFF_GRADER_SHA=$(grader_hash "$abs")"
+      "$BIN_DIR/handoff" benchmark .handoff/brief.md --repeat "$rep")
     # A --accept the user typed still wins over the fixture's own check.
     if [[ -z "$BENCH_ACCEPT" && -n "$accept_cmd" ]]; then
       inner+=(--accept "$accept_cmd")

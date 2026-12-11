@@ -203,13 +203,13 @@ fi
 
 # The matrix gives columns up rather than cutting a number, like every other view.
 narrow_view="$(cd "$bench_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" tui --dump models --width 40 2>&1)"
-if awk 'length > 40 {bad=1} END {exit bad}' <<<"$narrow_view" &&
+if [[ -z "$(over_width 40 <<<"$narrow_view")" ]] &&
   grep -q "…" <<<"$narrow_view" && grep -qF "worker" <<<"$narrow_view"; then
   printf 'ok   %s\n' "tui models view fits a narrow terminal"
   PASS=$((PASS + 1))
 else
   printf 'FAIL tui models view fits a narrow terminal\n'
-  printf '%s\n' "$narrow_view" | awk 'length > 40 {print "    long: " $0}'
+  over_width 40 <<<"$narrow_view" | sed 's/^/    long /'
   printf '%s\n' "$narrow_view" | head -12 | sed 's/^/    /'
   FAIL=$((FAIL + 1))
 fi

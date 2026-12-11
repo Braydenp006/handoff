@@ -277,8 +277,9 @@ opencode_openrouter_window() {
     echo "curl is not on PATH" >&2
     return 1
   }
-  body="$(curl -sS -m 10 -H "Authorization: Bearer $key" \
-    https://openrouter.ai/api/v1/credits 2>/dev/null)" || {
+  # The key goes in on stdin (-H @-), so it never shows in the process list.
+  body="$(curl -sS -m 10 -H @- \
+    https://openrouter.ai/api/v1/credits <<<"Authorization: Bearer $key" 2>/dev/null)" || {
     echo "openrouter did not answer" >&2
     return 1
   }

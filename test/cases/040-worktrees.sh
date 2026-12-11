@@ -127,3 +127,28 @@ else
   sed 's/^/    /' "$dir/prune.txt"
   FAIL=$((FAIL + 1))
 fi
+
+# prune never removes a worktree a run is still using, even with --force: its
+# state.json names a pid that is alive. Once that pid is gone, prune may.
+dir="$(new_repo)"
+brief="$(write_brief "test -f hello.txt")"
+(cd "$dir" && FAKE_MODE=ok PATH="$FAKE_BIN:$PATH" "$HANDOFF" --branch handoff/live --commit "$brief" >/dev/null 2>&1)
+sleep 60 &
+live_pid=$!
+mkdir -p "$dir/.handoff/runs/handoff_live"
+printf '{"pid": %s, "branch": "handoff/live", "stage": "worker"}\n' "$live_pid" \
+  >"$dir/.handoff/runs/handoff_live/state.json"
+(cd "$dir" && "$HANDOFF" prune --force >"$dir/prune1.txt" 2>&1) || true
+kept_live=0
+[[ -d "$dir/.handoff/worktrees/handoff_live" ]] && grep -qF "a run is still using it" "$dir/prune1.txt" && kept_live=1
+kill "$live_pid" 2>/dev/null || true
+wait "$live_pid" 2>/dev/null || true
+(cd "$dir" && "$HANDOFF" prune >"$dir/prune2.txt" 2>&1) || true
+if [[ "$kept_live" -eq 1 && ! -d "$dir/.handoff/worktrees/handoff_live" ]]; then
+  printf 'ok   %s\n' "prune keeps a worktree a run is still using"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL prune keeps a worktree a run is still using\n'
+  sed 's/^/    /' "$dir/prune1.txt" "$dir/prune2.txt"
+  FAIL=$((FAIL + 1))
+fi

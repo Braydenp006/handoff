@@ -47,7 +47,7 @@ for w in 60 100; do
   fi
 
   block="$(sweep_block <<<"$live")"
-  over="$(awk -v w="$w" 'length($0) > w { print length($0) ": " $0 }' <<<"$block")"
+  over="$(over_width "$w" <<<"$block")"
   if [[ -z "$over" ]]; then
     printf 'ok   %s\n' "at $w columns the sweep line stays within $w characters"
     PASS=$((PASS + 1))
@@ -80,7 +80,7 @@ done
 
 # A suite name long enough to push the row past 60: the bar goes, the numbers stay.
 long_out="$(overview_sweep 60 "$LONG" 2>&1)"
-long_over="$(awk 'length($0) > 60 { print length($0) ": " $0 }' <<<"$(sweep_block <<<"$long_out")")"
+long_over="$(over_width 60 <<<"$(sweep_block <<<"$long_out")")"
 if [[ -z "$long_over" ]] && grep -qF '59/216' <<<"$long_out"; then
   printf 'ok   %s\n' "at 60 columns a long suite name drops the bar, not the count"
   PASS=$((PASS + 1))
