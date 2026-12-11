@@ -4,7 +4,7 @@
 # --- Batch: every fixture from hard up passes the gate --------------------
 hard_ids=()
 for meta in "$ROOT"/test/benchmarks/*/*/meta.json; do
-  case "$(jq -r .difficulty "$meta")" in hard | harder | deadly | impossible | deadliest) ;; *) continue ;; esac
+  case "$(jq -r .difficulty "$meta")" in hard | harder | deadly | impossible | deadliest | opus-killer) ;; *) continue ;; esac
   hard_ids+=("$(basename "$(dirname "$(dirname "$meta")")")/$(basename "$(dirname "$meta")")")
 done
 hard_bad=""

@@ -1189,7 +1189,7 @@ bench_stop() { # [<id>|<pid>]
 #   handoff benchmark suites [--json]
 #   handoff benchmark stop [<id>|<pid>]
 #   handoff benchmark --suite <category|all> [--workers a,b] [--models x,y]
-#       [--repeat N] [--difficulty easy,medium,hard,harder,deadly,impossible,deadliest] [--dry-run]
+#       [--repeat N] [--difficulty easy,medium,hard,harder,deadly,impossible,deadliest,opus-killer] [--dry-run]
 #
 # Nothing here decides whether a sample passed: the core's own verdict is the
 # answer, and its exit code is what the sweep reports. A sweep exits 0 when every
@@ -1259,7 +1259,7 @@ cmd_benchmark() {
       shift 2
       ;;
     --difficulty)
-      BENCH_DIFFICULTY="${2:?--difficulty needs easy, medium, hard, harder, deadly, impossible or deadliest}"
+      BENCH_DIFFICULTY="${2:?--difficulty needs easy, medium, hard, harder, deadly, impossible, deadliest or opus-killer}"
       shift 2
       ;;
     --accept-timeout)
@@ -1292,7 +1292,7 @@ cmd_benchmark() {
     return $?
   fi
 
-  # --difficulty is a list of easy, medium, hard, harder, deadly, impossible or deadliest: anything
+  # --difficulty is a list of easy, medium, hard, harder, deadly, impossible, deadliest or opus-killer: anything
   # else would filter every fixture out and look like an empty suite.
   if [[ -n "${BENCH_DIFFICULTY:-}" ]]; then
     local -a diffs=()
@@ -1301,9 +1301,9 @@ cmd_benchmark() {
     for d in "${diffs[@]}"; do
       d="${d//[[:space:]]/}"
       case "$d" in
-      easy | medium | hard | harder | deadly | impossible | deadliest) ;;
+      easy | medium | hard | harder | deadly | impossible | deadliest | opus-killer) ;;
       *)
-        printf 'error: --difficulty takes easy, medium, hard, harder, deadly, impossible or deadliest (comma separated)\n' >&2
+        printf 'error: --difficulty takes easy, medium, hard, harder, deadly, impossible, deadliest or opus-killer (comma separated)\n' >&2
         return 3
         ;;
       esac

@@ -862,8 +862,9 @@ def view_planned(doc, state=None, width=100):
                            "harder fixtures (several related bugs under an exact contract) and "
                            "two deadly ones (a new algorithm with a speed limit), and above those "
                            "two impossible fixtures and a deadliest one (a SQL engine that must "
-                           "match SQLite); Opus passed all of them; left: Sonnet and Haiku on "
-                           "them, every other worker, and an opus killer tier.",
+                           "match SQLite); Opus passed all of them, but no sample showed it "
+                           "passing the opus killer tier (the SQL engine with windows and "
+                           "CTEs) inside 60 minutes; left: Sonnet and Haiku on them, every other worker.",
          "recommendations-and-suites.md", "1"),
         ("registry", "a catalogue for workers: where its index lives (a URL, a bundled list, a "
                      "git repo) and how the adapter scripts it hands you are trusted. Until that "

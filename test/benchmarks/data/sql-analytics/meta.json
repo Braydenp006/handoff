@@ -1,0 +1,7 @@
+{
+  "category": "data",
+  "name": "sql-analytics",
+  "difficulty": "opus-killer",
+  "validated": "2026-12-11",
+  "notes": "Turn a 200-line prototype into a SQL engine that returns exactly what SQLite 3.45 returns for a large analytic SELECT subset: everything in data/sql-engine plus CTEs (recursive ones with UNION or UNION ALL, ORDER BY and LIMIT in the recursive part, two recursive arms), subqueries in FROM, SQLITE_AFF_NONE for their columns, window functions (ranking, lag/lead, first/last/nth_value and every aggregate) with ROWS, RANGE and GROUPS frames, offsets, EXCLUDE and named windows, FILTER on aggregates, group_concat and string_agg with ORDER BY, printf/format with SQLite's own 80-bit float decoding, round() through printf and SQLite's own text-to-real conversion, quote/hex/char/unicode/concat/concat_ws/sign/iif/like()/glob(), COLLATE NOCASE/RTRIM/BINARY in comparisons, GROUP BY and ORDER BY, NULLS FIRST/LAST, GLOB and LIKE ESCAPE. check.sh replays 8,000 statements over 80 random databases recorded from SQLite with reference/gen2.py (each kept only when SQLite answers it the same for six table orders and planner settings, with ties in ORDER BY, equal-but-different keys and two SQLite window quirks left out), with sqlite3 blocked, then times 20 queries over 50,000-row tables, including sliding and RANGE windows, a 20,000-row recursive CTE, ordered group_concat and printf. naive.patch is the full engine with BLOB affinity for CTE and FROM-subquery columns, and still fails."
+}

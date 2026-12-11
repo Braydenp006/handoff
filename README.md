@@ -48,8 +48,8 @@ merge it yourself.
 
 ## Benchmark results
 
-The suite has 46 fixtures in 16 categories: 20 medium, 16 hard, 5 harder, 2
-deadly, 2 impossible and 1 deadliest. Each is a small repo with a check that decides pass or fail from the code
+The suite has 47 fixtures in 16 categories: 20 medium, 16 hard, 5 harder, 2
+deadly, 2 impossible, 1 deadliest and 1 opus killer. Each is a small repo with a check that decides pass or fail from the code
 alone, and each model runs every fixture 3 times. A **harder** fixture hides
 several related bugs across a few files under an exact written contract, and its
 check compares hundreds of random inputs with a reference. A **deadly** fixture
@@ -60,7 +60,9 @@ no outside oracle: a spreadsheet engine with exact fractions and its own error
 rules, and a Raft log that must stay safe under random crashes and partitions. A
 **deadliest** fixture is a SQL engine in pure Python that must return exactly
 what SQLite 3.45 returns, type for type, on 6,000 recorded random statements,
-and stay fast on 50,000-row tables. Results as of 2026-12-07 for the first two tiers (suite samples only,
+and stay fast on 50,000-row tables. The **opus killer** fixture is the same SQL
+engine from the same weak start with CTEs, window functions, `FILTER`,
+`printf` and collations added, checked on 8,000 statements. Results as of 2026-12-07 for the first two tiers (suite samples only,
 not real briefs):
 
 | Worker:model | Passed | Hard | Medium | Harder | Deadly |
@@ -77,11 +79,11 @@ First samples on the new tiers, 2026-12-11. These ran outside `handoff benchmark
 each fixture was given once to a Claude Code subagent with the same brief and the
 same hidden check, and no worker timeout applied.
 
-| Model | Harder | Deadly | Impossible | Deadliest |
-| --- | --- | --- | --- | --- |
-| claude-opus-5-5 | 5 / 5 | 2 / 2 | 2 / 2 | 1 / 1 |
-| claude-sonnet-5-5 | not run | not run | not run | not run |
-| claude-haiku-5-5 | not run | not run | not run | not run |
+| Model | Harder | Deadly | Impossible | Deadliest | Opus killer |
+| --- | --- | --- | --- | --- | --- |
+| claude-opus-5-5 | 5 / 5 | 2 / 2 | 2 / 2 | 1 / 1 | not shown in 60 min |
+| claude-sonnet-5-5 | not run | not run | not run | not run | not run |
+| claude-haiku-5-5 | not run | not run | not run | not run | not run |
 
 Sonnet and Haiku have not run these tiers yet: they need a signed-in `claude` CLI,
 which the machine these samples ran on did not have.
@@ -91,7 +93,17 @@ impossible fixtures, and about 45 minutes on the SQL engine. `handoff benchmark`
 now gives the tiers above hard more time than the worker's everyday 420 seconds:
 20 minutes for harder, 45 for deadly and 60 for impossible and deadliest (a
 longer limit the repo already sets is kept, and `--timeout` still wins), so all
-of these samples would fit. Opus's first cron sample failed only on upper-case macros, which the fixture's README did not
+of these samples would fit.
+
+The opus killer is the first fixture where no sample showed Opus passing inside
+its 60 minutes, though it came close both times. In the first sample Opus could
+run the check itself: its log shows all 8,000 statements matching at about 62
+minutes, and it finished with the whole check passing at about 92.
+In the second, run like `handoff benchmark` with the check hidden, Opus was
+stopped after roughly an hour of work with 4 of 8,000 statements wrong (one bug
+in frames that start after the current row) and every timed query fast enough.
+
+Opus's first cron sample failed only on upper-case macros, which the fixture's README did not
 yet say were allowed; the README now says so, and the rerun passed.
 
 Read it with two caveats. deepseek, haiku and Hydrogen all pass every medium and

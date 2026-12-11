@@ -56,7 +56,7 @@ test/benchmarks/<category>/<name>/
                   brief's Acceptance line calls it by absolute path.
   solution.patch  a reference solution, used only to validate the benchmark
   meta.json       {category, name, difficulty: easy|medium|hard|harder|deadly|
-                   impossible|deadliest,
+                   impossible|deadliest|opus-killer,
                    validated: "2026-12-03", notes}
 ```
 

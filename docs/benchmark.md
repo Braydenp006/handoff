@@ -168,8 +168,16 @@ on 6,000 recorded random statements, and stay fast on 50,000-row tables; the
 answers were recorded once with `reference/gen.py`, so the check does not depend
 on the SQLite your Python links.
 
+An **opus-killer** fixture goes further, because Opus passed the deadliest one
+too: the same SQL engine from the same weak start, but its contract adds CTEs
+(recursive ones included), subqueries in `FROM`, window functions with every
+frame kind, `EXCLUDE` and named windows, `FILTER`, ordered `group_concat`,
+`printf`, collations and `NULLS FIRST/LAST`. It is checked on 8,000 recorded
+statements (`reference/gen2.py`) and 20 timed queries.
+
 These tiers get more time. A fixture's worker timeout is raised to at least 20
-minutes for harder, 45 for deadly and 60 for impossible and deadliest, and its
+minutes for harder, 45 for deadly and 60 for impossible, deadliest and
+opus-killer, and its
 acceptance check to at least 15 minutes. A longer limit the repo already sets is
 kept, 0 (no limit) stays 0, and `--timeout` on the command line still wins.
 
@@ -195,7 +203,8 @@ the marketplace. The Planned tab says the same in the app.
 ## How `handoff recommend` scores a model
 
 For each category it picks the model with the best **weighted** pass rate. A pass
-on a fixture counts what the fixture is worth (deadliest 12, impossible 10, deadly 8,
+on a fixture counts what the fixture is worth (opus-killer 14, deadliest 12,
+impossible 10, deadly 8,
 harder 6, hard 4, medium 2, easy 1); a pass
 on your own brief counts 8. A model needs 3 runs in the category before it can be
 picked, and a category with only one such model is listed as `single` instead.

@@ -3,8 +3,8 @@
 
 # --- the suite confirmation: --difficulty is the user's to pick --------------
 # The core already took --difficulty easy|medium|hard; the confirmation only
-# knew about it by hand. Now `d` walks all eight choices (none, easy, medium,
-# hard, harder, deadly, impossible, deadliest) and every entry's argv is rebuilt with it, `--missing` included: the
+# knew about it by hand. Now `d` walks all nine choices (none, easy, medium,
+# hard, harder, deadly, impossible, deadliest, opus-killer) and every entry's argv is rebuilt with it, `--missing` included: the
 # difficulty narrows which fixtures are missing.
 difficulty_choices() { # -> ok/FAIL lines
   LIB="$ROOT/lib" python3 - <<'PYEOF'
@@ -34,7 +34,7 @@ check("no difficulty passes no --difficulty",
 
 for value, want in (("", "easy"), ("easy", "medium"), ("hard", "harder"),
                     ("harder", "deadly"), ("deadly", "impossible"), ("impossible", "deadliest"),
-                    ("deadliest", ""),
+                    ("deadliest", "opus-killer"), ("opus-killer", ""),
                     ("bogus", "")):
     check("next_difficulty(%r) is %r" % (value, want),
           next_difficulty(value), want)

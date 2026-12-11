@@ -1,0 +1,4592 @@
+diff --git a/minisql/db.py b/minisql/db.py
+index c6304af..a049b41 100644
+--- a/minisql/db.py
++++ b/minisql/db.py
+@@ -1,105 +1,2984 @@
+-"""The engine: tables in lists, one table per query, rows checked one by one."""
++from fractions import Fraction
++"""Tables, name resolution and query execution."""
+ 
+-import functools
++import math
++from decimal import Decimal, ROUND_HALF_UP
+ 
++from . import values as V
+ from .errors import SqlError
+ from .parser import parse
+-from . import values as V
+ 
++AGGREGATES = {"count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg"}
++WINDOW_ONLY = {"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile",
++               "lag", "lead", "first_value", "last_value", "nth_value"}
++
++
++class Ctx:
++    __slots__ = ("rows", "parent", "aggs", "win")
++
++    def __init__(self, rows, parent, aggs=None, win=None):
++        self.rows = rows
++        self.parent = parent
++        self.aggs = aggs
++        self.win = win
++
++
++class Source:
++    """One FROM item. fill, when set, recomputes rows for a derived table."""
++
++    def __init__(self, name, cols, affs, rows, colls=None, fill=None):
++        self.name = name.lower()
++        self.cols = [None if c is None else c.lower() for c in cols]
++        self.colnames = list(cols)
++        self.affs = affs
++        self.rows = rows
++        self.colls = colls or [None] * len(cols)
++        self.fill = fill
++
++
++class Scope:
++    def __init__(self, sources, parent):
++        self.sources = sources
++        self.parent = parent
++        self.correlated = False
++        self.visible = len(sources)
++
++    def resolve(self, table, name):
++        scope = self
++        depth = 0
++        chain = []
++        lname = name.lower()
++        while scope is not None:
++            hits = []
++            srcs = scope.sources
++            if table is None:
++                for si, s in enumerate(srcs):
++                    if lname in s.cols:
++                        hits.append((si, s.cols.index(lname)))
++            else:
++                lt = table.lower()
++                for si, s in enumerate(srcs):
++                    if s.name == lt:
++                        if lname not in s.cols:
++                            raise SqlError("no such column: %s.%s" % (table, name))
++                        hits.append((si, s.cols.index(lname)))
++            if len(hits) > 1:
++                raise SqlError("ambiguous column name: %s" % name)
++            if hits:
++                si, ci = hits[0]
++                if depth == 0 and si >= scope.visible:
++                    raise SqlError("no such column: %s" % name)
++                for sc in chain:
++                    sc.correlated = True
++                return depth, si, ci, srcs[si].affs[ci], srcs[si].colls[ci] or "BINARY"
++            chain.append(scope)
++            scope = scope.parent
++            depth += 1
++        raise SqlError("no such column: %s" % (name if table is None else table + "." + name))
++
++
++def is_agg_call(node):
++    name, args = node[1], node[2]
++    return name in AGGREGATES and (name not in ("min", "max") or len(args) == 1)
++
++
++def has_aggregate(node):
++    if not isinstance(node, tuple):
++        return False
++    tag = node[0]
++    if tag == "func":
++        if is_agg_call(node):
++            return True
++        return any(has_aggregate(a) for a in node[2])
++    if tag == "win":
++        spec = node[6]
++        parts = list(node[2]) + list(spec.get("partition", [])) + [t[0] for t in spec.get("order", [])]
++        return any(has_aggregate(a) for a in parts)
++    if tag == "collate":
++        return has_aggregate(node[1])
++    if tag in ("subq", "exists"):
++        return False
++    if tag == "insel":
++        return has_aggregate(node[1])
++    for part in node[1:]:
++        if isinstance(part, tuple) and part and isinstance(part[0], str):
++            if has_aggregate(part):
++                return True
++        elif isinstance(part, list):
++            for x in part:
++                if isinstance(x, tuple) and x and isinstance(x[0], str):
++                    if has_aggregate(x):
++                        return True
++                elif isinstance(x, tuple):
++                    if any(has_aggregate(y) for y in x):
++                        return True
++    return False
++
++
++# ---------------------------------------------------------------- collations
++#
++# SQLite picks a collating sequence from the shape of an expression
++# (sqlite3ExprCollSeq): an explicit COLLATE marks every expression above it,
++# and the search walks down through the left operand first, then the right
++# one, then the first argument or list item that carries a COLLATE.
++
++def _parts(node):
++    """(left, right, list) the way SQLite's Expr stores them."""
++    tag = node[0]
++    if tag in ("neg", "not", "isnull", "pos", "cast", "collate", "insel"):
++        return node[1], None, None
++    if tag == "bin":
++        return node[2], node[3], None
++    if tag == "like":
++        lst = [node[2], node[1]] + ([node[4]] if node[4] is not None else [])
++        return None, None, lst
++    if tag == "glob":
++        return None, None, [node[2], node[1]]
++    if tag == "between":
++        return node[1], None, [node[2], node[3]]
++    if tag == "inlist":
++        return node[1], None, list(node[2])
++    if tag == "case":
++        lst = []
++        for w, t in node[2]:
++            lst += [w, t]
++        if node[3] is not None:
++            lst.append(node[3])
++        return node[1], None, lst
++    if tag in ("func", "win"):
++        return None, None, list(node[2])
++    return None, None, None
++
++
++def has_collate(node):
++    if node is None:
++        return False
++    if node[0] == "collate":
++        return True
++    left, right, lst = _parts(node)
++    if left is not None and has_collate(left):
++        return True
++    if right is not None and has_collate(right):
++        return True
++    return any(has_collate(x) for x in lst or ())
++
++
++def coll_name(name):
++    up = name.upper()
++    if up not in V.COLLATIONS:
++        raise SqlError("no such collation sequence: %s" % name)
++    return up
++
++
++def collseq(node, scope):
++    """The collation of an expression, or None when it has none."""
++    p = node
++    while p is not None:
++        tag = p[0]
++        if tag == "col":
++            return scope.resolve(p[1], p[2])[4]
++        if tag in ("cast", "pos"):
++            p = p[1]
++            continue
++        if tag == "collate":
++            return coll_name(p[2])
++        if not has_collate(p):
++            return None
++        left, right, lst = _parts(p)
++        if left is not None and has_collate(left):
++            p = left
++            continue
++        nxt = right
++        for x in lst or ():
++            if has_collate(x):
++                nxt = x
++                break
++        p = nxt
++    return None
++
++
++def pair_coll(ha, ca, hb, cb):
++    """sqlite3BinaryCompareCollSeq from each side's (has COLLATE, collation)."""
++    if ha:
++        c = ca
++    elif hb:
++        c = cb
++    else:
++        c = ca if ca is not None else cb
++    return None if c == "BINARY" else c
++
++
++def binary_coll(a, b, scope):
++    return pair_coll(has_collate(a), collseq(a, scope),
++                     b is not None and has_collate(b), collseq(b, scope) if b is not None else None)
++
++
++def nn_coll(c):
++    return None if c == "BINARY" else c
++
++
++def first_coll(nodes, scope):
++    """Collation of the first argument that has one (FUNC_NEEDCOLL)."""
++    for n in nodes:
++        c = collseq(n, scope)
++        if c is not None:
++            return nn_coll(c)
++    return None
++
++
++def expr_datatype(node, aff_of):
++    """sqlite3ExprDataType: 1 numeric, 2 text, 4 blob, ORed together."""
++    p = node
++    while p is not None:
++        tag = p[0]
++        if tag in ("collate", "pos"):
++            p = p[1]
++            continue
++        if tag == "lit":
++            if p[1] is None:
++                return 0
++            if isinstance(p[1], str):
++                return 0x02
++            return 0x01
++        if tag == "bin" and p[1] == "||":
++            return 0x06
++        if tag in ("func", "win"):
++            return 0x07
++        if tag in ("col", "subq", "cast"):
++            aff = aff_of(p)
++            if V.is_numeric_aff(aff):
++                return 0x05
++            if aff == V.TEXT:
++                return 0x06
++            return 0x07
++        if tag == "case":
++            res = 0
++            for _, t in p[2]:
++                res |= expr_datatype(t, aff_of)
++            if p[3] is not None:
++                res |= expr_datatype(p[3], aff_of)
++            return res
++        return 0x01
++    return 0
++
++
++# ---------------------------------------------------------------- aggregates
++
++class SumState:
++    __slots__ = ("cnt", "isum", "rsum", "rerr", "approx", "ovrfl")
+ 
+-class Database:
+     def __init__(self):
+-        self.tables = {}
++        self.cnt = 0
++        self.isum = 0
++        self.rsum = 0.0
++        self.rerr = 0.0
++        self.approx = False
++        self.ovrfl = False
+ 
+-    def create_table(self, name, columns):
+-        self.tables[name.lower()] = ([c.lower() for c, _ in columns], [])
++    def kbn(self, r):
++        s = self.rsum
++        t = s + r
++        if abs(s) > abs(r):
++            self.rerr += (s - t) + r
++        else:
++            self.rerr += (r - t) + s
++        self.rsum = t
+ 
+-    def insert(self, name, rows):
+-        cols, data = self.tables[name.lower()]
+-        for r in rows:
+-            data.append(tuple(r))
++    def kbn_int(self, i):
++        if i <= -4503599627370496 or i >= 4503599627370496:
++            big = i - _cmod(i, 16384)
++            self.kbn(float(big))
++            self.kbn(float(i - big))
++        else:
++            self.kbn(float(i))
+ 
+-    def query(self, sql):
+-        q = parse(sql)
+-        if q["table"] not in self.tables:
+-            raise SqlError("no such table: %s" % q["table"])
+-        cols, data = self.tables[q["table"]]
+-        env_rows = [dict(zip(cols, r)) for r in data]
+-        out = []
+-        for env in env_rows:
+-            if q["where"] is not None and not self.eval(q["where"], env, q):
++    def init(self, i):
++        if i <= -4503599627370496 or i >= 4503599627370496:
++            sm = _cmod(i, 16384)
++            self.rsum = float(i - sm)
++            self.rerr = float(sm)
++        else:
++            self.rsum = float(i)
++            self.rerr = 0.0
++
++    def step(self, v):
++        if v is None:
++            return
++        if isinstance(v, str):
++            n = V.well_formed(v)
++            if n is None:
++                v = V.to_real(v)
++                isint = False
++            else:
++                v = n
++                isint = isinstance(n, int)
++        else:
++            isint = isinstance(v, int)
++        self.cnt += 1
++        if not self.approx:
++            if not isint:
++                self.init(self.isum)
++                self.approx = True
++                self.kbn(float(v))
++            else:
++                x = self.isum + v
++                if V.fits(x):
++                    self.isum = x
++                else:
++                    self.ovrfl = True
++                    self.init(self.isum)
++                    self.approx = True
++                    self.kbn_int(v)
++        else:
++            if isint:
++                self.kbn_int(v)
++            else:
++                self.ovrfl = False
++                self.kbn(float(v))
++
++    def inverse(self, v):
++        """SQLite's sumInverse: take a row back out of a sliding frame."""
++        if v is None:
++            return
++        if isinstance(v, str):
++            n = V.well_formed(v)
++            if n is None:
++                v = V.to_real(v)
++                isint = False
++            else:
++                v = n
++                isint = isinstance(n, int)
++        else:
++            isint = isinstance(v, int)
++        self.cnt -= 1
++        if not self.approx:
++            self.isum -= v if isint else V.real_to_int(v)
++        elif isint:
++            if v != V.I64_MIN:
++                self.kbn_int(-v)
++            else:
++                self.kbn_int(V.I64_MAX)
++                self.kbn_int(1)
++        else:
++            self.kbn(-float(v))
++
++    def real(self):
++        r = self.rsum
++        if not (math.isinf(self.rerr) or math.isnan(self.rerr)):
++            r += self.rerr
++        return r
++
++
++def _cmod(a, b):
++    r = abs(a) % abs(b)
++    return -r if a < 0 else r
++
++
++def _nan_null(r):
++    return None if r != r else r
++
++
++def make_agg(name, distinct, star, coll=None):
++    """Return (new_state, step(state, value), final(state), inverse or None).
++
++    group_concat and string_agg get (value, separator) pairs."""
++    if name == "count":
++        if star:
++            def step(st, v):
++                st[0] += 1
++
++            def inv(st, v):
++                st[0] -= 1
++        else:
++            def step(st, v):
++                if v is not None:
++                    st[0] += 1
++
++            def inv(st, v):
++                if v is not None:
++                    st[0] -= 1
++        return (lambda: [0], step, lambda st: st[0], inv)
++    if name in ("sum", "total", "avg"):
++        def fin(st):
++            if name == "sum":
++                if st.cnt == 0:
++                    return None
++                if st.approx:
++                    if st.ovrfl:
++                        raise SqlError("integer overflow")
++                    return _nan_null(st.real())
++                return st.isum
++            if name == "total":
++                return _nan_null(st.real() if st.approx else float(st.isum))
++            if st.cnt == 0:
++                return None
++            r = st.real() if st.approx else float(st.isum)
++            return _nan_null(r / float(st.cnt))
++        return (SumState, lambda st, v: st.step(v), fin, lambda st, v: st.inverse(v))
++    if name in ("min", "max"):
++        want = 1 if name == "max" else -1
++
++        def step(st, v):
++            if v is None:
++                return
++            if not st:
++                st.append(v)
++            elif V.cmp(v, st[0], coll) == want:
++                st[0] = v
++        return (list, step, lambda st: st[0] if st else None, None)
++    if name in ("group_concat", "string_agg"):
++        def step(st, v):
++            x, sep = v
++            if x is None:
++                return
++            st.append((V.to_text(x), "" if sep is None else V.to_text(sep)))
++
++        def inv(st, v):
++            if v[0] is not None and st:
++                st.pop(0)
++
++        def fin(st):
++            if not st:
++                return None
++            out = [st[0][0]]
++            for t, sep in st[1:]:
++                out.append(sep)
++                out.append(t)
++            return "".join(out)
++        return (list, step, fin, inv)
++    raise SqlError("no such function: %s" % name)
++
++
++# ---------------------------------------------------------------- scalar functions
++
++def _ascii_upper(s):
++    return "".join(chr(ord(c) - 32) if "a" <= c <= "z" else c for c in s)
++
++
++def _ascii_lower(s):
++    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in s)
++
++
++def _int32(v):
++    i = V.to_int(v)
++    i &= 0xFFFFFFFF
++    return i - (1 << 32) if i >= (1 << 31) else i
++
++
++def f_abs(x):
++    if x is None:
++        return None
++    if isinstance(x, int):
++        if x == V.I64_MIN:
++            raise SqlError("integer overflow")
++        return abs(x)
++    r = V.to_real(x)
++    return -r if r < 0 else r
++
++
++def f_length(x):
++    if x is None:
++        return None
++    return len(V.to_text(x))
++
++
++def f_upper(x):
++    return None if x is None else _ascii_upper(V.to_text(x))
++
++
++def f_lower(x):
++    return None if x is None else _ascii_lower(V.to_text(x))
++
++
++def f_typeof(x):
++    return V.typeof(x)
++
++
++def f_coalesce(*a):
++    for x in a:
++        if x is not None:
++            return x
++    return None
++
++
++def f_nullif(a, b, coll=None):
++    if a is not None and b is not None and V.cmp(a, b, coll) == 0:
++        return None
++    return a
++
++
++def f_substr(x, y, z=Ellipsis):
++    if x is None or y is None or z is None:
++        return None
++    s = V.to_text(x)
++    n = len(s)
++    p1 = _int32(y)
++    neg2 = False
++    if z is Ellipsis:
++        p2 = 1000000000
++    else:
++        p2 = _int32(z)
++        if p2 < 0:
++            p2 = -p2
++            neg2 = True
++    if p1 < 0:
++        p1 += n
++        if p1 < 0:
++            p2 += p1
++            if p2 < 0:
++                p2 = 0
++            p1 = 0
++    elif p1 > 0:
++        p1 -= 1
++    elif p2 > 0:
++        p2 -= 1
++    if neg2:
++        p1 -= p2
++        if p1 < 0:
++            p2 += p1
++            p1 = 0
++    return s[p1:p1 + p2]
++
++
++def f_round(x, n=Ellipsis):
++    digits = 0
++    if n is not Ellipsis:
++        if n is None:
++            return None
++        digits = _int32(n)
++        digits = max(0, min(30, digits))
++    if x is None:
++        return None
++    r = V.to_real(x)
++    if r < -4503599627370496.0 or r > 4503599627370496.0 or r != r:
++        return _nan_null(r)
++    if digits == 0:
++        t = r + (-0.5 if r < 0 else 0.5)
++        return float(int(t))
++    s = f_printf("%!.*f", digits, r)
++    return V.to_real(s)
++
++
++def f_instr(a, b):
++    if a is None or b is None:
++        return None
++    return V.to_text(a).find(V.to_text(b)) + 1
++
++
++def f_replace(x, y, z):
++    if x is None or y is None:
++        return None
++    y = V.to_text(y)
++    if y == "":
++        return x
++    if z is None:
++        return None
++    return V.to_text(x).replace(y, V.to_text(z))
++
++
++def _trim(mode):
++    def f(x, chars=Ellipsis):
++        if x is None or chars is None:
++            return None
++        s = V.to_text(x)
++        cs = " " if chars is Ellipsis else V.to_text(chars)
++        if mode in ("both", "left"):
++            s = s.lstrip(cs) if cs else s
++        if mode in ("both", "right"):
++            s = s.rstrip(cs) if cs else s
++        return s
++    return f
++
++
++def _minmax(is_max, coll=None):
++    """Scalar min()/max(): NULL if any argument is NULL; min keeps the last
++    of equal values, max the first (as SQLite's minmaxFunc does)."""
++    def f(*a):
++        best = None
++        for i, x in enumerate(a):
++            if x is None:
++                return None
++            if i == 0:
++                best = x
+                 continue
+-            out.append(env)
+-        if q["order"]:
+-            def cmp(x, y):
+-                for e, desc in q["order"]:
+-                    c = V.compare(self.eval(e, x, q), self.eval(e, y, q))
+-                    if c:
+-                        return -c if desc else c
++            c = V.cmp(best, x, coll)
++            if (is_max and c < 0) or (not is_max and c >= 0):
++                best = x
++        return best
++    return f
++
++
++# ---------------------------------------------------------------- printf
++
++def _ld(x):
++    """Round a positive Fraction to an x87 long double (64-bit significand, nearest-even)."""
++    n, d = x.numerator, x.denominator
++    e = n.bit_length() - d.bit_length()
++    if (n << max(0, -e)) < (d << max(0, e)):
++        e -= 1
++    sh = 63 - e  # scale so the significand has 64 bits
++    num, den = (n << sh, d) if sh >= 0 else (n, d << -sh)
++    q, rem = divmod(num, den)
++    if 2 * rem > den or (2 * rem == den and q & 1):
++        q += 1
++    return Fraction(q, 1 << sh) if sh >= 0 else Fraction(q << -sh)
++
++
++_LD = {k: _ld(Fraction(10) ** k) for k in (119, 29, 19, -100, -10, -1, -97, 100, 10, 7, 17, 1)}
++_LD_E19 = Fraction(1e19)
++
++
++def fp_decode(r, iround, mxround):
++    """sqlite3FpDecode: (sign, digits, iDP, special) for a finite or special double."""
++    if r != r:
++        return "+", "", 0, 2
++    if r < 0.0:
++        sign = "-"
++        r = -r
++    elif r == 0.0:
++        return "+", "0", 1, 0
++    else:
++        sign = "+"
++    if r == math.inf:
++        return sign, "", 0, 1
++    exp = 0
++    # x87 80-bit "long double" scaling, as sqlite3FpDecode does on x86-64
++    rr = Fraction(r)
++    if rr >= _LD_E19:
++        while rr >= _LD[119]:
++            exp += 100; rr = _ld(rr * _LD[-100])
++        while rr >= _LD[29]:
++            exp += 10; rr = _ld(rr * _LD[-10])
++        while rr >= _LD[19]:
++            exp += 1; rr = _ld(rr * _LD[-1])
++    else:
++        while rr < _LD[-97]:
++            exp -= 100; rr = _ld(rr * _LD[100])
++        while rr < _LD[7]:
++            exp -= 10; rr = _ld(rr * _LD[10])
++        while rr < _LD[17]:
++            exp -= 1; rr = _ld(rr * _LD[1])
++    v = rr.numerator // rr.denominator
++    digits = list(str(v))
++    n = len(digits)
++    idp = n + exp
++    if iround < 0:
++        iround = idp - iround
++        if iround == 0 and digits[0] >= "5":
++            iround = 1
++            digits.insert(0, "0")
++            n += 1
++            idp += 1
++    if iround > 0 and (iround < n or n > mxround):
++        if iround > mxround:
++            iround = mxround
++        z = digits
++        carry = iround < len(z) and z[iround] >= "5"
++        z = z[:iround]
++        n = iround
++        if carry:
++            j = iround - 1
++            while True:
++                if z[j] < "9":
++                    z[j] = chr(ord(z[j]) + 1)
++                    break
++                z[j] = "0"
++                if j == 0:
++                    z.insert(0, "1")
++                    n += 1
++                    idp += 1
++                    break
++                j -= 1
++        digits = z
++    s = "".join(digits[:n]).rstrip("0")
++    if not s:
++        s = "0"
++    return sign, s, idp, 0
++
++
++class _Args:
++    def __init__(self, args):
++        self.args = args
++        self.i = 0
++
++    def next(self):
++        if self.i >= len(self.args):
++            return Ellipsis
++        v = self.args[self.i]
++        self.i += 1
++        return v
++
++    def int(self):
++        v = self.next()
++        if v is Ellipsis or v is None:
++            return 0
++        return V.to_int(v)
++
++    def cint(self):
++        """getIntArg() cast to a C int, for a * width or precision."""
++        v = self.int() & 0xffffffff
++        return v - (1 << 32) if v >= (1 << 31) else v
++
++    def real(self):
++        v = self.next()
++        if v is Ellipsis or v is None:
++            return 0.0
++        return V.to_real(v)
++
++    def text(self):
++        v = self.next()
++        if v is Ellipsis or v is None:
++            return None
++        return V.to_text(v)
++
++
++def _fmt_float(xtype, r, precision, flags):
++    left, plus, space, alt, alt2, zero, thou = flags
++    if precision < 0:
++        precision = 6
++    if xtype == "f":
++        iround = -precision
++    elif xtype == "g":
++        iround = precision
++    else:
++        iround = precision + 1
++    sign, z, idp, special = fp_decode(r, iround, 26 if alt2 else 16)
++    prefix = ""
++    if special:
++        if special == 2:
++            return ("null" if zero else "NaN"), "", False
++        if zero:
++            z, idp = "9", 1000
++        else:
++            if sign == "-":
++                return "-Inf", "", False
++            if plus or space:
++                return ("+" if plus else " ") + "Inf", "", False
++            return "Inf", "", False
++    if sign == "-":
++        prefix = "-"
++    else:
++        prefix = "+" if plus else (" " if space else "")
++    exp = idp - 1
++    if xtype == "g" and precision > 0:
++        precision -= 1
++    if xtype == "g":
++        rtz = not alt
++        if exp < -4 or exp > precision:
++            xtype = "e"
++        else:
++            precision = precision - exp
++            xtype = "f"
++    else:
++        rtz = alt2
++    e2 = 0 if xtype == "e" else idp - 1
++    out = [prefix]
++    dp = precision > 0 or alt or alt2
++    j = 0
++    n = len(z)
++    if e2 < 0:
++        out.append("0")
++    else:
++        while e2 >= 0:
++            out.append(z[j] if j < n else "0")
++            if j < n:
++                j += 1
++            if thou and e2 % 3 == 0 and e2 > 1:
++                out.append(",")
++            e2 -= 1
++    if dp:
++        out.append(".")
++    e2 += 1
++    while e2 < 0 and precision > 0:
++        out.append("0")
++        precision -= 1
++        e2 += 1
++    while precision > 0:
++        out.append(z[j] if j < n else "0")
++        if j < n:
++            j += 1
++        precision -= 1
++    s = "".join(out)
++    if rtz and dp:
++        s = s.rstrip("0")
++        if s.endswith("."):
++            s = s + "0" if alt2 else s[:-1]
++    if xtype == "e":
++        ex = idp - 1
++        s += "e"
++        if ex < 0:
++            s += "-"
++            ex = -ex
++        else:
++            s += "+"
++        if ex >= 100:
++            s += str(ex // 100)
++            ex %= 100
++        s += "%d%d" % (ex // 10, ex % 10)
++    return s, prefix, True
++
++
++def f_printf(*args):
++    if not args or args[0] is None:
++        return None
++    fmt = V.to_text(args[0])
++    a = _Args(args[1:])
++    out = []
++    i = 0
++    n = len(fmt)
++    while i < n:
++        c = fmt[i]
++        if c != "%":
++            j = fmt.find("%", i)
++            if j < 0:
++                j = n
++            out.append(fmt[i:j])
++            i = j
++            continue
++        i += 1
++        if i >= n:
++            out.append("%")
++            break
++        left = plus = space = alt = alt2 = zero = False
++        thou = False
++        width = 0
++        precision = -1
++        while i < n:
++            c = fmt[i]
++            if c == "-":
++                left = True
++            elif c == "+":
++                plus, space = True, False
++            elif c == " ":
++                space, plus = True, False
++            elif c == "#":
++                alt = True
++            elif c == "!":
++                alt2 = True
++            elif c == "0":
++                zero = True
++            elif c == ",":
++                thou = True
++            else:
++                break
++            i += 1
++        if i < n and fmt[i] == "*":
++            width = a.cint()
++            if width < 0:
++                left = True
++                width = -width if width >= -2147483647 else 0
++            i += 1
++        else:
++            w = 0
++            while i < n and fmt[i].isdigit():
++                w = w * 10 + int(fmt[i])
++                i += 1
++            width = w & 0x7fffffff
++        if i < n and fmt[i] == ".":
++            i += 1
++            if i < n and fmt[i] == "*":
++                precision = a.cint()
++                if precision < 0:
++                    precision = -precision if precision >= -2147483647 else -1
++                i += 1
++            else:
++                p = 0
++                while i < n and fmt[i].isdigit():
++                    p = p * 10 + int(fmt[i])
++                    i += 1
++                precision = p & 0x7fffffff
++        while i < n and fmt[i] == "l":
++            i += 1
++        if i >= n:
++            break
++        if width >= 1000000000:
++            return None  # SQLITE_TOOBIG: printf() gives NULL
++        if precision >= 1000000000 and fmt[i] in "diuxXoc":
++            return None
++        if precision > 100000000 and fmt[i] in "feEgG":
++            precision = 100000000
++        c = fmt[i]
++        i += 1
++        prefix = ""
++        zpad_done = False
++        if c in "di":
++            v = a.int()
++            if v < 0:
++                body = str(-v)
++                prefix = "-"
++            else:
++                body = str(v)
++                prefix = "+" if plus else (" " if space else "")
++            text = _int_body(body, precision, width, zero, prefix, thou, "")
++        elif c == "u":
++            v = a.int() & 0xFFFFFFFFFFFFFFFF
++            text = _int_body(str(v), precision, width, zero, "", thou, "")
++        elif c in "xXo":
++            v = a.int() & 0xFFFFFFFFFFFFFFFF
++            body = ("%x" if c == "x" else "%X" if c == "X" else "%o") % v
++            pre = ""
++            if alt and v != 0:
++                pre = {"x": "0x", "X": "0X", "o": "0"}[c]
++            text = _int_body(body, precision, width, zero, "", False, pre)
++        elif c in "feEgG":
++            r = a.real()
++            xt = c.lower()
++            s, pfx, padok = _fmt_float(xt, r, precision, (left, plus, space, alt, alt2, zero, thou))
++            if c in "EG":
++                s = s.replace("e", "E")
++            if padok and zero and not left and len(s) < width:
++                k = 1 if pfx else 0
++                s = s[:k] + "0" * (width - len(s)) + s[k:]
++            text = s
++        elif c in "sz":
++            t = a.text()
++            t = "" if t is None else t
++            if precision >= 0:
++                t = _cut(t, precision, alt2)
++            text = t
++        elif c in "qQw":
++            t = a.text()
++            q = "'" if c in "qQ" else '"'
++            if t is None:
++                t = "NULL" if c == "Q" else "(NULL)"
++                body = t[:precision] if precision >= 0 else t
++            else:
++                if precision >= 0:
++                    t = _cut(t, precision, alt2)
++                body = t.replace(q, q + q)
++                if c == "Q":
++                    body = "'" + body + "'"
++            text = body
++        elif c == "c":
++            t = a.text()
++            ch = t[0] if t else "\x00"
++            if precision > 1:
++                ch = ch * precision
++            text = ch
++        elif c == "%":
++            text = "%"
++        else:
++            break
++        out.append(_pad(text, width, left, alt2 and c in "sqQwzc"))
++    # nothing appended at all leaves SQLite's accumulator unallocated: NULL
++    return "".join(out) if out else None
++
++
++def _cut(t, precision, chars):
++    if chars:
++        return t[:precision]
++    b = t.encode("utf-8")
++    if len(b) <= precision:
++        return t
++    return b[:precision].decode("utf-8", "ignore")
++
++
++def _int_body(body, precision, width, zero, prefix, thou, pre):
++    if zero and precision < width - (1 if prefix else 0):
++        precision = width - (1 if prefix else 0)
++    if len(body) < precision:
++        body = "0" * (precision - len(body)) + body
++    if thou:
++        head = len(body) % 3 or 3
++        parts = [body[:head]]
++        k = head
++        while k < len(body):
++            parts.append(body[k:k + 3])
++            k += 3
++        body = ",".join(parts)
++    return pre + prefix + body if False else (prefix + body if not pre else pre + prefix + body)
++
++
++def _pad(text, width, left, chars):
++    ln = len(text) if chars else len(text.encode("utf-8"))
++    if width > ln:
++        if left:
++            return text + " " * (width - ln)
++        return " " * (width - ln) + text
++    return text
++
++
++def f_quote(x):
++    if x is None:
++        return "NULL"
++    if isinstance(x, int):
++        return str(x)
++    if isinstance(x, float):
++        s = f_printf("%!0.15g", x)
++        try:
++            back = float(s)
++        except ValueError:
++            back = None
++        if back != x:
++            s = f_printf("%!0.20e", x)
++        return s
++    return "'" + x.replace("'", "''") + "'"
++
++
++def f_hex(x):
++    if x is None:
++        return ""
++    return V.to_text(x).encode("utf-8").hex().upper()
++
++
++def f_char(*a):
++    out = []
++    for x in a:
++        i = V.to_int(x) if x is not None else 0
++        if i < 0 or i > 0x10FFFF:
++            i = 0xFFFD
++        out.append(chr(i))
++    return "".join(out)
++
++
++def f_unicode(x):
++    if x is None:
++        return None
++    s = V.to_text(x)
++    return ord(s[0]) if s else None
++
++
++def f_concat(*a):
++    return "".join(V.to_text(x) for x in a if x is not None)
++
++
++def f_concat_ws(sep, *a):
++    if sep is None:
++        return None
++    parts = [V.to_text(x) for x in a if x is not None]
++    return V.to_text(sep).join(t for t in parts if t != "")
++
++
++def f_sign(x):
++    if x is None:
++        return None
++    if isinstance(x, str):
++        n = V.well_formed(x)
++        if n is None:
++            return None
++        x = n
++    return -1 if x < 0 else (1 if x > 0 else 0)
++
++
++def like_escape(esc):
++    if esc is None:
++        return None
++    e = V.to_text(esc)
++    if len(e) != 1:
++        raise SqlError("ESCAPE expression must be a single character")
++    return e
++
++
++def f_like(p, s, esc=Ellipsis):
++    if esc is not Ellipsis:
++        if esc is None:
++            return None
++        esc = like_escape(esc)
++    else:
++        esc = None
++    if p is None or s is None:
++        return None
++    return int(V.like(V.to_text(s), V.to_text(p), esc))
++
++
++def f_glob(p, s):
++    if p is None or s is None:
++        return None
++    return int(V.glob(V.to_text(s), V.to_text(p)))
++
++
++SCALARS = {
++    "abs": (1, 1, f_abs),
++    "length": (1, 1, f_length),
++    "upper": (1, 1, f_upper),
++    "lower": (1, 1, f_lower),
++    "typeof": (1, 1, f_typeof),
++    "coalesce": (2, 99, f_coalesce),
++    "ifnull": (2, 2, f_coalesce),
++    "nullif": (2, 2, f_nullif),
++    "substr": (2, 3, f_substr),
++    "round": (1, 2, f_round),
++    "instr": (2, 2, f_instr),
++    "replace": (3, 3, f_replace),
++    "trim": (1, 2, _trim("both")),
++    "ltrim": (1, 2, _trim("left")),
++    "rtrim": (1, 2, _trim("right")),
++    "min": (2, 99, _minmax(False)),
++    "max": (2, 99, _minmax(True)),
++    "printf": (0, 99, f_printf),
++    "format": (0, 99, f_printf),
++    "quote": (1, 1, f_quote),
++    "hex": (1, 1, f_hex),
++    "char": (0, 99, f_char),
++    "unicode": (1, 1, f_unicode),
++    "concat": (1, 99, f_concat),
++    "concat_ws": (2, 99, f_concat_ws),
++    "sign": (1, 1, f_sign),
++    "like": (2, 3, f_like),
++    "glob": (2, 2, f_glob),
++    "substring": (2, 3, f_substr),
++    "iif": (3, 3, None),
++}
++
++
++# ---------------------------------------------------------------- compiler
++
++def order_keyfn(get, desc, nulls, coll):
++    """Key for one ORDER BY term, to be used with sort(reverse=desc)."""
++    nulls_first = (nulls == "first") if nulls else (not desc)
++    if desc:
++        nflag = 1 if nulls_first else 0
++    else:
++        nflag = 0 if nulls_first else 1
++    other = 1 - nflag
++    sk = V.sort_key
++
++    def k(item):
++        v = get(item)
++        if v is None:
++            return (nflag, 0, 0)
++        return (other,) + sk(v, coll)
++    return k
++
++
++def sort_items(items, terms):
++    """Stable multi-key sort. terms: list of (getter, desc, nulls, coll)."""
++    for get, desc, nulls, coll in reversed(terms):
++        items.sort(key=order_keyfn(get, desc, nulls, coll), reverse=desc)
++    return items
++
++
++class AggSpec:
++    __slots__ = ("name", "new", "step", "final", "inverse", "argf", "distinct", "dcoll",
++                 "filt", "order", "pair")
++
++    def __init__(self, name, distinct, star, coll, argf, dcoll, filt, order, pair):
++        self.name = name
++        self.new, self.step, self.final, self.inverse = make_agg(name, distinct, star, coll)
++        self.argf = argf
++        self.distinct = distinct
++        self.dcoll = dcoll
++        self.filt = filt
++        self.order = order
++        self.pair = pair
++
++
++class AggCollector:
++    def __init__(self):
++        self.specs = []
++
++
++class AggRun:
++    """Running state of one aggregate call within one group."""
++    __slots__ = ("spec", "st", "seen", "buf")
++
++    def __init__(self, spec):
++        self.spec = spec
++        self.st = spec.new()
++        self.seen = set() if spec.distinct else None
++        self.buf = [] if spec.order else None
++
++    def add(self, c):
++        sp = self.spec
++        if sp.filt is not None and not V.truth(sp.filt(c)):
++            return
++        v = sp.argf(c) if sp.argf is not None else None
++        if sp.distinct:
++            x = v[0] if sp.pair else v
++            if x is None:
++                return
++            k = V.group_key(x, sp.dcoll)
++            if k in self.seen:
++                return
++            self.seen.add(k)
++        if self.buf is not None:
++            self.buf.append((tuple(f(c) for f, _, _, _ in sp.order), v))
++            return
++        sp.step(self.st, v)
++
++    def value(self):
++        sp = self.spec
++        if self.buf is not None:
++            items = self.buf
++            sort_items(items, [((lambda it, i=i: it[0][i]), d, n, c)
++                               for i, (_, d, n, c) in enumerate(sp.order)])
++            for _, v in items:
++                sp.step(self.st, v)
++            self.buf = None
++        return sp.final(self.st)
++
++
++class WinFunc:
++    __slots__ = ("name", "argfs", "filt", "star", "spec", "agg", "coll", "pair")
++
++
++class WinSpec:
++    __slots__ = ("key", "part", "order", "unit", "start", "end")
++
++
++class WinCollector:
++    def __init__(self, named):
++        self.named = named
++        self.funcs = []
++
++
++def _col_getter(depth, si, ci):
++    if depth == 0:
++        def f(ctx):
++            r = ctx.rows[si]
++            return None if r is None else r[ci]
++    elif depth == 1:
++        def f(ctx):
++            r = ctx.parent.rows[si]
++            return None if r is None else r[ci]
++    else:
++        def f(ctx):
++            c = ctx
++            for _ in range(depth):
++                c = c.parent
++            r = c.rows[si]
++            return None if r is None else r[ci]
++    return f
++
++
++def _cmp_fn(op):
++    if op == "=":
++        return lambda c: c == 0
++    if op == "!=":
++        return lambda c: c != 0
++    if op == "<":
++        return lambda c: c < 0
++    if op == "<=":
++        return lambda c: c <= 0
++    if op == ">":
++        return lambda c: c > 0
++    return lambda c: c >= 0
++
++
++AGG_ARGS = {"count": (0, 1), "sum": (1, 1), "total": (1, 1), "avg": (1, 1), "min": (1, 1),
++            "max": (1, 1), "group_concat": (1, 2), "string_agg": (2, 2)}
++WIN_ARGS = {"row_number": (0, 0), "rank": (0, 0), "dense_rank": (0, 0), "percent_rank": (0, 0),
++            "cume_dist": (0, 0), "ntile": (1, 1), "lag": (1, 3), "lead": (1, 3),
++            "first_value": (1, 1), "last_value": (1, 1), "nth_value": (2, 2)}
++
++
++def _parse_const(node):
++    """sqlite3ExprIsConstant at parse time: no columns, calls or subqueries."""
++    if not isinstance(node, tuple) or not node:
++        return True
++    if node[0] in ("col", "func", "win", "subq", "exists", "insel"):
++        return False
++    for part in node[1:]:
++        if isinstance(part, tuple) and part and isinstance(part[0], str):
++            if not _parse_const(part):
++                return False
++        elif isinstance(part, list):
++            for it in part:
++                if isinstance(it, tuple) and it and isinstance(it[0], str):
++                    if not _parse_const(it):
++                        return False
++                elif isinstance(it, tuple):
++                    for x in it:
++                        if isinstance(x, tuple) and x and isinstance(x[0], str) and not _parse_const(x):
++                            return False
++    return True
++
++
++class CteDef:
++    def __init__(self, name, cols, sel):
++        self.name = name
++        self.cols = cols
++        self.sel = sel
++        self.stack = None
++        self.working = None
++        self.busy = False
++
++
++class Compiler:
++    def __init__(self, db):
++        self.db = db
++        self.wins = None
++        self.ctes = []
++        self.affmap = {}
++        self.depth = 0
++        self.compiling = {}
++
++    def expr(self, node, scope, aggs):
++        """Return (fn(ctx), affinity)."""
++        tag = node[0]
++        m = getattr(self, "e_" + tag)
++        r = m(node, scope, aggs)
++        self.affmap[id(node)] = r[1]
++        return r
++
++    def e_lit(self, node, scope, aggs):
++        v = node[1]
++        return (lambda ctx: v), None
++
++    def e_col(self, node, scope, aggs):
++        depth, si, ci, aff, _ = scope.resolve(node[1], node[2])
++        return _col_getter(depth, si, ci), aff
++
++    def e_collate(self, node, scope, aggs):
++        coll_name(node[2])
++        return self.expr(node[1], scope, aggs)
++
++    def e_neg(self, node, scope, aggs):
++        if node[1][0] == "lit" and isinstance(node[1][1], (int, float)) and node[1][1] is not None:
++            v = -node[1][1]  # a negative literal, so -0.0 stays -0.0
++            return (lambda ctx: v), None
++        f, _ = self.expr(node[1], scope, aggs)
++        return (lambda ctx: V.negate(f(ctx))), None
++
++    def e_pos(self, node, scope, aggs):
++        f, _ = self.expr(node[1], scope, aggs)
++        return f, None  # unary + keeps the value but drops the affinity
++
++    def e_not(self, node, scope, aggs):
++        f, _ = self.expr(node[1], scope, aggs)
++
++        def g(ctx):
++            t = V.truth(f(ctx))
++            return None if t is None else int(not t)
++        return g, None
++
++    def e_isnull(self, node, scope, aggs):
++        f, _ = self.expr(node[1], scope, aggs)
++        neg = node[2]
++        return (lambda ctx: int((f(ctx) is None) != neg)), None
++
++    def comparator(self, na, fa, affa, nb, fb, affb, scope):
++        ca, cb = V.compare_affinities(affa, affb)
++        coll = binary_coll(na, nb, scope)
++        return self.compare_with(fa, fb, ca, cb, coll), ca, cb
++
++    @staticmethod
++    def compare_with(fa, fb, ca, cb, coll=None):
++        def compare(ctx):
++            x = fa(ctx)
++            if x is None:
++                return None
++            y = fb(ctx)
++            if y is None:
++                return None
++            if ca:
++                x = V.apply_affinity(x, ca)
++            if cb:
++                y = V.apply_affinity(y, cb)
++            return V.cmp(x, y, coll)
++        return compare
++
++    def e_bin(self, node, scope, aggs):
++        op = node[1]
++        fa, affa = self.expr(node[2], scope, aggs)
++        fb, affb = self.expr(node[3], scope, aggs)
++        if op == "AND":
++            def g(ctx):
++                a = V.truth(fa(ctx))
++                if a is False:
++                    return 0
++                b = V.truth(fb(ctx))
++                if b is False:
++                    return 0
++                if a is None or b is None:
++                    return None
++                return 1
++            return g, None
++        if op == "OR":
++            def g(ctx):
++                a = V.truth(fa(ctx))
++                if a is True:
++                    return 1
++                b = V.truth(fb(ctx))
++                if b is True:
++                    return 1
++                if a is None or b is None:
++                    return None
+                 return 0
+-            out.sort(key=functools.cmp_to_key(cmp))
+-        if q["limit"] is not None:
+-            out = out[:self.eval(q["limit"], {}, q)]
+-        if any(isinstance(e, tuple) and e[0] == "call" and e[1] == "count" for e, _ in q["cols"]):
+-            return [(len(out),)]
+-        result = []
+-        for env in out:
+-            row = []
+-            for e, _ in q["cols"]:
+-                if e == "star":
+-                    row.extend(env[c] for c in cols)
+-                else:
+-                    row.append(self.eval(e, env, q))
+-            result.append(tuple(row))
+-        return result
++            return g, None
++        if op in ("IS", "ISNOT"):
++            ca, cb = V.compare_affinities(affa, affb)
++            coll = binary_coll(node[2], node[3], scope)
++            want = op == "IS"
++
++            def g(ctx):
++                x = fa(ctx)
++                y = fb(ctx)
++                if x is None or y is None:
++                    return int((x is None and y is None) == want)
++                if ca:
++                    x = V.apply_affinity(x, ca)
++                if cb:
++                    y = V.apply_affinity(y, cb)
++                return int((V.cmp(x, y, coll) == 0) == want)
++            return g, None
++        if op in ("=", "!=", "<", "<=", ">", ">="):
++            compare, _, _ = self.comparator(node[2], fa, affa, node[3], fb, affb, scope)
++            test = _cmp_fn(op)
++
++            def g(ctx):
++                c = compare(ctx)
++                return None if c is None else int(test(c))
++            return g, None
++        if op == "||":
++            return (lambda ctx: V.concat(fa(ctx), fb(ctx))), None
++        return (lambda ctx: V.arith(op, fa(ctx), fb(ctx))), None
+ 
+-    def eval(self, e, env, q):
+-        kind = e[0]
+-        if kind == "lit":
+-            return e[1]
+-        if kind == "col":
+-            if e[1] not in (None, q["alias"]) or e[2] not in env:
+-                raise SqlError("no such column: %s" % e[2])
+-            return env[e[2]]
+-        if kind == "neg":
+-            v = self.eval(e[1], env, q)
+-            return None if v is None else -V.to_number(v)
+-        if kind == "arith":
+-            a, b = self.eval(e[2], env, q), self.eval(e[3], env, q)
++    def e_like(self, node, scope, aggs):
++        fa, _ = self.expr(node[1], scope, aggs)
++        fb, _ = self.expr(node[2], scope, aggs)
++        neg = node[3]
++        fe = self.expr(node[4], scope, aggs)[0] if node[4] is not None else None
++
++        def g(ctx):
++            a = fa(ctx)
++            b = fb(ctx)
++            esc = None
++            if fe is not None:
++                e = fe(ctx)
++                if e is None:
++                    return None
++                esc = like_escape(e)
+             if a is None or b is None:
+                 return None
+-            a, b = V.to_number(a), V.to_number(b)
+-            if e[1] == "+":
+-                return a + b
+-            if e[1] == "-":
+-                return a - b
+-            if e[1] == "*":
+-                return a * b
+-            if b == 0:
+-                return None
+-            return a / b
+-        if kind == "cmp":
+-            a, b = self.eval(e[2], env, q), self.eval(e[3], env, q)
++            return int(V.like(V.to_text(a), V.to_text(b), esc) != neg)
++        return g, None
++
++    def e_glob(self, node, scope, aggs):
++        fa, _ = self.expr(node[1], scope, aggs)
++        fb, _ = self.expr(node[2], scope, aggs)
++        neg = node[3]
++
++        def g(ctx):
++            a = fa(ctx)
++            b = fb(ctx)
+             if a is None or b is None:
+                 return None
+-            c = V.compare(a, b)
+-            return int({"=": c == 0, "==": c == 0, "!=": c != 0, "<>": c != 0, "<": c < 0,
+-                        "<=": c <= 0, ">": c > 0, ">=": c >= 0}[e[1]])
+-        if kind == "isnull":
+-            v = self.eval(e[2], env, q) is None
+-            return int(not v if e[1] else v)
+-        if kind == "not":
+-            v = self.eval(e[1], env, q)
+-            return None if v is None else int(not v)
+-        if kind in ("and", "or"):
+-            a, b = self.eval(e[1], env, q), self.eval(e[2], env, q)
+-            if kind == "and":
+-                return int(bool(a) and bool(b))
+-            return int(bool(a) or bool(b))
+-        if kind == "call":
+-            args = [self.eval(a, env, q) for a in e[2] if a != "*"]
+-            fn = {"abs": abs, "length": len, "upper": str.upper, "lower": str.lower}.get(e[1])
+-            if fn is None:
+-                raise SqlError("no such function: %s" % e[1])
+-            return None if args[0] is None else fn(args[0])
+-        raise SqlError("cannot evaluate %r" % (kind,))
++            return int(V.glob(V.to_text(a), V.to_text(b)) != neg)
++        return g, None
++
++    def e_between(self, node, scope, aggs):
++        fx, affx = self.expr(node[1], scope, aggs)
++        flo, afflo = self.expr(node[2], scope, aggs)
++        fhi, affhi = self.expr(node[3], scope, aggs)
++        neg = node[4]
++        c1, _, _ = self.comparator(node[1], fx, affx, node[2], flo, afflo, scope)
++        c2, _, _ = self.comparator(node[1], fx, affx, node[3], fhi, affhi, scope)
++
++        def g(ctx):
++            a = c1(ctx)
++            a = None if a is None else a >= 0
++            if a is False:
++                r = 0
++            else:
++                b = c2(ctx)
++                b = None if b is None else b <= 0
++                if b is False:
++                    r = 0
++                elif a is None or b is None:
++                    return None
++                else:
++                    r = 1
++            return int(not r) if neg else r
++        return g, None
++
++    def e_inlist(self, node, scope, aggs):
++        fx, affx = self.expr(node[1], scope, aggs)
++        items = [self.expr(it, scope, aggs) for it in node[2]]
++        neg = node[3]
++        if len(node[2]) == 1 and _parse_const(node[2][0]):
++            # SQLite's parser turns x IN (constant) into x = +constant
++            fi, affi = items[0]
++            compare, _, _ = self.comparator(node[1], fx, affx, ("pos", node[2][0]), fi, None, scope)
++
++            def g1(ctx):
++                c = compare(ctx)
++                if c is None:
++                    return None
++                return int((c == 0) != neg)
++            return g1, None
++        conv = affx if affx != V.BLOB else None
++        coll = nn_coll(collseq(node[1], scope))
++        comps = [self.compare_with(fx, fi, conv, conv, coll) for fi, affi in items]
++        if not comps:
++            v = int(neg)
++            return (lambda ctx: v), None
++
++        def g(ctx):
++            if fx(ctx) is None:
++                return None
++            saw_null = False
++            for c in comps:
++                r = c(ctx)
++                if r is None:
++                    saw_null = True
++                elif r == 0:
++                    return 0 if neg else 1
++            if saw_null:
++                return None
++            return 1 if neg else 0
++        return g, None
++
++    def subquery(self, sel, scope, ncols=None):
++        saved = self.wins
++        self.wins = None
++        self.depth += 1
++        try:
++            sub = SelectPlan(self, sel, scope)
++        finally:
++            self.wins = saved
++            self.depth -= 1
++        if ncols is not None and sub.width != ncols:
++            raise SqlError("sub-select returns %d columns - expected %d" % (sub.width, ncols))
++        if sub.correlated:
++            return (lambda ctx: sub.run(ctx)), sub
++        cache = []
++
++        def run(ctx):
++            if not cache:
++                cache.append(sub.run(ctx))
++            return cache[0]
++        return run, sub
++
++    def e_insel(self, node, scope, aggs):
++        fx, affx = self.expr(node[1], scope, aggs)
++        run, sub = self.subquery(node[2], scope, 1)
++        neg = node[3]
++        affy = sub.affs[0]
++        ca, cb = V.compare_affinities(affx, affy)
++        first = sub.cores[0][1]
++        coll = pair_coll(has_collate(node[1]), collseq(node[1], scope),
++                         first.ohas[0], first.ocolls[0])
++
++        if not sub.correlated:
++            memo = []
++
++            def lookup():
++                if not memo:
++                    keys = set()
++                    has_null = False
++                    for r in run(None):
++                        y = r[0]
++                        if y is None:
++                            has_null = True
++                            continue
++                        if cb:
++                            y = V.apply_affinity(y, cb)
++                        keys.add(V.group_key(y, coll))
++                    memo.append((keys, has_null, bool(keys) or has_null))
++                return memo[0]
++
++            def h(ctx):
++                keys, has_null, nonempty = lookup()
++                if not nonempty:
++                    return int(neg)
++                x = fx(ctx)
++                if x is None:
++                    return None
++                if ca:
++                    x = V.apply_affinity(x, ca)
++                if V.group_key(x, coll) in keys:
++                    return 0 if neg else 1
++                if has_null:
++                    return None
++                return 1 if neg else 0
++            return h, None
++
++        def g(ctx):
++            rows = run(ctx)
++            if not rows:
++                return int(neg)
++            x = fx(ctx)
++            if x is None:
++                return None
++            if ca:
++                x = V.apply_affinity(x, ca)
++            saw_null = False
++            for r in rows:
++                y = r[0]
++                if y is None:
++                    saw_null = True
++                    continue
++                if cb:
++                    y = V.apply_affinity(y, cb)
++                if V.cmp(x, y, coll) == 0:
++                    return 0 if neg else 1
++            if saw_null:
++                return None
++            return 1 if neg else 0
++        return g, None
++
++    def e_exists(self, node, scope, aggs):
++        run, _ = self.subquery(node[1], scope)
++        return (lambda ctx: int(bool(run(ctx)))), None
++
++    def e_subq(self, node, scope, aggs):
++        run, sub = self.subquery(node[1], scope, 1)
++
++        def g(ctx):
++            rows = run(ctx)
++            return rows[0][0] if rows else None
++        return g, sub.affs[0]
++
++    def e_case(self, node, scope, aggs):
++        base = node[1]
++        whens = node[2]
++        fe = self.expr(node[3], scope, aggs)[0] if node[3] is not None else (lambda ctx: None)
++        if base is None:
++            arms = [(self.expr(w, scope, aggs)[0], self.expr(t, scope, aggs)[0]) for w, t in whens]
++
++            def g(ctx):
++                for w, t in arms:
++                    if V.truth(w(ctx)):
++                        return t(ctx)
++                return fe(ctx)
++            return g, None
++        fb, affb = self.expr(base, scope, aggs)
++        arms = []
++        for w, t in whens:
++            fw, affw = self.expr(w, scope, aggs)
++            arms.append((self.comparator(base, fb, affb, w, fw, affw, scope)[0],
++                         self.expr(t, scope, aggs)[0]))
++
++        def g(ctx):
++            for c, t in arms:
++                if c(ctx) == 0:
++                    return t(ctx)
++            return fe(ctx)
++        return g, None
++
++    def e_cast(self, node, scope, aggs):
++        f, _ = self.expr(node[1], scope, aggs)
++        aff = V.type_affinity(node[2])
++        return (lambda ctx: V.cast(f(ctx), aff)), aff
++
++    def order_terms(self, terms, scope, aggs):
++        out = []
++        for e, desc, nulls in terms:
++            f = self.expr(e, scope, aggs)[0]
++            out.append((f, desc, nulls, nn_coll(collseq(e, scope))))
++        return out
++
++    def e_func(self, node, scope, aggs):
++        _, name, args, distinct, star, filt, aorder = node
++        if name in WINDOW_ONLY:
++            raise SqlError("misuse of window function %s()" % name)
++        if is_agg_call(node):
++            if aggs is None:
++                raise SqlError("misuse of aggregate function %s()" % name)
++            lo, hi = AGG_ARGS[name]
++            if star:
++                if name != "count":
++                    raise SqlError("wrong number of arguments to function %s()" % name)
++            elif not lo <= len(args) <= hi:
++                raise SqlError("wrong number of arguments to function %s()" % name)
++            if name == "count" and not args:
++                star = True
++            if distinct and len(args) != 1:
++                raise SqlError("DISTINCT aggregates must have exactly one argument")
++            saved = self.wins
++            self.wins = None
++            try:
++                fs = [self.expr(a, scope, None)[0] for a in args]
++                ff = self.expr(filt, scope, None)[0] if filt is not None else None
++                order = self.order_terms(aorder, scope, None) if aorder else None
++            finally:
++                self.wins = saved
++            pair = name in ("group_concat", "string_agg")
++            if pair:
++                f0 = fs[0]
++                if len(fs) == 2:
++                    f1 = fs[1]
++                    argf = lambda c: (f0(c), f1(c))
++                else:
++                    argf = lambda c: (f0(c), ",")
++            else:
++                argf = fs[0] if fs else None
++            coll = first_coll(args, scope) if name in ("min", "max") else None
++            dcoll = nn_coll(collseq(args[0], scope)) if distinct else None
++            k = len(aggs.specs)
++            aggs.specs.append(AggSpec(name, distinct, star, coll, argf, dcoll, ff, order, pair))
++            return (lambda ctx: ctx.aggs[k]), None
++        if filt is not None:
++            raise SqlError("FILTER may not be used with non-aggregate %s()" % name)
++        if aorder:
++            raise SqlError("ORDER BY may not be used with non-aggregate %s()" % name)
++        if name not in SCALARS:
++            raise SqlError("no such function: %s" % name)
++        lo, hi, impl = SCALARS[name]
++        if star or distinct or not lo <= len(args) <= hi:
++            raise SqlError("wrong number of arguments to function %s()" % name)
++        fs = [self.expr(a, scope, aggs)[0] for a in args]
++        if name == "iif":
++            fc, fa, fb = fs
++            return (lambda ctx: fa(ctx) if V.truth(fc(ctx)) else fb(ctx)), None
++        if name in ("min", "max"):
++            impl = _minmax(name == "max", first_coll(args, scope))
++        elif name == "nullif":
++            coll = first_coll(args, scope)
++            impl = lambda a, b: f_nullif(a, b, coll)
++        if len(fs) == 1:
++            f0 = fs[0]
++            return (lambda ctx: impl(f0(ctx))), None
++        if len(fs) == 2:
++            f0, f1 = fs
++            return (lambda ctx: impl(f0(ctx), f1(ctx))), None
++        return (lambda ctx: impl(*[f(ctx) for f in fs])), None
++
++    def e_win(self, node, scope, aggs):
++        _, name, args, distinct, star, filt, spec = node
++        if self.wins is None:
++            raise SqlError("misuse of window function %s()" % name)
++        wc = self.wins
++        if name in WINDOW_ONLY:
++            lo, hi = WIN_ARGS[name]
++            if star or not lo <= len(args) <= hi:
++                raise SqlError("wrong number of arguments to function %s()" % name)
++            if distinct:
++                raise SqlError("DISTINCT is not supported for window functions")
++            if filt is not None:
++                raise SqlError("FILTER clause may only be used with aggregate window functions")
++        elif name in AGGREGATES and is_agg_call(node):
++            lo, hi = AGG_ARGS[name]
++            if star:
++                if name != "count":
++                    raise SqlError("wrong number of arguments to function %s()" % name)
++            elif not lo <= len(args) <= hi:
++                raise SqlError("wrong number of arguments to function %s()" % name)
++            if distinct:
++                raise SqlError("DISTINCT is not supported for window functions")
++        elif name in SCALARS or name in AGGREGATES:
++            raise SqlError("%s() may not be used as a window function" % name)
++        else:
++            raise SqlError("no such function: %s" % name)
++        ws = self.resolve_window(spec, wc.named)
++        self.wins = None
++        try:
++            argfs = [self.expr(a, scope, aggs)[0] for a in args]
++            ff = self.expr(filt, scope, aggs)[0] if filt is not None else None
++            part = [(self.expr(e, scope, aggs)[0], nn_coll(collseq(e, scope)))
++                    for e in ws["partition"]]
++            order = self.order_terms(ws["order"], scope, aggs)
++            frame = ws["frame"]
++            if frame is None:
++                frame = ("RANGE", ("UNBOUNDED_PRECEDING", None), ("CURRENT", None), None)
++            unit, start, end, exclude = frame
++            if unit == "RANGE" and (start[0] in ("PRECEDING", "FOLLOWING")
++                                    or end[0] in ("PRECEDING", "FOLLOWING")) and len(order) != 1:
++                raise SqlError("RANGE with offset PRECEDING/FOLLOWING requires one ORDER BY expression")
++            empty = Scope([], None)
++            sf = self.expr(start[1], empty, None)[0] if start[1] is not None else None
++            ef = self.expr(end[1], empty, None)[0] if end[1] is not None else None
++        finally:
++            self.wins = wc
++        w = WinFunc()
++        w.name = name
++        w.argfs = argfs
++        w.filt = ff
++        w.star = star or (name == "count" and not args)
++        w.spec = (part, order, unit, (start[0], sf), (end[0], ef), exclude)
++        w.pair = name in ("group_concat", "string_agg")
++        w.coll = first_coll(args, scope) if name in ("min", "max") else None
++        w.agg = name not in WINDOW_ONLY
++        k = len(wc.funcs)
++        wc.funcs.append(w)
++        return (lambda ctx: ctx.win[k]), None
++
++    def resolve_window(self, spec, named, depth=0):
++        if depth > 50:
++            raise SqlError("no such window: %s" % spec["base"])
++        base = spec.get("base")
++        if spec.get("bare"):
++            b = named.get(base.lower())
++            if b is None:
++                raise SqlError("no such window: %s" % base)
++            out = self.resolve_window(b, named, depth + 1)
++        elif base is not None:
++            b = named.get(base.lower())
++            if b is None:
++                raise SqlError("no such window: %s" % base)
++            b = self.resolve_window(b, named, depth + 1)
++            if spec["partition"]:
++                raise SqlError("cannot override PARTITION clause of window: %s" % base)
++            if b["order"] and spec["order"]:
++                raise SqlError("cannot override ORDER BY clause of window: %s" % base)
++            if b["frame"] is not None:
++                raise SqlError("cannot override frame specification of window: %s" % base)
++            out = {"partition": b["partition"], "order": b["order"] or spec["order"],
++                   "frame": spec["frame"]}
++        else:
++            out = {"partition": spec["partition"], "order": spec["order"], "frame": spec["frame"]}
++        fr = out["frame"]
++        if fr is not None:
++            s, e = fr[1][0], fr[2][0]
++            if (s == "CURRENT" and e == "PRECEDING") or \
++                    (s == "FOLLOWING" and e in ("PRECEDING", "CURRENT")):
++                raise SqlError("unsupported frame specification")
++        return out
++
++
++# ---------------------------------------------------------------- windows
++
++def _frame_offset(f, unit, which):
++    v = f(None)
++    if unit == "RANGE":
++        if isinstance(v, str):
++            n = V.well_formed(v)
++            v = n if n is not None else v
++        if not isinstance(v, (int, float)) or v < 0:
++            raise SqlError("frame %s offset must be a non-negative number" % which)
++        return v
++    if isinstance(v, str):
++        n = V.well_formed(v)
++        if n is not None:
++            v = n
++    if isinstance(v, float):
++        v = V.int_if_exact(v)
++    if not isinstance(v, int) or v < 0:
++        raise SqlError("frame %s offset must be a non-negative integer" % which)
++    return v
++
++
++def _bisect(keys, lo, hi, target, cmpfn, want_last):
++    """First index in [lo,hi) with cmpfn(key,target) >= 0 (or, when want_last,
++    the last index with cmpfn(key,target) <= 0)."""
++    if not want_last:
++        a, b = lo, hi
++        while a < b:
++            m = (a + b) // 2
++            if cmpfn(keys[m], target) < 0:
++                a = m + 1
++            else:
++                b = m
++        return a
++    a, b = lo, hi
++    while a < b:
++        m = (a + b) // 2
++        if cmpfn(keys[m], target) <= 0:
++            a = m + 1
++        else:
++            b = m
++    return a - 1
++
++
++def compute_frames(n, peers, unit, start, end, okeys, desc, coll):
++    """(s, e) index pairs per row; s > e is an empty frame."""
++    gid = peers[0]
++    gstart = peers[1]
++    gend = peers[2]
++    ngroups = len(gstart)
++    st, sv = start
++    et, ev = end
++    out = []
++    if unit == "RANGE" and (st in ("PRECEDING", "FOLLOWING") or et in ("PRECEDING", "FOLLOWING")):
++        vals = okeys  # the single ORDER BY value of each row
++        # NULL rows sit together at one end; the rest are in sorted order.
++        nn = [i for i in range(n) if vals[i] is not None]
++        lo = nn[0] if nn else 0
++        hi = (nn[-1] + 1) if nn else 0
++
++        def cmpk(a, b):
++            c = V.cmp(a, b, coll)
++            return -c if desc else c
++
++        def target(v, off, up):
++            if isinstance(v, str):
++                return v
++            # "up" means towards later rows in the sorted order
++            if (up and not desc) or (not up and desc):
++                return V.arith("+", v, off)
++            return V.arith("-", v, off)
++    for i in range(n):
++        g = gid[i]
++
++        def bound(kind, val, is_start):
++            if kind == "UNBOUNDED_PRECEDING":
++                return 0
++            if kind == "UNBOUNDED_FOLLOWING":
++                return n - 1
++            if kind == "CURRENT":
++                if unit == "ROWS":
++                    return i
++                return gstart[g] if is_start else gend[g]
++            if unit == "ROWS":
++                return i - val if kind == "PRECEDING" else i + val
++            if unit == "GROUPS":
++                tg = g - val if kind == "PRECEDING" else g + val
++                if is_start:
++                    if tg < 0:
++                        return 0
++                    if tg >= ngroups:
++                        return n
++                    return gstart[tg]
++                if tg < 0:
++                    return -1
++                if tg >= ngroups:
++                    return n - 1
++                return gend[tg]
++            # RANGE with an offset
++            v = vals[i]
++            if v is None:
++                return gstart[g] if is_start else gend[g]
++            t = target(v, val, kind == "FOLLOWING")
++            if t is None:
++                return gstart[g] if is_start else gend[g]
++            if is_start:
++                return _bisect(vals, lo, hi, t, cmpk, False)
++            return _bisect(vals, lo, hi, t, cmpk, True)
++        s = bound(st, sv, True)
++        e = bound(et, ev, False)
++        out.append((max(s, 0), min(e, n - 1)))
++    return out
++
++
++def _seq_values(new, step, fin, inv, args, frames, stream, step_first, gid):
++    """Run a sliding aggregate the way SQLite steps and inverts its rows.
++
++    stream (a gap in rows or peer groups) is for frames that start and end
++    FOLLOWING: on the first row SQLite steps from the partition start and
++    takes rows back out once they are that far behind."""
++    st = new()
++    cs = ce = 0
++    out = []
++    n = len(args)
++    for i, (s, e) in enumerate(frames):
++        if stream and i == 0:
++            while ce <= e and ce < n:
++                lim = gid[ce] - stream
++                while cs < s and cs < ce and gid[cs] <= lim:
++                    a = args[cs]
++                    if a is not _SKIP:
++                        inv(st, a)
++                    cs += 1
++                a = args[ce]
++                if a is not _SKIP:
++                    step(st, a)
++                ce += 1
++        while cs < s and cs < ce and not step_first:
++            a = args[cs]
++            if a is not _SKIP:
++                inv(st, a)
++            cs += 1
++        while ce <= e and ce < n:
++            a = args[ce]
++            if a is not _SKIP:
++                step(st, a)
++            ce += 1
++        while cs < s and cs < ce:
++            a = args[cs]
++            if a is not _SKIP:
++                inv(st, a)
++            cs += 1
++        out.append(fin(st))
++    return out
++
++
++_SKIP = object()
++
++
++def _ntile(n, nparam):
++    out = []
++    size = n // nparam
++    for i in range(n):
++        if size == 0:
++            out.append(i + 1)
++        else:
++            nlarge = n - nparam * size
++            ismall = nlarge * (size + 1)
++            if i < ismall:
++                out.append(1 + i // (size + 1))
++            else:
++                out.append(1 + nlarge + (i - ismall) // size)
++    return out
++
++
++def _nth_arg(v):
++    if isinstance(v, str):
++        n = V.well_formed(v)
++        v = n if n is not None else None
++    if isinstance(v, float):
++        iv = int(v) if v == v and abs(v) < 9.3e18 else None
++        if iv is None or float(iv) != v:
++            v = None
++        else:
++            v = iv
++    if not isinstance(v, int) or v <= 0:
++        raise SqlError("second argument to nth_value must be a positive integer")
++    return v
++
++
++def _lag_target(rowid, off, lead):
++    if off is None:
++        return None
++    t = V.arith("+" if lead else "-", rowid, off)
++    if t is None:
++        return None
++    if isinstance(t, str):
++        n = V.well_formed(t)
++        if n is None:
++            return None
++        t = n
++    if isinstance(t, float):
++        t = V.int_if_exact(t)
++        if isinstance(t, float):
++            return None
++    return t
++
++
++def eval_window(w, k, ctxs):
++    part, order, unit, start, end, exclude = w.spec
++    if not ctxs:
++        return
++    parts = {}
++    plist = []
++    for c in ctxs:
++        key = tuple(V.group_key(f(c), coll) for f, coll in part)
++        p = parts.get(key)
++        if p is None:
++            p = parts[key] = []
++            plist.append(p)
++        p.append(c)
++    sval = eval_off(start, unit, "starting")
++    eval_ = eval_off(end, unit, "ending")
++    for rows in plist:
++        if order:
++            items = [(tuple(f(c) for f, _, _, _ in order), c) for c in rows]
++            sort_items(items, [((lambda it, j=j: it[0][j]), d, nl, co)
++                               for j, (_, d, nl, co) in enumerate(order)])
++            rows = [c for _, c in items]
++            okv = [t for t, _ in items]
++            ok = [tuple(V.sort_key(v, order[j][3]) for j, v in enumerate(t)) for t in okv]
++        else:
++            okv = None
++            ok = [()] * len(rows)
++        n = len(rows)
++        gid = []
++        gstart = []
++        gend = []
++        for i in range(n):
++            if i == 0 or ok[i] != ok[i - 1]:
++                gstart.append(i)
++                gend.append(i)
++            else:
++                gend[-1] = i
++            gid.append(len(gstart) - 1)
++        vals = win_values(w, rows, n, gid, gstart, gend, unit, start[0], sval,
++                          end[0], eval_, exclude,
++                          [t[0] for t in okv] if okv is not None and len(order) == 1 else None,
++                          order[0][1] if order else False, order[0][3] if order else None)
++        for c, v in zip(rows, vals):
++            c.win[k] = v
++
++
++def eval_off(b, unit, which):
++    kind, f = b
++    if f is None:
++        return None
++    return _frame_offset(f, unit, which)
++
++
++class GroupConcatWin:
++    """SQLite 3.45's group_concat window state, byte for byte.
++
++    The window path reads the running text with xValue, which gives NULL
++    for an empty buffer, and xInverse cuts bytes off the front using the
++    separator lengths it recorded, so empty values and changing separators
++    give the same (odd) results SQLite does."""
++
++    __slots__ = ("buf", "mx", "naccum", "nfirst", "pnsl")
++
++    def __init__(self):
++        self.buf = bytearray()
++        self.mx = False
++        self.naccum = 0
++        self.nfirst = 0
++        self.pnsl = None
++
++    def step(self, v):
++        x, sep = v
++        if x is None:
++            return
++        first = not self.mx
++        self.mx = True
++        if not first:
++            zsep = None if sep is None else V.to_text(sep).encode("utf-8")
++            nsep = 0
++            if zsep is not None:
++                self.buf += zsep
++                nsep = len(zsep)
++            if nsep != self.nfirst or self.pnsl is not None:
++                if self.pnsl is None:
++                    self.pnsl = [self.nfirst] * max(self.naccum - 1, 0)
++                k = self.naccum - 1
++                while len(self.pnsl) <= k:
++                    self.pnsl.append(0)
++                if k >= 0:
++                    self.pnsl[k] = nsep
++                del self.pnsl[k + 1:]
++        else:
++            self.nfirst = 0 if sep is None else len(V.to_text(sep).encode("utf-8"))
++        self.naccum += 1
++        self.buf += V.to_text(x).encode("utf-8")
++
++    def inverse(self, v):
++        x = v[0]
++        if x is None:
++            return
++        nvs = len(V.to_text(x).encode("utf-8"))
++        self.naccum -= 1
++        if self.pnsl is not None:
++            if self.naccum > 0:
++                nvs += self.pnsl[0] if self.pnsl else 0
++                del self.pnsl[0:1]
++        else:
++            nvs += self.nfirst
++        if nvs >= len(self.buf):
++            self.buf = bytearray()
++        else:
++            del self.buf[:nvs]
++        if not self.buf:
++            self.mx = False
++            self.pnsl = None
++
++    def value(self):
++        if not self.buf:
++            return None
++        return self.buf.decode("utf-8", "replace")
++
++
++def win_values(w, rows, n, gid, gstart, gend, unit, skind, sval, ekind, evv, exclude,
++               okeys, desc, coll):
++    name = w.name
++    if name == "row_number":
++        return list(range(1, n + 1))
++    if name == "rank":
++        return [gstart[gid[i]] + 1 for i in range(n)]
++    if name == "dense_rank":
++        return [gid[i] + 1 for i in range(n)]
++    if name == "percent_rank":
++        return [(gstart[gid[i]] / (n - 1)) if n > 1 else 0.0 for i in range(n)]
++    if name == "cume_dist":
++        return [(gend[gid[i]] + 1) / n for i in range(n)]
++    if name == "ntile":
++        v = w.argfs[0](rows[0])
++        if isinstance(v, str):
++            x = V.well_formed(v)
++            v = x if x is not None else 0
++        if isinstance(v, float):
++            v = V.real_to_int(v)
++        if v is None or not isinstance(v, int) or v <= 0:
++            raise SqlError("argument of ntile must be a positive integer")
++        return _ntile(n, v)
++    if name in ("lag", "lead"):
++        fx = w.argfs[0]
++        fo = w.argfs[1] if len(w.argfs) > 1 else None
++        fd = w.argfs[2] if len(w.argfs) > 2 else None
++        out = []
++        for i, c in enumerate(rows):
++            off = fo(c) if fo is not None else 1
++            t = _lag_target(i + 1, off, name == "lead")
++            if t is not None and 1 <= t <= n:
++                out.append(fx(rows[t - 1]))
++            else:
++                out.append(fd(c) if fd is not None else None)
++        return out
++    frames = compute_frames(n, (gid, gstart, gend), unit, (skind, sval), (ekind, evv),
++                            okeys, desc, coll)
++
++    def excluded(i):
++        if exclude is None:
++            return ()
++        g = gid[i]
++        if exclude == "current":
++            return (i,)
++        if exclude == "group":
++            return range(gstart[g], gend[g] + 1)
++        return [j for j in range(gstart[g], gend[g] + 1) if j != i]
++
++    def members(i):
++        s, e = frames[i]
++        if exclude is None:
++            return range(s, e + 1)
++        ex = set(excluded(i))
++        return [j for j in range(s, e + 1) if j not in ex]
++
++    if name in ("first_value", "last_value", "nth_value"):
++        fx = w.argfs[0]
++        out = []
++        for i, c in enumerate(rows):
++            m = members(i)
++            if name == "nth_value":
++                nth = _nth_arg(w.argfs[1](c))
++                out.append(fx(rows[m[nth - 1]]) if len(m) >= nth else None)
++            elif not m:
++                out.append(None)
++            else:
++                out.append(fx(rows[m[0] if name == "first_value" else m[-1]]))
++        return out
++    # aggregate window functions
++    new, step, fin, inv = make_agg(name, False, w.star, w.coll)
++    if name in ("group_concat", "string_agg"):
++        new, step, fin, inv = GroupConcatWin, GroupConcatWin.step, GroupConcatWin.value, GroupConcatWin.inverse
++    argf = w.argfs[0] if w.argfs else None
++    filt = w.filt
++    args = []
++    for c in rows:
++        if filt is not None and not V.truth(filt(c)):
++            args.append(_SKIP)
++        elif w.pair:
++            sep = w.argfs[1](c) if len(w.argfs) > 1 else ","
++            args.append((argf(c), sep))
++        else:
++            args.append(argf(c) if argf is not None else None)
++    if inv is None and exclude is None and skind == "UNBOUNDED_PRECEDING":
++        # min()/max() over frames that never drop a row: SQLite just steps
++        def inv(st, a):
++            raise AssertionError("frame start moved")
++    if inv is None or exclude is not None:
++        out = []
++        for i in range(n):
++            st = new()
++            for j in members(i):
++                a = args[j]
++                if a is not _SKIP:
++                    step(st, a)
++            out.append(fin(st))
++        return out
++    if unit != "RANGE" and skind == ekind and ((skind == "FOLLOWING" and sval > evv) or
++                                               (skind == "PRECEDING" and sval < evv)):
++        empty_value = fin(new())  # SQLite skips such frames altogether
++        return [empty_value] * n
++    gap = 0
++    if unit in ("ROWS", "GROUPS") and skind == "FOLLOWING" and ekind == "FOLLOWING":
++        gap = max(evv - sval + 1, 0)
++    sf = unit == "RANGE" and skind == ekind and skind in ("PRECEDING", "FOLLOWING")
++    if SEQ_FORCE is not None:
++        sf = SEQ_FORCE
++    return _seq_values(new, step, fin, inv, args, frames, gap, sf,
++                       gid if unit == "GROUPS" else range(n))
++
++
++SEQ_FORCE = None
++
++
++
++def int_literal(e):
++    """The integer an ORDER BY / GROUP BY term spells, as sqlite3ExprIsInteger."""
++    if e[0] == "lit" and isinstance(e[1], int):
++        return e[1]
++    if e[0] == "pos":
++        return int_literal(e[1])
++    if e[0] == "neg":
++        v = int_literal(e[1])
++        return None if v is None else -v
++    return None
++
++
++def skip_collate(e):
++    while e[0] == "collate":
++        e = e[1]
++    return e
++
++
++def _out_name(item):
++    e, alias = item[1], item[2]
++    if alias is not None:
++        return alias
++    if e[0] == "col":
++        return e[2]
++    return None
++
++
++def unique_names(names):
++    """sqlite3ColumnsFromExprList: a repeated name becomes name:1, name:2..."""
++    used = set()
++    out = []
++    for i, n in enumerate(names):
++        if n is None:
++            n = "\x00column%d" % (i + 1)
++        base = n
++        cnt = 0
++        while n.lower() in used:
++            cnt += 1
++            n = "%s:%d" % (base, cnt)
++        used.add(n.lower())
++        out.append(n)
++    return out
++
++
++class RecCtx:
++    def __init__(self, depth):
++        self.depth = depth
++        self.refs = 0
++        self.names = None
++        self.affs = None
++        self.colls = None
++        self.working = []
++
++
++class CorePlan:
++    def __init__(self, comp, core, scope_parent):
++        sources = []
++        joins = []
++        derived_corr = False
++        if core["from"]:
++            for kind, ref, on in core["from"]:
++                src, corr = comp.make_source(ref, scope_parent)
++                derived_corr = derived_corr or corr
++                sources.append(src)
++                joins.append((kind, on))
++        self.sources = sources
++        scope = Scope(sources, scope_parent)
++        if derived_corr:
++            scope.correlated = True
++        self.scope = scope
++        saved_wins = comp.wins
++        comp.wins = None
++        try:
++            self._build(comp, core, scope, joins)
++        finally:
++            comp.wins = saved_wins
++
++    def _build(self, comp, core, scope, joins):
++        sources = self.sources
++        self.steps = []
++        for k, (kind, on) in enumerate(joins):
++            if k == 0:
++                continue
++            onf = None
++            hashinfo = None
++            if on is not None:
++                scope.visible = k + 1
++                onf = comp.expr(on, scope, None)[0]
++                hashinfo = self._hash_info(comp, on, scope, k)
++                scope.visible = len(sources)
++            self.steps.append((kind, k, onf, hashinfo))
++        self.where = comp.expr(core["where"], scope, None)[0] if core["where"] is not None else None
++        cols = []
++        for item in core["cols"]:
++            if item[0] == "star":
++                if not sources:
++                    raise SqlError("no tables specified")
++                hit = False
++                for si, s in enumerate(sources):
++                    if item[1] is None or s.name == item[1].lower():
++                        hit = True
++                        for ci, c in enumerate(s.colnames):
++                            cols.append(("expr", ("col", s.name, c), None, (si, ci)))
++                if not hit:
++                    raise SqlError("no such table: %s" % item[1])
++            else:
++                cols.append(item)
++        self.names = [_out_name(c) for c in cols]
++        self.oexprs = [c[1] for c in cols]
++        has_agg_cols = any(has_aggregate(c[1]) for c in cols)
++        if core["having"] is not None and not core["group"] and not has_agg_cols:
++            raise SqlError("HAVING clause on a non-aggregate query")
++        self.agg = bool(core["group"]) or has_agg_cols
++        self.aggs = AggCollector() if self.agg else None
++        self.group = []
++        for g in core["group"]:
++            k = int_literal(skip_collate(g))
++            if k is not None:
++                if not 1 <= k <= len(cols):
++                    raise SqlError("GROUP BY term out of range")
++                g2 = cols[k - 1][1]
++                if g is not skip_collate(g):
++                    g2 = ("collate", g2, g[2])
++                g = g2
++            if has_aggregate(g):
++                raise SqlError("aggregate functions are not allowed in the GROUP BY clause")
++            self.group.append((comp.expr(g, scope, None)[0], nn_coll(collseq(g, scope))))
++        self.aliases = [(c[2] or "").lower() or None if len(c) == 3 else None for c in cols]
++        self.winc = WinCollector(core.get("windows") or {})
++        comp.wins = self.winc
++        self.outs = []
++        self.affs = []
++        self.ocolls = []
++        self.ohas = []
++        for c in cols:
++            if len(c) == 4:
++                si, ci = c[3]
++                self.outs.append(_col_getter(0, si, ci))
++                self.affs.append(sources[si].affs[ci])
++                self.ocolls.append(sources[si].colls[ci] or "BINARY")
++                self.ohas.append(False)
++            else:
++                f, aff = comp.expr(c[1], scope, self.aggs)
++                self.outs.append(f)
++                self.affs.append(aff)
++                self.ocolls.append(collseq(c[1], scope))
++                self.ohas.append(has_collate(c[1]))
++        comp.wins = None
++        self.having = comp.expr(core["having"], scope, self.aggs)[0] \
++            if core["having"] is not None else None
++        self.distinct = core["distinct"]
++        self.extras = []
++
++    def _hash_info(self, comp, on, scope, k):
++        conj = []
++
++        def walk(e):
++            if e[0] == "bin" and e[1] == "AND":
++                walk(e[2])
++                walk(e[3])
++            else:
++                conj.append(e)
++        walk(on)
++        for e in conj:
++            if e[0] == "bin" and e[1] == "=" and e[2][0] == "col" and e[3][0] == "col":
++                a = scope.resolve(e[2][1], e[2][2])
++                b = scope.resolve(e[3][1], e[3][2])
++                if a[0] == 0 and b[0] == 0:
++                    if a[1] < k and b[1] == k:
++                        left, right = a, b
++                    elif b[1] < k and a[1] == k:
++                        left, right = b, a
++                    else:
++                        continue
++                    ca, cb = V.compare_affinities(left[3], right[3])
++                    coll = binary_coll(e[2], e[3], scope)
++                    return (left[1], left[2], ca, right[2], cb, coll)
++        return None
++
++    def add_extra(self, comp, node):
++        saved = comp.wins
++        comp.wins = self.winc
++        try:
++            f = comp.expr(node, self.scope, self.aggs)[0]
++        finally:
++            comp.wins = saved
++        self.extras.append(f)
++        return len(self.extras) - 1
++
++    def scan(self, parent_ctx):
++        srcs = self.sources
++        if not srcs:
++            return [()]
++        for s in srcs:
++            if s.fill is not None:
++                s.rows = s.fill(parent_ctx)
++        cur = [(r,) for r in srcs[0].rows]
++        for kind, k, onf, hashinfo in self.steps:
++            right = srcs[k].rows
++            nxt = []
++            if hashinfo is not None:
++                lsi, lci, ca, rci, cb, coll = hashinfo
++                table = {}
++                for r in right:
++                    v = r[rci]
++                    if v is None:
++                        continue
++                    if cb:
++                        v = V.apply_affinity(v, cb)
++                    table.setdefault(V.group_key(v, coll), []).append(r)
++                for t in cur:
++                    lr = t[lsi]
++                    v = None if lr is None else lr[lci]
++                    cands = ()
++                    if v is not None:
++                        if ca:
++                            v = V.apply_affinity(v, ca)
++                        cands = table.get(V.group_key(v, coll), ())
++                    hit = False
++                    for r in cands:
++                        row = t + (r,)
++                        if V.truth(onf(Ctx(row, parent_ctx))):
++                            nxt.append(row)
++                            hit = True
++                    if not hit and kind == "left":
++                        nxt.append(t + (None,))
++            else:
++                for t in cur:
++                    hit = False
++                    for r in right:
++                        row = t + (r,)
++                        if onf is None or V.truth(onf(Ctx(row, parent_ctx))):
++                            nxt.append(row)
++                            hit = True
++                    if not hit and kind == "left":
++                        nxt.append(t + (None,))
++            cur = nxt
++        return cur
++
++    def run(self, parent_ctx):
++        """Return a list of (out_tuple, extras_tuple)."""
++        rows = self.scan(parent_ctx)
++        if self.where is not None:
++            w = self.where
++            rows = [r for r in rows if V.truth(w(Ctx(r, parent_ctx)))]
++        if not self.agg:
++            ctxs = [Ctx(r, parent_ctx) for r in rows]
++        else:
++            specs = self.aggs.specs
++            groups = {}
++            order = []
++            if not self.group:
++                groups[()] = None
++                order.append(())
++            gfs = self.group
++            for r in rows:
++                c = Ctx(r, parent_ctx)
++                key = tuple(V.group_key(g(c), coll) for g, coll in gfs)
++                g = groups.get(key)
++                if g is None:
++                    if key not in groups:
++                        order.append(key)
++                    g = [r, [AggRun(s) for s in specs]]
++                    groups[key] = g
++                g[0] = r
++                for run in g[1]:
++                    run.add(c)
++            empty = tuple(None for _ in self.sources)
++            ctxs = []
++            for key in order:
++                g = groups[key]
++                if g is None:
++                    g = [empty, [AggRun(s) for s in specs]]
++                aggv = [run.value() for run in g[1]]
++                c = Ctx(g[0], parent_ctx, aggv)
++                if self.having is not None and not V.truth(self.having(c)):
++                    continue
++                ctxs.append(c)
++        funcs = self.winc.funcs
++        if funcs:
++            nf = len(funcs)
++            for c in ctxs:
++                c.win = [None] * nf
++            for k, w in enumerate(funcs):
++                eval_window(w, k, ctxs)
++        outs = self.outs
++        extras = self.extras
++        result = [(tuple(f(c) for f in outs), tuple(f(c) for f in extras)) for c in ctxs]
++        if self.distinct:
++            colls = [nn_coll(c) for c in self.ocolls]
++            seen = set()
++            kept = []
++            for item in result:
++                k = tuple(V.group_key(v, cc) for v, cc in zip(item[0], colls))
++                if k not in seen:
++                    seen.add(k)
++                    kept.append(item)
++            result = kept
++        return result
++
++
++def _ordinal(n):
++    if 10 <= n % 100 <= 20:
++        suf = "th"
++    else:
++        suf = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
++    return "%d%s" % (n, suf)
++
++
++class SelectPlan:
++    def __init__(self, comp, sel, parent_scope, rec=None, cte=None):
++        pushed = False
++        if sel.get("with"):
++            frame = {}
++            for name, cols, sub in sel["with"]["ctes"]:
++                if name.lower() in frame:
++                    raise SqlError("duplicate WITH table name: %s" % name)
++                frame[name.lower()] = CteDef(name, cols, sub)
++            comp.ctes.append(frame)
++            snapshot = list(comp.ctes)
++            for d in frame.values():
++                d.frames = snapshot
++            pushed = True
++        try:
++            self._build(comp, sel, parent_scope, rec, cte)
++        finally:
++            if pushed:
++                comp.ctes.pop()
++
++    def _build(self, comp, sel, parent_scope, rec, cte):
++        self.cores = []
++        self.rec_start = None
++        for idx, (op, core) in enumerate(sel["cores"]):
++            if rec is not None and self.cores:
++                self._rec_shape(rec, cte)
++            before = rec.refs if rec is not None else 0
++            cp = CorePlan(comp, core, parent_scope)
++            if rec is not None and rec.refs > before:
++                if rec.refs - before > 1:
++                    raise SqlError("multiple references to recursive table: %s" % cte.name)
++                if idx == 0 or op not in ("UNION", "UNION ALL"):
++                    raise SqlError("circular reference: %s" % cte.name)
++                if cp.agg:
++                    raise SqlError("recursive aggregate queries not supported")
++                if self.rec_start is None:
++                    self.rec_start = idx
++            elif rec is not None and self.rec_start is not None:
++                raise SqlError("circular reference: %s" % cte.name)
++            self.cores.append((op, cp))
++        first = self.cores[0][1]
++        self.width = len(first.outs)
++        for op, cp in self.cores[1:]:
++            if len(cp.outs) != self.width:
++                raise SqlError("SELECTs to the left and right of %s do not have the same number of result columns" % op)
++        self.affs = first.affs
++        compound = len(self.cores) > 1
++        # collations of compound columns: the leftmost arm that has one
++        self.ccolls = []
++        for i in range(self.width):
++            c = None
++            for _, cp in self.cores:
++                if cp.ocolls[i] is not None:
++                    c = cp.ocolls[i]
++                    break
++            self.ccolls.append(nn_coll(c))
++        self.colls = [first.ocolls[i] or "BINARY" for i in range(self.width)]
++        self.colnames = unique_names(first.names)
++        self.dtaffs = self._derived_affs(comp)
++        self.order = []
++        for n, (e, desc, nulls) in enumerate(sel["order"]):
++            base = skip_collate(e)
++            explicit = coll_name(e[2]) if e[0] == "collate" else None
++            if base[0] == "col" and base[1] is None and not compound:
++                low = base[2].lower()
++                if low in first.aliases:
++                    idx = first.aliases.index(low)
++                    self.order.append(("out", idx, desc, nulls,
++                                       nn_coll(explicit or first.ocolls[idx])))
++                    continue
++            pos = int_literal(base)
++            if pos is not None:
++                if not 1 <= pos <= self.width:
++                    raise SqlError("%s ORDER BY term out of range - should be between 1 and %d"
++                                   % (_ordinal(n + 1), self.width))
++                c = explicit or (first.ocolls[pos - 1] if not compound else self.ccolls[pos - 1])
++                self.order.append(("out", pos - 1, desc, nulls, nn_coll(c)))
++                continue
++            if base[0] == "col" and base[1] is None and compound:
++                low = base[2].lower()
++                names = [nm.lower() if nm else None for nm in first.names]
++                if low in names:
++                    idx = names.index(low)
++                    self.order.append(("out", idx, desc, nulls,
++                                       nn_coll(explicit or self.ccolls[idx])))
++                    continue
++            if compound:
++                raise SqlError("%s ORDER BY term does not match any column in the result set"
++                               % _ordinal(n + 1))
++            if base[0] == "lit" and explicit is None:
++                continue
++            k = first.add_extra(comp, e)
++            self.order.append(("extra", k, desc, nulls, nn_coll(collseq(e, first.scope))))
++        empty = Scope([], parent_scope)
++        self.limit = comp.expr(sel["limit"], empty, None)[0] if sel["limit"] is not None else None
++        self.offset = comp.expr(sel["offset"], empty, None)[0] if sel["offset"] is not None else None
++        self.correlated = empty.correlated or any(cp.scope.correlated for _, cp in self.cores)
++
++    def _rec_shape(self, rec, cte):
++        """Columns of the recursive table, from the arms compiled so far."""
++        if rec.names is not None:
++            return
++        first = self.cores[0][1]
++        names = cte.cols if cte.cols is not None else first.names
++        if len(names) != len(first.outs):
++            raise SqlError("table %s has %d values for %d columns"
++                           % (cte.name, len(first.outs), len(names)))
++        rec.names = unique_names(names)
++        rec.affs = [a if a is not None else V.BLOB for a in first.affs]
++        rec.colls = [c or "BINARY" for c in first.ocolls]
++
++    def _derived_affs(self, comp):
++        """SQLite's sqlite3SubqueryColumnTypes."""
++        first = self.cores[0][1]
++        out = []
++        aff_of = comp.affmap.get
++        for i in range(self.width):
++            aff = first.affs[i]  # None: SQLITE_AFF_NONE for FROM subqueries and CTEs
++            if len(self.cores) > 1 and (aff == V.TEXT or V.is_numeric_aff(aff)):
++                m = 0
++                for _, cp in self.cores[1:]:
++                    e = cp.oexprs[i]
++                    m |= expr_datatype(e, lambda n: aff_of(id(n)))
++                if aff == V.TEXT and (m & 0x01):
++                    aff = V.BLOB
++                elif V.is_numeric_aff(aff) and (m & 0x02):
++                    aff = V.BLOB
++                if V.is_numeric_aff(aff) and skip_collate(first.oexprs[i])[0] == "cast":
++                    aff = V.NUMERIC
++            out.append(aff)
++        return out
++
++    def combine(self, items, op, right):
++        if op == "UNION ALL":
++            return items + right
++        colls = self.ccolls
++
++        def k(it):
++            return tuple(V.group_key(v, c) for v, c in zip(it[0], colls))
++        # SQLite keeps compound results in an index keyed by the row, so of
++        # two equal rows (3 and 3.0) the one stored last is the one kept.
++        if op == "UNION":
++            merged = {}
++            for it in items + right:
++                merged[k(it)] = it
++            return list(merged.values())
++        if op == "EXCEPT":
++            merged = {}
++            for it in items:
++                merged[k(it)] = it
++            for it in right:
++                merged.pop(k(it), None)
++            return list(merged.values())
++        left = {k(it) for it in items}
++        merged = {}
++        for it in right:
++            kk = k(it)
++            if kk in left:
++                merged[kk] = it
++        return list(merged.values())
++
++    def sort(self, items):
++        if not self.order:
++            return items
++        terms = []
++        for kind, idx, desc, nulls, coll in self.order:
++            if kind == "out":
++                get = (lambda it, i=idx: it[0][i])
++            else:
++                get = (lambda it, i=idx: it[1][i])
++            terms.append((get, desc, nulls, coll))
++        return sort_items(items, terms)
++
++    def limits(self, parent_ctx):
++        if self.limit is None and self.offset is None:
++            return -1, 0
++        c = Ctx((), parent_ctx)
++        lim = self._int(self.limit(c)) if self.limit is not None else -1
++        off = self._int(self.offset(c)) if self.offset is not None else 0
++        if off < 0:
++            off = 0
++        return lim, off
++
++    def run(self, parent_ctx):
++        op0, cp0 = self.cores[0]
++        items = cp0.run(parent_ctx)
++        for op, cp in self.cores[1:]:
++            items = self.combine(items, op, cp.run(parent_ctx))
++        items = self.sort(items)
++        rows = [it[0] for it in items]
++        lim, off = self.limits(parent_ctx)
++        if lim >= 0 or off:
++            rows = rows[off:] if lim < 0 else rows[off:off + lim]
++        return rows
++
++    def run_recursive(self, parent_ctx, rec):
++        """Rows of a recursive CTE: a queue fed by the recursive arms."""
++        start = self.rec_start
++        items = self.cores[0][1].run(parent_ctx)
++        for op, cp in self.cores[1:start]:
++            items = self.combine(items, op, cp.run(parent_ctx))
++        distinct = self.cores[start][0] == "UNION"
++        colls = self.ccolls
++        seen = set()
++
++        def key(row):
++            return tuple(V.group_key(v, c) for v, c in zip(row, colls))
++        queue = []
++        for it in items:
++            if distinct:
++                kk = key(it[0])
++                if kk in seen:
++                    continue
++                seen.add(kk)
++            queue.append(it[0])
++        lim, off = self.limits(parent_ctx)
++        out = []
++        qi = 0
++        if self.order:
++            terms = [((lambda r, i=idx: r[i]), desc, nulls, coll)
++                     for kind, idx, desc, nulls, coll in self.order]
++        while qi < len(queue) if not self.order else queue:
++            if lim >= 0 and len(out) >= lim:
++                break
++            if self.order:
++                best = sort_items(list(range(len(queue))),
++                                  [((lambda j, g=g: g(queue[j])), d, n, c) for g, d, n, c in terms])[0]
++                row = queue.pop(best)
++            else:
++                row = queue[qi]
++                qi += 1
++            if off > 0:
++                off -= 1
++            else:
++                out.append(row)
++            if len(out) > 200000:
++                raise SqlError("recursive query produced too many rows")
++            rec.working = [row]
++            for op, cp in self.cores[start:]:
++                for it in cp.run(parent_ctx):
++                    r = it[0]
++                    if distinct:
++                        kk = key(r)
++                        if kk in seen:
++                            continue
++                        seen.add(kk)
++                    queue.append(r)
++        rec.working = []
++        return out
++
++    @staticmethod
++    def _int(v):
++        if isinstance(v, str):
++            n = V.well_formed(v)
++            if n is not None:
++                v = n
++        if isinstance(v, float) and v == int(v):
++            v = int(v)
++        if not isinstance(v, int) or isinstance(v, bool):
++            raise SqlError("datatype mismatch")
++        return v
++
++
++def _make_source(self, ref, scope_parent):
++    """(Source, correlated) for one FROM item."""
++    if ref[0] == "sub":
++        sel, alias = ref[1], ref[2]
++        self.depth += 1
++        saved = self.wins
++        self.wins = None
++        try:
++            plan = SelectPlan(self, sel, scope_parent)
++        finally:
++            self.depth -= 1
++            self.wins = saved
++        return self._plan_source(plan, alias or "\x00subquery", plan.colnames), plan.correlated
++    name, alias = ref[1], ref[2]
++    cte = self.find_cte(name)
++    if cte is not None:
++        rec = self.compiling.get(id(cte))
++        if rec is not None:
++            if rec.names is None:
++                raise SqlError("circular reference: %s" % cte.name)
++            if self.depth != rec.depth:
++                raise SqlError("multiple recursive references: %s" % cte.name)
++            rec.refs += 1
++            src = Source(alias or name, rec.names, rec.affs, [], rec.colls,
++                         fill=lambda pctx: rec.working)
++            return src, True
++        plan, recctx = self.compile_cte(cte, scope_parent)
++        names = cte.cols if cte.cols is not None else plan.colnames
++        if len(names) != plan.width:
++            raise SqlError("table %s has %d values for %d columns"
++                           % (cte.name, plan.width, len(names)))
++        names = unique_names(names)
++        if recctx is not None:
++            cache = []
++
++            def fill(pctx):
++                if plan.correlated:
++                    return plan.run_recursive(pctx, recctx)
++                if not cache:
++                    cache.append(plan.run_recursive(pctx, recctx))
++                return cache[0]
++            return Source(alias or name, names, plan.dtaffs, [], plan.colls, fill=fill), \
++                plan.correlated
++        return self._plan_source(plan, alias or name, names), plan.correlated
++    t = self.db.tables.get(name.lower())
++    if t is None:
++        raise SqlError("no such table: %s" % name)
++    return Source(alias or name, t["cols"], t["affs"], t["rows"]), False
++
++
++def _plan_source(self, plan, name, names):
++    if plan.correlated:
++        fill = plan.run
++    else:
++        cache = []
++
++        def fill(pctx):
++            if not cache:
++                cache.append(plan.run(pctx))
++            return cache[0]
++    return Source(name, names, plan.dtaffs, [], plan.colls, fill=fill)
++
++
++def _find_cte(self, name):
++    low = name.lower()
++    for frame in reversed(self.ctes):
++        d = frame.get(low)
++        if d is not None:
++            return d
++    return None
++
++
++def _compile_cte(self, cte, scope_parent):
++    saved_ctes = self.ctes
++    saved_wins = self.wins
++    self.ctes = cte.frames
++    self.wins = None
++    self.depth += 1
++    rec = RecCtx(self.depth)
++    self.compiling[id(cte)] = rec
++    try:
++        plan = SelectPlan(self, cte.sel, scope_parent, rec=rec, cte=cte)
++    finally:
++        del self.compiling[id(cte)]
++        self.ctes = saved_ctes
++        self.wins = saved_wins
++        self.depth -= 1
++    if rec.refs == 0:
++        return plan, None
++    if plan.rec_start is None:
++        raise SqlError("circular reference: %s" % cte.name)
++    return plan, rec
++
++
++Compiler.make_source = _make_source
++Compiler._plan_source = _plan_source
++Compiler.find_cte = _find_cte
++Compiler.compile_cte = _compile_cte
++
++
++class Database:
++    """An in-memory database. See README.md for the contract."""
++
++    def __init__(self):
++        self.tables = {}
++
++    def create_table(self, name, columns):
++        """columns: list of (name, declared_type) pairs."""
++        key = name.lower()
++        if key in self.tables:
++            raise SqlError("table %s already exists" % name)
++        cols = [c for c, _ in columns]
++        if len({c.lower() for c in cols}) != len(cols):
++            raise SqlError("duplicate column name")
++        self.tables[key] = {"cols": cols,
++                            "affs": [V.type_affinity(t) for _, t in columns],
++                            "rows": []}
++
++    def insert(self, name, rows):
++        t = self.tables.get(name.lower())
++        if t is None:
++            raise SqlError("no such table: %s" % name)
++        affs = t["affs"]
++        out = []
++        for row in rows:
++            if len(row) != len(affs):
++                raise SqlError("table %s has %d columns but %d values were supplied"
++                               % (name, len(affs), len(row)))
++            vals = []
++            for v, a in zip(row, affs):
++                if isinstance(v, bool):
++                    v = int(v)
++                if isinstance(v, float) and v != v:
++                    v = None
++                v = V.apply_affinity(v, a)
++                if a == V.REAL and isinstance(v, float) and v == 0.0:
++                    v = 0.0  # REAL columns store whole numbers as integers
++                vals.append(v)
++            out.append(tuple(vals))
++        t["rows"].extend(out)
++
++    def query(self, sql):
++        """Run one SELECT and return its rows as a list of tuples."""
++        if not isinstance(sql, str):
++            raise SqlError("statement must be a string")
++        tree = parse(sql)
++        plan = SelectPlan(Compiler(self), tree, None)
++        return plan.run(None)
+diff --git a/minisql/lexer.py b/minisql/lexer.py
+index 42eb7f3..51c8bf7 100644
+--- a/minisql/lexer.py
++++ b/minisql/lexer.py
+@@ -1,44 +1,107 @@
+-"""Tokenizer."""
++"""Tokenizer for the SQL subset in README.md."""
+ 
++from . import values as V
+ from .errors import SqlError
+ 
+-KEYWORDS = {"SELECT", "FROM", "WHERE", "ORDER", "BY", "ASC", "DESC", "LIMIT", "AS",
+-            "AND", "OR", "NOT", "NULL", "IS"}
+-OPS = ["<=", ">=", "==", "!=", "<>", "<", ">", "=", "+", "-", "*", "/", "(", ")", ",", "."]
++KEYWORDS = {
++    "SELECT", "DISTINCT", "ALL", "FROM", "WHERE", "GROUP", "BY", "HAVING",
++    "ORDER", "ASC", "DESC", "LIMIT", "OFFSET", "AS", "JOIN", "INNER", "LEFT",
++    "OUTER", "CROSS", "ON", "AND", "OR", "NOT", "NULL", "IS", "IN", "LIKE",
++    "BETWEEN", "CASE", "WHEN", "THEN", "ELSE", "END", "CAST", "EXISTS",
++    "UNION", "INTERSECT", "EXCEPT", "ISNULL", "NOTNULL",
++    "WITH", "RECURSIVE", "OVER", "PARTITION", "WINDOW", "ROWS", "RANGE",
++    "GROUPS", "UNBOUNDED", "PRECEDING", "FOLLOWING", "CURRENT", "ROW",
++    "FILTER", "COLLATE", "ESCAPE", "GLOB", "NULLS", "FIRST", "LAST",
++    "EXCLUDE", "OTHERS", "TIES", "NO",
++}
++
++OPS = ["||", "<=", ">=", "==", "!=", "<>", "<", ">", "=", "+", "-", "*", "/",
++       "%", "(", ")", ",", ".", ";"]
+ 
+ 
+ def tokenize(sql):
+     toks = []
+     i = 0
+-    while i < len(sql):
++    n = len(sql)
++    while i < n:
+         c = sql[i]
+-        if c.isspace():
++        if c in " \t\n\r\f":
+             i += 1
+-        elif c.isdigit():
++            continue
++        if sql.startswith("--", i):
++            j = sql.find("\n", i)
++            i = n if j < 0 else j + 1
++            continue
++        if c.isdigit() or (c == "." and i + 1 < n and sql[i + 1].isdigit()):
+             j = i
+-            while j < len(sql) and (sql[j].isdigit() or sql[j] == "."):
++            while j < n and sql[j].isdigit():
++                j += 1
++            real = False
++            if j < n and sql[j] == ".":
++                real = True
+                 j += 1
++                while j < n and sql[j].isdigit():
++                    j += 1
++            if j < n and sql[j] in "eE":
++                k = j + 1
++                if k < n and sql[k] in "+-":
++                    k += 1
++                if k < n and sql[k].isdigit():
++                    while k < n and sql[k].isdigit():
++                        k += 1
++                    j = k
++                    real = True
++                else:
++                    raise SqlError("unrecognized token")
++            if j < n and (sql[j].isalpha() or sql[j] == "_"):
++                raise SqlError("unrecognized token")
+             text = sql[i:j]
+-            toks.append(("num", float(text) if "." in text else int(text)))
++            if real:
++                toks.append(("real", V.atof_text(text)))
++            else:
++                v = int(text)
++                toks.append(("int", v) if v <= (1 << 63) - 1 else ("big", V.atof_text(text), v))
+             i = j
+-        elif c == "'":
+-            j = sql.index("'", i + 1)
+-            toks.append(("str", sql[i + 1:j]))
++            continue
++        if c == "'":
++            j = i + 1
++            buf = []
++            while True:
++                if j >= n:
++                    raise SqlError("unrecognized token")
++                if sql[j] == "'":
++                    if j + 1 < n and sql[j + 1] == "'":
++                        buf.append("'")
++                        j += 2
++                        continue
++                    break
++                buf.append(sql[j])
++                j += 1
++            toks.append(("str", "".join(buf)))
++            i = j + 1
++            continue
++        if c == '"':
++            j = sql.find('"', i + 1)
++            if j < 0:
++                raise SqlError("unrecognized token")
++            toks.append(("name", sql[i + 1:j]))
+             i = j + 1
+-        elif c.isalpha() or c == "_":
++            continue
++        if c.isalpha() or c == "_":
+             j = i
+-            while j < len(sql) and (sql[j].isalnum() or sql[j] == "_"):
++            while j < n and (sql[j].isalnum() or sql[j] == "_"):
+                 j += 1
+             word = sql[i:j]
+-            toks.append(("kw", word.upper()) if word.upper() in KEYWORDS else ("name", word.lower()))
++            up = word.upper()
++            toks.append(("kw", up) if up in KEYWORDS else ("name", word))
+             i = j
++            continue
++        for op in OPS:
++            if sql.startswith(op, i):
++                toks.append(("op", op))
++                i += len(op)
++                break
+         else:
+-            for op in OPS:
+-                if sql.startswith(op, i):
+-                    toks.append(("op", op))
+-                    i += len(op)
+-                    break
+-            else:
+-                raise SqlError("unrecognized token: %r" % c)
++            raise SqlError("unrecognized token: %r" % c)
+     toks.append(("eof", None))
+     return toks
+diff --git a/minisql/parser.py b/minisql/parser.py
+index 7427933..ed4d1a1 100644
+--- a/minisql/parser.py
++++ b/minisql/parser.py
+@@ -1,4 +1,19 @@
+-"""Parser: SELECT list FROM table [WHERE] [ORDER BY] [LIMIT]."""
++"""Recursive-descent parser producing tuple ASTs.
++
++Expression nodes:
++  ("lit", v) ("col", table_or_None, name) ("neg", e) ("pos", e) ("not", e)
++  ("bin", op, a, b)  op in || * / % + - < <= > >= = != IS ISNOT AND OR
++  ("like", a, b, negated) ("between", e, lo, hi, negated)
++  ("inlist", e, [items], negated) ("insel", e, select, negated)
++  ("exists", select) ("subq", select) ("isnull", e, negated)
++  ("case", base_or_None, [(when, then)], else_or_None) ("cast", e, type)
++  ("func", name, [args], distinct, star, filter_or_None, agg_order)
++  ("win", name, [args], distinct, star, filter_or_None, winspec)
++  ("collate", e, name) ("like", a, b, negated, escape_or_None) ("glob", a, b, negated)
++Select: dict with keys with, cores (list of (op, core)), order, limit, offset.
++Order terms are (expr, desc, nulls) with nulls None, "first" or "last".
++A winspec is a dict: base, partition, order, frame.
++"""
+ 
+ from .errors import SqlError
+ from .lexer import tokenize
+@@ -9,142 +24,572 @@ class Parser:
+         self.toks = tokenize(sql)
+         self.i = 0
+ 
+-    def peek(self):
+-        return self.toks[self.i]
++    def peek(self, k=0):
++        return self.toks[min(self.i + k, len(self.toks) - 1)]
+ 
+-    def take(self):
++    def next(self):
+         t = self.toks[self.i]
+         self.i += 1
+         return t
+ 
+-    def accept(self, kind, val):
+-        if self.peek() == (kind, val):
+-            self.i += 1
+-            return True
+-        return False
++    def at(self, kind, val=None):
++        t = self.peek()
++        return t[0] == kind and (val is None or t[1] == val)
++
++    def kw(self, *words):
++        t = self.peek()
++        return t[0] == "kw" and t[1] in words
++
++    def op(self, *ops):
++        t = self.peek()
++        return t[0] == "op" and t[1] in ops
++
++    def expect_kw(self, w):
++        if not self.kw(w):
++            raise SqlError("near %r: syntax error" % (self.peek()[1],))
++        self.next()
++
++    def expect_op(self, o):
++        if not self.op(o):
++            raise SqlError("near %r: syntax error" % (self.peek()[1],))
++        self.next()
++
++    def name(self):
++        t = self.peek()
++        if t[0] != "name":
++            raise SqlError("near %r: syntax error" % (t[1],))
++        self.next()
++        return t[1]
+ 
+-    def expect(self, kind, val):
+-        if not self.accept(kind, val):
++    # ---- statements ----
++    def statement(self):
++        s = self.select()
++        if self.op(";"):
++            self.next()
++        if not self.at("eof"):
+             raise SqlError("near %r: syntax error" % (self.peek()[1],))
++        return s
+ 
+     def select(self):
+-        self.expect("kw", "SELECT")
++        with_ = None
++        if self.kw("WITH"):
++            self.next()
++            recursive = False
++            if self.kw("RECURSIVE"):
++                self.next()
++                recursive = True
++            ctes = []
++            while True:
++                name = self.name()
++                cols = None
++                if self.op("("):
++                    self.next()
++                    cols = [self.name()]
++                    while self.op(","):
++                        self.next()
++                        cols.append(self.name())
++                    self.expect_op(")")
++                self.expect_kw("AS")
++                self.expect_op("(")
++                sub = self.select()
++                self.expect_op(")")
++                ctes.append((name, cols, sub))
++                if not self.op(","):
++                    break
++                self.next()
++            with_ = {"recursive": recursive, "ctes": ctes}
++        cores = [(None, self.core())]
++        while self.kw("UNION", "INTERSECT", "EXCEPT"):
++            w = self.next()[1]
++            if w == "UNION" and self.kw("ALL"):
++                self.next()
++                w = "UNION ALL"
++            cores.append((w, self.core()))
++        order = []
++        if self.kw("ORDER"):
++            self.next()
++            self.expect_kw("BY")
++            order = self.order_terms()
++        limit = offset = None
++        if self.kw("LIMIT"):
++            self.next()
++            limit = self.expr()
++            if self.kw("OFFSET"):
++                self.next()
++                offset = self.expr()
++            elif self.op(","):
++                self.next()
++                offset, limit = limit, self.expr()
++        return {"with": with_, "cores": cores, "order": order, "limit": limit, "offset": offset}
++
++    def order_terms(self):
++        order = []
++        while True:
++            e = self.expr()
++            desc = False
++            if self.kw("ASC", "DESC"):
++                desc = self.next()[1] == "DESC"
++            nulls = None
++            if self.kw("NULLS"):
++                self.next()
++                if not self.kw("FIRST", "LAST"):
++                    raise SqlError("near %r: syntax error" % (self.peek()[1],))
++                nulls = self.next()[1].lower()
++            order.append((e, desc, nulls))
++            if not self.op(","):
++                break
++            self.next()
++        return order
++
++    def window_spec(self):
++        self.expect_op("(")
++        spec = {"base": None, "partition": [], "order": [], "frame": None}
++        if self.at("name"):
++            spec["base"] = self.name()
++        if self.kw("PARTITION"):
++            self.next()
++            self.expect_kw("BY")
++            spec["partition"].append(self.expr())
++            while self.op(","):
++                self.next()
++                spec["partition"].append(self.expr())
++        if self.kw("ORDER"):
++            self.next()
++            self.expect_kw("BY")
++            spec["order"] = self.order_terms()
++        if self.kw("ROWS", "RANGE", "GROUPS"):
++            unit = self.next()[1]
++            if self.kw("BETWEEN"):
++                self.next()
++                start = self.frame_bound(True)
++                self.expect_kw("AND")
++                end = self.frame_bound(False)
++            else:
++                start = self.frame_bound(True)
++                end = ("CURRENT", None)
++            exclude = None
++            if self.kw("EXCLUDE"):
++                self.next()
++                if self.kw("NO"):
++                    self.next()
++                    self.expect_kw("OTHERS")
++                    exclude = None
++                elif self.kw("CURRENT"):
++                    self.next()
++                    self.expect_kw("ROW")
++                    exclude = "current"
++                elif self.kw("GROUP"):
++                    self.next()
++                    exclude = "group"
++                elif self.kw("TIES"):
++                    self.next()
++                    exclude = "ties"
++                else:
++                    raise SqlError("near %r: syntax error" % (self.peek()[1],))
++            spec["frame"] = (unit, start, end, exclude)
++        self.expect_op(")")
++        return spec
++
++    def frame_bound(self, is_start):
++        if self.kw("UNBOUNDED"):
++            self.next()
++            if self.kw("PRECEDING") and is_start:
++                self.next()
++                return ("UNBOUNDED_PRECEDING", None)
++            if self.kw("FOLLOWING") and not is_start:
++                self.next()
++                return ("UNBOUNDED_FOLLOWING", None)
++            raise SqlError("near %r: syntax error" % (self.peek()[1],))
++        if self.kw("CURRENT"):
++            self.next()
++            self.expect_kw("ROW")
++            return ("CURRENT", None)
++        e = self.expr()
++        if self.kw("PRECEDING"):
++            self.next()
++            return ("PRECEDING", e)
++        if self.kw("FOLLOWING"):
++            self.next()
++            return ("FOLLOWING", e)
++        raise SqlError("near %r: syntax error" % (self.peek()[1],))
++
++    def core(self):
++        self.expect_kw("SELECT")
++        distinct = False
++        if self.kw("DISTINCT", "ALL"):
++            distinct = self.next()[1] == "DISTINCT"
+         cols = []
+         while True:
+-            if self.accept("op", "*"):
++            if self.op("*"):
++                self.next()
+                 cols.append(("star", None))
++            elif self.at("name") and self.peek(1) == ("op", ".") and self.peek(2) == ("op", "*"):
++                t = self.name()
++                self.next()
++                self.next()
++                cols.append(("star", t))
+             else:
+                 e = self.expr()
+-                name = None
+-                if self.accept("kw", "AS"):
+-                    name = self.take()[1]
+-                cols.append((e, name))
+-            if not self.accept("op", ","):
++                alias = None
++                if self.kw("AS"):
++                    self.next()
++                    alias = self.alias_name()
++                elif self.at("name") or self.at("str"):
++                    alias = self.next()[1]
++                cols.append(("expr", e, alias))
++            if not self.op(","):
+                 break
+-        self.expect("kw", "FROM")
+-        table = self.take()[1]
+-        alias = table
+-        if self.accept("kw", "AS") or self.peek()[0] == "name":
+-            alias = self.take()[1]
++            self.next()
++        frm = None
++        if self.kw("FROM"):
++            self.next()
++            frm = self.from_clause()
+         where = None
+-        if self.accept("kw", "WHERE"):
++        if self.kw("WHERE"):
++            self.next()
+             where = self.expr()
+-        order = []
+-        if self.accept("kw", "ORDER"):
+-            self.expect("kw", "BY")
++        group = []
++        having = None
++        if self.kw("GROUP"):
++            self.next()
++            self.expect_kw("BY")
++            group.append(self.expr())
++            while self.op(","):
++                self.next()
++                group.append(self.expr())
++        if self.kw("HAVING"):
++            self.next()
++            having = self.expr()
++        windows = {}
++        if self.kw("WINDOW"):
++            self.next()
+             while True:
+-                e = self.expr()
+-                desc = self.accept("kw", "DESC")
+-                if not desc:
+-                    self.accept("kw", "ASC")
+-                order.append((e, desc))
+-                if not self.accept("op", ","):
++                wname = self.name()
++                self.expect_kw("AS")
++                windows[wname.lower()] = self.window_spec()
++                if not self.op(","):
+                     break
+-        limit = None
+-        if self.accept("kw", "LIMIT"):
+-            limit = self.expr()
+-        if self.peek()[0] != "eof":
+-            raise SqlError("near %r: syntax error" % (self.peek()[1],))
+-        return {"cols": cols, "table": table, "alias": alias, "where": where,
+-                "order": order, "limit": limit}
++                self.next()
++        return {"distinct": distinct, "cols": cols, "from": frm, "where": where,
++                "group": group, "having": having, "windows": windows}
++
++    def alias_name(self):
++        t = self.peek()
++        if t[0] in ("name", "str"):
++            self.next()
++            return t[1]
++        raise SqlError("near %r: syntax error" % (t[1],))
++
++    def table_ref(self):
++        if self.op("("):
++            self.next()
++            if not self.kw("SELECT", "WITH"):
++                raise SqlError("near %r: syntax error" % (self.peek()[1],))
++            sub = self.select()
++            self.expect_op(")")
++            alias = None
++            if self.kw("AS"):
++                self.next()
++                alias = self.alias_name()
++            elif self.at("name"):
++                alias = self.next()[1]
++            return ("sub", sub, alias)
++        name = self.name()
++        alias = None
++        if self.kw("AS"):
++            self.next()
++            alias = self.alias_name()
++        elif self.at("name"):
++            alias = self.next()[1]
++        return ("table", name, alias)
+ 
++    def from_clause(self):
++        items = [("first", self.table_ref(), None)]
++        while True:
++            if self.op(","):
++                self.next()
++                items.append(("cross", self.table_ref(), None))
++                continue
++            kind = None
++            if self.kw("JOIN"):
++                kind = "inner"
++            elif self.kw("INNER"):
++                self.next()
++                kind = "inner"
++            elif self.kw("CROSS"):
++                self.next()
++                kind = "cross"
++            elif self.kw("LEFT"):
++                self.next()
++                if self.kw("OUTER"):
++                    self.next()
++                kind = "left"
++            if kind is None:
++                break
++            self.expect_kw("JOIN")
++            ref = self.table_ref()
++            on = None
++            if self.kw("ON"):
++                self.next()
++                on = self.expr()
++            items.append((kind, ref, on))
++        return items
++
++    # ---- expressions ----
+     def expr(self):
+-        left = self.and_expr()
+-        while self.accept("kw", "OR"):
+-            left = ("or", left, self.and_expr())
+-        return left
+-
+-    def and_expr(self):
+-        left = self.not_expr()
+-        while self.accept("kw", "AND"):
+-            left = ("and", left, self.not_expr())
+-        return left
+-
+-    def not_expr(self):
+-        if self.accept("kw", "NOT"):
+-            return ("not", self.not_expr())
+-        return self.compare()
+-
+-    def compare(self):
+-        left = self.add()
++        return self.or_()
++
++    def or_(self):
++        e = self.and_()
++        while self.kw("OR"):
++            self.next()
++            e = ("bin", "OR", e, self.and_())
++        return e
++
++    def and_(self):
++        e = self.not_()
++        while self.kw("AND"):
++            self.next()
++            e = ("bin", "AND", e, self.not_())
++        return e
++
++    def not_(self):
++        if self.kw("NOT"):
++            self.next()
++            return ("not", self.not_())
++        return self.equality()
++
++    def equality(self):
++        e = self.comparison()
+         while True:
+-            t = self.peek()
+-            if t[0] == "op" and t[1] in ("=", "==", "!=", "<>", "<", "<=", ">", ">="):
+-                self.take()
+-                left = ("cmp", t[1], left, self.add())
+-            elif self.accept("kw", "IS"):
+-                neg = self.accept("kw", "NOT")
+-                self.expect("kw", "NULL")
+-                left = ("isnull", neg, left)
++            if self.op("=", "=="):
++                self.next()
++                e = ("bin", "=", e, self.comparison())
++            elif self.op("!=", "<>"):
++                self.next()
++                e = ("bin", "!=", e, self.comparison())
++            elif self.kw("IS"):
++                self.next()
++                neg = False
++                if self.kw("NOT"):
++                    self.next()
++                    neg = True
++                e = ("bin", "ISNOT" if neg else "IS", e, self.comparison())
++            elif self.kw("ISNULL"):
++                self.next()
++                e = ("isnull", e, False)
++            elif self.kw("NOTNULL"):
++                self.next()
++                e = ("isnull", e, True)
++            elif self.kw("NOT") and self.peek(1) == ("kw", "NULL"):
++                self.next()
++                self.next()
++                e = ("isnull", e, True)
++            elif self.kw("IN") or (self.kw("NOT") and self.peek(1) == ("kw", "IN")):
++                neg = self.kw("NOT")
++                if neg:
++                    self.next()
++                self.next()
++                self.expect_op("(")
++                if self.kw("SELECT", "WITH"):
++                    s = self.select()
++                    self.expect_op(")")
++                    e = ("insel", e, s, neg)
++                else:
++                    items = []
++                    if not self.op(")"):
++                        items.append(self.expr())
++                        while self.op(","):
++                            self.next()
++                            items.append(self.expr())
++                    self.expect_op(")")
++                    e = ("inlist", e, items, neg)
++            elif self.kw("LIKE", "GLOB") or (self.kw("NOT") and self.peek(1) in (("kw", "LIKE"), ("kw", "GLOB"))):
++                neg = self.kw("NOT")
++                if neg:
++                    self.next()
++                w = self.next()[1]
++                pat = self.comparison()
++                if w == "GLOB":
++                    e = ("glob", e, pat, neg)
++                else:
++                    esc = None
++                    if self.kw("ESCAPE"):
++                        self.next()
++                        esc = self.comparison()
++                    e = ("like", e, pat, neg, esc)
++            elif self.kw("BETWEEN") or (self.kw("NOT") and self.peek(1) == ("kw", "BETWEEN")):
++                neg = self.kw("NOT")
++                if neg:
++                    self.next()
++                self.next()
++                lo = self.comparison()
++                self.expect_kw("AND")
++                hi = self.comparison()
++                e = ("between", e, lo, hi, neg)
+             else:
+-                return left
+-
+-    def add(self):
+-        left = self.mul()
+-        while self.peek() in (("op", "+"), ("op", "-")):
+-            op = self.take()[1]
+-            left = ("arith", op, left, self.mul())
+-        return left
+-
+-    def mul(self):
+-        left = self.unary()
+-        while self.peek() in (("op", "*"), ("op", "/")):
+-            op = self.take()[1]
+-            left = ("arith", op, left, self.unary())
+-        return left
++                return e
++
++    def comparison(self):
++        e = self.additive()
++        while self.op("<", "<=", ">", ">="):
++            o = self.next()[1]
++            e = ("bin", o, e, self.additive())
++        return e
++
++    def additive(self):
++        e = self.multiplicative()
++        while self.op("+", "-"):
++            o = self.next()[1]
++            e = ("bin", o, e, self.multiplicative())
++        return e
++
++    def multiplicative(self):
++        e = self.concat()
++        while self.op("*", "/", "%"):
++            o = self.next()[1]
++            e = ("bin", o, e, self.concat())
++        return e
++
++    def concat(self):
++        e = self.collated()
++        while self.op("||"):
++            self.next()
++            e = ("bin", "||", e, self.collated())
++        return e
++
++    def collated(self):
++        e = self.unary()
++        while self.kw("COLLATE"):
++            self.next()
++            t = self.peek()
++            if t[0] not in ("name", "str"):
++                raise SqlError("near %r: syntax error" % (t[1],))
++            self.next()
++            e = ("collate", e, t[1])
++        return e
+ 
+     def unary(self):
+-        if self.accept("op", "-"):
++        if self.op("-"):
++            self.next()
++            t = self.peek()
++            if t[0] == "big" and t[2] == 1 << 63:
++                self.next()
++                return ("lit", -(1 << 63))
+             return ("neg", self.unary())
++        if self.op("+"):
++            self.next()
++            return ("pos", self.unary())
+         return self.primary()
+ 
+     def primary(self):
+-        t = self.take()
+-        if t[0] in ("num", "str"):
++        t = self.peek()
++        if t[0] in ("int", "real", "str", "big"):
++            self.next()
+             return ("lit", t[1])
+         if t == ("kw", "NULL"):
++            self.next()
+             return ("lit", None)
++        if t == ("kw", "CAST"):
++            self.next()
++            self.expect_op("(")
++            e = self.expr()
++            self.expect_kw("AS")
++            words = []
++            while self.at("name"):
++                words.append(self.next()[1])
++            if not words:
++                raise SqlError("near %r: syntax error" % (self.peek()[1],))
++            self.expect_op(")")
++            return ("cast", e, " ".join(words))
++        if t == ("kw", "CASE"):
++            self.next()
++            base = None
++            if not self.kw("WHEN"):
++                base = self.expr()
++            whens = []
++            while self.kw("WHEN"):
++                self.next()
++                w = self.expr()
++                self.expect_kw("THEN")
++                whens.append((w, self.expr()))
++            if not whens:
++                raise SqlError("near %r: syntax error" % (self.peek()[1],))
++            els = None
++            if self.kw("ELSE"):
++                self.next()
++                els = self.expr()
++            self.expect_kw("END")
++            return ("case", base, whens, els)
++        if t == ("kw", "EXISTS"):
++            self.next()
++            self.expect_op("(")
++            s = self.select()
++            self.expect_op(")")
++            return ("exists", s)
+         if t == ("op", "("):
++            self.next()
++            if self.kw("SELECT", "WITH"):
++                s = self.select()
++                self.expect_op(")")
++                return ("subq", s)
+             e = self.expr()
+-            self.expect("op", ")")
++            if self.op(","):
++                raise SqlError("row value misused")
++            self.expect_op(")")
+             return e
+-        if t[0] == "name":
+-            if self.accept("op", "("):
++        if t[0] == "name" or (t[0] == "kw" and t[1] in ("LIKE", "GLOB", "REPLACE") and self.peek(1) == ("op", "(")):
++            self.next()
++            if self.op("("):
++                self.next()
++                fname = t[1].lower()
++                distinct = False
++                star = False
+                 args = []
+-                if self.accept("op", "*"):
+-                    args = ["*"]
+-                elif not self.accept("op", ")"):
+-                    args.append(self.expr())
+-                    while self.accept("op", ","):
++                aorder = []
++                if self.op("*"):
++                    self.next()
++                    star = True
++                else:
++                    if self.kw("DISTINCT"):
++                        self.next()
++                        distinct = True
++                    elif self.kw("ALL"):
++                        self.next()
++                    if not self.op(")"):
+                         args.append(self.expr())
+-                if args == ["*"] or args:
+-                    self.expect("op", ")")
+-                return ("call", t[1], args)
+-            if self.accept("op", "."):
+-                return ("col", t[1], self.take()[1])
++                        while self.op(","):
++                            self.next()
++                            args.append(self.expr())
++                    if self.kw("ORDER"):
++                        self.next()
++                        self.expect_kw("BY")
++                        aorder = self.order_terms()
++                self.expect_op(")")
++                filt = None
++                if self.kw("FILTER"):
++                    self.next()
++                    self.expect_op("(")
++                    self.expect_kw("WHERE")
++                    filt = self.expr()
++                    self.expect_op(")")
++                if self.kw("OVER"):
++                    self.next()
++                    if self.at("name"):
++                        over = {"base": self.name(), "partition": [], "order": [], "frame": None,
++                                "bare": True}
++                    else:
++                        over = self.window_spec()
++                    if aorder:
++                        raise SqlError("ORDER BY may not be used with non-aggregate %s()" % fname)
++                    return ("win", fname, args, distinct, star, filt, over)
++                return ("func", fname, args, distinct, star, filt, aorder)
++            if self.op("."):
++                self.next()
++                return ("col", t[1], self.name())
+             return ("col", None, t[1])
+         raise SqlError("near %r: syntax error" % (t[1],))
+ 
+ 
+ def parse(sql):
+-    return Parser(sql).select()
++    return Parser(sql).statement()
+diff --git a/minisql/values.py b/minisql/values.py
+index 6dfd526..64f37d0 100644
+--- a/minisql/values.py
++++ b/minisql/values.py
+@@ -1,20 +1,669 @@
+-"""Value helpers."""
++"""SQLite's value rules: conversions, affinity, comparison and arithmetic."""
++
++import math
++from fractions import Fraction
++from decimal import Decimal, ROUND_HALF_UP
++
++from .errors import SqlError
++
++I64_MIN = -(1 << 63)
++I64_MAX = (1 << 63) - 1
++SPACE = " \t\n\f\r\v"
++
++INTEGER, REAL, NUMERIC, TEXT, BLOB = "INTEGER", "REAL", "NUMERIC", "TEXT", "BLOB"
++
++
++def type_affinity(declared):
++    """Affinity of a declared column type or CAST target, by SQLite's rules."""
++    t = (declared or "").upper()
++    if "INT" in t:
++        return INTEGER
++    if "CHAR" in t or "CLOB" in t or "TEXT" in t:
++        return TEXT
++    if t == "" or "BLOB" in t:
++        return BLOB
++    if "REAL" in t or "FLOA" in t or "DOUB" in t:
++        return REAL
++    return NUMERIC
++
++
++def typeof(v):
++    if v is None:
++        return "null"
++    if isinstance(v, bool):
++        return "integer"
++    if isinstance(v, int):
++        return "integer"
++    if isinstance(v, float):
++        return "real"
++    return "text"
++
++
++def fits(i):
++    return I64_MIN <= i <= I64_MAX
++
++
++def real_to_text(r):
++    """SQLite renders a REAL with %!.15g."""
++    if r != r:
++        return None
++    if r == math.inf:
++        return "Inf"
++    if r == -math.inf:
++        return "-Inf"
++    if r != 0.0:
++        # 15 significant digits, rounded half away from zero on the exact
++        # binary value (SQLite's printf), not Python's round-half-even.
++        d = Decimal(r)
++        d = d.quantize(Decimal(1).scaleb(d.adjusted() - 14), rounding=ROUND_HALF_UP)
++        r = float(d)
++    s = "%.15g" % r
++    if s in ("-0", "0"):
++        return "0.0"
++    if "e" in s:
++        mant, exp = s.split("e")
++        if "." not in mant:
++            mant += ".0"
++        return mant + "e" + exp
++    if "." not in s:
++        s += ".0"
++    return s
++
++
++def to_text(v):
++    if v is None or isinstance(v, str):
++        return v
++    if isinstance(v, int):
++        return str(v)
++    return real_to_text(v)
++
++
++def _scan(s):
++    """Scan the longest numeric prefix of s.
++
++    Returns (end, neg, int_digits, frac_digits, exp, saw_dot_or_exp, ndigits)
++    where end is the index after the prefix (after leading spaces).
++    """
++    n = len(s)
++    i = 0
++    while i < n and s[i] in SPACE:
++        i += 1
++    neg = False
++    if i < n and s[i] in "+-":
++        neg = s[i] == "-"
++        i += 1
++    j = i
++    while i < n and "0" <= s[i] <= "9":
++        i += 1
++    intd = s[j:i]
++    fracd = ""
++    real = False
++    if i < n and s[i] == ".":
++        k = i + 1
++        while k < n and "0" <= s[k] <= "9":
++            k += 1
++        fracd = s[i + 1:k]
++        if intd or fracd:
++            real = True
++            i = k
++    exp = 0
++    if (intd or fracd) and i < n and s[i] in "eE":
++        k = i + 1
++        eneg = False
++        if k < n and s[k] in "+-":
++            eneg = s[k] == "-"
++            k += 1
++        m = k
++        while k < n and "0" <= s[k] <= "9":
++            k += 1
++        if k > m:
++            e = sat_exp(s[m:k])
++            exp = -e if eneg else e
++            real = True
++            i = k
++    return i, neg, intd, fracd, exp, real
++
++
++def sat_exp(digs):
++    """sqlite3AtoF's exponent: e = e<10000 ? e*10+digit : 10000."""
++    e = 0
++    for ch in digs:
++        e = e * 10 + ord(ch) - 48 if e < 10000 else 10000
++    return e
++
++
++def _ldr(x):
++    n, d = x.numerator, x.denominator
++    e = n.bit_length() - d.bit_length()
++    if (n << max(0, -e)) < (d << max(0, e)):
++        e -= 1
++    sh = 63 - e
++    num, den = (n << sh, d) if sh >= 0 else (n, d << -sh)
++    q, rem = divmod(num, den)
++    if 2 * rem > den or (2 * rem == den and q & 1):
++        q += 1
++    return Fraction(q, 1 << sh) if sh >= 0 else Fraction(q << -sh)
++
++
++_ATOF_K = {k: _ldr(Fraction(10) ** k) for k in (100, 10, 1, -100, -10, -1)}
++_ATOF_MAX = _ldr(Fraction("1.7976931348623157081452742373e308"))
++_LIM = ((1 << 64) - 1 - 9) // 10
++
++
++def _real_of(neg, intd, fracd, exp):
++    """sqlite3AtoF with x87 long double scaling (no sign for a zero significand)."""
++    s = 0
++    d = 0
++    for i, ch in enumerate(intd):
++        s = s * 10 + ord(ch) - 48
++        if s >= _LIM:
++            d += len(intd) - i - 1
++            break
++    for ch in fracd:
++        if s < _LIM:
++            s = s * 10 + ord(ch) - 48
++            d -= 1
++    if s == 0:
++        return 0.0
++    e = exp + d
++    while e > 0 and s < ((1 << 64) - 1) // 10:
++        s *= 10
++        e -= 1
++    while e < 0 and s % 10 == 0:
++        s //= 10
++        e += 1
++    if e == 0:
++        r = float(s)
++    else:
++        if e < -6000:
++            r = 0.0
++        else:
++            x = Fraction(s)
++            for k in (100, 10, 1):
++                while e >= k:
++                    e -= k
++                    x = _ldr(x * _ATOF_K[k])
++                while e <= -k:
++                    e += k
++                    x = _ldr(x * _ATOF_K[-k])
++            if x > _ATOF_MAX:
++                r = math.inf
++            else:
++                try:
++                    r = x.numerator / x.denominator
++                except OverflowError:
++                    r = math.inf
++    return -r if neg else r
++
++
++def atof_text(text):
++    """A numeric literal's text (digits, '.', exponent) to a REAL."""
++    t = text.lower()
++    mant, _, ex = t.partition("e")
++    exp = 0
++    if ex:
++        eneg = ex[0] == "-"
++        exp = sat_exp(ex.lstrip("+-"))
++        exp = -exp if eneg else exp
++    intd, _, fracd = mant.partition(".")
++    return _real_of(False, intd, fracd, exp)
++
++
++def parse_prefix(s):
++    """Arithmetic view of text: longest numeric prefix, int if no '.'/exponent."""
++    end, neg, intd, fracd, exp, real = _scan(s)
++    if not real:
++        if not intd:
++            return 0
++        i = int(intd)
++        if neg:
++            i = -i
++        if fits(i):
++            return i
++        return _real_of(neg, intd, fracd, exp)
++    return _real_of(neg, intd, fracd, exp)
++
++
++def well_formed(s):
++    """Return the number s spells (whole string, spaces allowed), or None."""
++    end, neg, intd, fracd, exp, real = _scan(s)
++    if not intd and not fracd:
++        return None
++    rest = s[end:]
++    if rest.strip(SPACE):
++        return None
++    if not real:
++        i = int(intd)
++        if neg:
++            i = -i
++        if fits(i):
++            return i
++        return _real_of(neg, intd, fracd, exp)
++    return _real_of(neg, intd, fracd, exp)
+ 
+ 
+ def to_number(v):
+-    if isinstance(v, str):
+-        try:
+-            return float(v) if "." in v else int(v)
+-        except ValueError:
++    """Operand of + - * / % and unary minus."""
++    if v is None or isinstance(v, (int, float)):
++        return v
++    return parse_prefix(v)
++
++
++def to_real(v):
++    if v is None:
++        return None
++    if isinstance(v, float):
++        return v
++    if isinstance(v, int):
++        return float(v)
++    end, neg, intd, fracd, exp, real = _scan(v)
++    return _real_of(neg, intd, fracd, exp)
++
++
++def real_to_int(r):
++    if r != r:
++        return 0
++    if r >= 9223372036854775807.0:
++        return I64_MAX
++    if r <= -9223372036854775808.0:
++        return I64_MIN
++    return int(r)
++
++
++def to_int(v):
++    """CAST(v AS INTEGER) and integer arguments of functions."""
++    if v is None:
++        return None
++    if isinstance(v, int):
++        return v
++    if isinstance(v, float):
++        return real_to_int(v)
++    s = v
++    n = len(s)
++    i = 0
++    while i < n and s[i] in SPACE:
++        i += 1
++    neg = False
++    if i < n and s[i] in "+-":
++        neg = s[i] == "-"
++        i += 1
++    j = i
++    while i < n and "0" <= s[i] <= "9":
++        i += 1
++    if i == j:
++        return 0
++    x = int(s[j:i])
++    if neg:
++        x = -x
++    return max(I64_MIN, min(I64_MAX, x))
++
++
++def int_if_exact(r):
++    """A REAL that is a whole number inside the INTEGER range, as an int."""
++    if r == r and r not in (math.inf, -math.inf) and r == math.floor(r) \
++            and -9223372036854775808.0 <= r < 9223372036854775808.0:
++        i = int(r)
++        if fits(i):
++            return i
++    return r
++
++
++def to_numeric_cast(v):
++    if v is None or isinstance(v, int):
++        return v
++    if isinstance(v, float):
++        return v
++    end, neg, intd, fracd, exp, real = _scan(v)
++    if not real:
++        if not intd:
+             return 0
++        i = int(intd)
++        if neg:
++            i = -i
++        if fits(i):
++            return i
++    r = _real_of(neg, intd, fracd, exp)
++    # sqlite3RealSameAsInt: only zero and whole numbers below 2**51 become
++    # INTEGER here (a NUMERIC column converts the whole 64-bit range).
++    if r == 0.0:
++        return 0
++    if -2251799813685248.0 <= r < 2251799813685248.0 and r == math.floor(r):
++        return int(r)
++    return r
++
++
++def cast(v, aff):
++    if v is None:
++        return None
++    if aff == INTEGER:
++        return to_int(v)
++    if aff == REAL:
++        return to_real(v)
++    if aff == TEXT:
++        return to_text(v)
++    if aff == NUMERIC:
++        return to_numeric_cast(v)
+     return v
+ 
+ 
+-def compare(a, b):
+-    """-1, 0 or 1; NULL sorts first, numbers before text."""
+-    rank = lambda v: 0 if v is None else (1 if isinstance(v, (int, float)) else 2)
+-    if rank(a) != rank(b):
+-        return -1 if rank(a) < rank(b) else 1
+-    if a is None:
++def apply_affinity(v, aff):
++    """Storage/comparison affinity: converts only well-formed values."""
++    if v is None:
++        return None
++    if aff in (INTEGER, NUMERIC):
++        if isinstance(v, str):
++            n = well_formed(v)
++            if n is None:
++                return v
++            v = n
++        if isinstance(v, float):
++            return int_if_exact(v)
++        return v
++    if aff == REAL:
++        if isinstance(v, str):
++            n = well_formed(v)
++            if n is None:
++                return v
++            v = n
++        if isinstance(v, int):
++            return float(v)
++        return v
++    if aff == TEXT:
++        if isinstance(v, (int, float)):
++            return to_text(v)
++        return v
++    return v
++
++
++def is_numeric_aff(a):
++    return a in (INTEGER, REAL, NUMERIC)
++
++
++def compare_affinities(a1, a2):
++    """Affinity SQLite applies to both sides of a comparison.
++
++    a1/a2 are the operands' affinities: None for an expression with no
++    affinity, else the column (or CAST) affinity, BLOB included.
++    Returns (left_conversion, right_conversion).
++    """
++    if a1 is not None and a2 is not None:
++        aff = NUMERIC if (is_numeric_aff(a1) or is_numeric_aff(a2)) else None
++    else:
++        aff = a1 if a1 is not None else a2
++    if aff == BLOB:
++        aff = None
++    return aff, aff
++
++
++def kind(v):
++    if v is None:
++        return 0
++    if isinstance(v, str):
++        return 2
++    return 1
++
++
++COLLATIONS = ("BINARY", "NOCASE", "RTRIM")
++
++
++def _lower_ascii(s):
++    return s.lower() if s.isascii() else "".join(c.lower() if c.isascii() else c for c in s)
++
++
++def coll_text(s, coll):
++    """The text SQLite's collation compares in place of s."""
++    if coll is None or coll == "BINARY":
++        return s
++    if coll == "NOCASE":
++        return _lower_ascii(s)
++    return s.rstrip(" ")
++
++
++def cmp(a, b, coll=None):
++    """Total order on stored values: NULL < numbers < text (by collation)."""
++    ka, kb = kind(a), kind(b)
++    if ka != kb:
++        return -1 if ka < kb else 1
++    if ka == 0:
+         return 0
+-    return (a > b) - (a < b)
++    if ka == 2 and coll is not None and coll != "BINARY":
++        a = coll_text(a, coll)
++        b = coll_text(b, coll)
++    if a < b:
++        return -1
++    if a > b:
++        return 1
++    return 0
++
++
++def sort_key(v, coll=None):
++    if v is None:
++        return (0, 0)
++    if isinstance(v, str):
++        return (2, v if coll is None or coll == "BINARY" else coll_text(v, coll))
++    return (1, v)
++
++
++def group_key(v, coll=None):
++    if v is None:
++        return (0,)
++    if isinstance(v, str):
++        return (2, v if coll is None or coll == "BINARY" else coll_text(v, coll))
++    return (1, v)
++
++
++def truth(v):
++    """None for NULL, else whether the value counts as true."""
++    if v is None:
++        return None
++    if isinstance(v, str):
++        return to_real(v) != 0.0
++    return v != 0
++
++
++def _float_result(r):
++    if r != r:
++        return None
++    return r
++
++
++def arith(op, a, b):
++    if a is None or b is None:
++        return None
++    oa, ob = a, b
++    a = to_number(a)
++    b = to_number(b)
++    if isinstance(a, int) and isinstance(b, int):
++        if op == "+":
++            r = a + b
++        elif op == "-":
++            r = a - b
++        elif op == "*":
++            r = a * b
++        elif op == "/":
++            if b == 0:
++                return None
++            if a == I64_MIN and b == -1:
++                return float(a) / float(b)
++            q = abs(a) // abs(b)
++            return q if (a < 0) == (b < 0) else -q
++        else:
++            if b == 0:
++                return None
++            if b == -1:
++                return 0
++            r = abs(a) % abs(b)
++            return -r if a < 0 else r
++        if fits(r):
++            return r
++        return _float_result(_fop(op, float(a), float(b)))
++    if op == "%":
++        # SQLite takes the integer value of each original operand here, so
++        # '1e3' counts as 1, not 1000.
++        ia = to_int(oa)
++        ib = to_int(ob)
++        if ib == 0:
++            return None
++        if ib == -1:
++            ib = 1
++        r = abs(ia) % abs(ib)
++        return float(-r if ia < 0 else r)
++    # Text goes through SQLite's text-to-real conversion here, which keeps
++    # the sign of a zero: '-' and '-0' become -0.0.
++    fa = to_real(oa) if isinstance(oa, str) else float(a)
++    fb = to_real(ob) if isinstance(ob, str) else float(b)
++    if op == "/" and fb == 0.0:
++        return None
++    return _float_result(_fop(op, fa, fb))
++
++
++def _fop(op, a, b):
++    try:
++        if op == "+":
++            return a + b
++        if op == "-":
++            return a - b
++        if op == "*":
++            return a * b
++        return a / b
++    except OverflowError:
++        return math.inf
++
++
++def negate(v):
++    """Unary minus is 0 - v in SQLite (so -0.0 comes out as 0.0)."""
++    return arith("-", 0, v)
++
++
++def concat(a, b):
++    if a is None or b is None:
++        return None
++    return to_text(a) + to_text(b)
++
++
++MATCH, NOMATCH, NOWILD = 0, 1, 2
++
++
++def _lower1(c):
++    return chr(ord(c) + 32) if "A" <= c <= "Z" else c
++
++
++def _pattern(p, pi, s, si, m_all, m_one, m_other, glob):
++    """Port of SQLite's patternCompare on code points."""
++    np_, ns = len(p), len(s)
++    escaped = -1
++    while pi < np_:
++        c = p[pi]
++        pi += 1
++        if c == m_all:
++            while True:
++                if pi >= np_:
++                    return MATCH
++                c = p[pi]
++                pi += 1
++                if c == m_all:
++                    continue
++                if c == m_one and m_one is not None:
++                    if si >= ns:
++                        return NOWILD
++                    si += 1
++                    continue
++                break
++            if c == m_other:
++                if not glob:
++                    if pi >= np_:
++                        return NOWILD
++                    c = p[pi]
++                    pi += 1
++                else:
++                    while si < ns:
++                        r = _pattern(p, pi - 1, s, si, m_all, m_one, m_other, glob)
++                        if r != NOMATCH:
++                            return r
++                        si += 1
++                    return NOWILD
++            if not glob:
++                stops = (c, _lower1(c), c.upper() if c.isascii() else c)
++            else:
++                stops = (c,)
++            while True:
++                while si < ns and s[si] not in stops:
++                    si += 1
++                if si >= ns:
++                    break
++                si += 1
++                r = _pattern(p, pi, s, si, m_all, m_one, m_other, glob)
++                if r != NOMATCH:
++                    return r
++            return NOWILD
++        if c == m_other:
++            if not glob:
++                if pi >= np_:
++                    return NOMATCH
++                c = p[pi]
++                pi += 1
++                escaped = pi
++            else:
++                if si >= ns:
++                    return NOMATCH
++                ch = s[si]
++                si += 1
++                prior = None
++                seen = False
++                invert = False
++                c2 = p[pi] if pi < np_ else None
++                pi += 1
++                if c2 == "^":
++                    invert = True
++                    c2 = p[pi] if pi < np_ else None
++                    pi += 1
++                if c2 == "]":
++                    if ch == "]":
++                        seen = True
++                    c2 = p[pi] if pi < np_ else None
++                    pi += 1
++                while c2 is not None and c2 != "]":
++                    if c2 == "-" and pi < np_ and p[pi] != "]" and prior is not None:
++                        c2 = p[pi]
++                        pi += 1
++                        if prior <= ch <= c2:
++                            seen = True
++                        prior = None
++                    else:
++                        if ch == c2:
++                            seen = True
++                        prior = c2
++                    c2 = p[pi] if pi < np_ else None
++                    pi += 1
++                if c2 is None or seen == invert:
++                    return NOMATCH
++                continue
++        c2 = s[si] if si < ns else None
++        si += 1
++        if c == c2:
++            continue
++        if not glob and c2 is not None and c.isascii() and c2.isascii() and _lower1(c) == _lower1(c2):
++            continue
++        if c == m_one and pi != escaped and c2 is not None:
++            continue
++        return NOMATCH
++    return MATCH if si >= ns else NOMATCH
++
++
++def like(s, p, esc=None):
++    """SQLite LIKE: % and _ wildcards, ASCII case folded, optional escape."""
++    m_all, m_one = "%", "_"
++    if esc is not None:
++        if esc == m_all:
++            m_all = None
++        if esc == m_one:
++            m_one = None
++    return _pattern(p, 0, s, 0, m_all, m_one, esc, False) == MATCH
++
++
++def glob(s, p):
++    return _pattern(p, 0, s, 0, "*", "?", "[", True) == MATCH
++
++
++def check_overflow():
++    raise SqlError("integer overflow")
