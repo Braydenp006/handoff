@@ -1,0 +1,57 @@
+diff --git a/buckets.py b/buckets.py
+index 2095d63..5679003 100644
+--- a/buckets.py
++++ b/buckets.py
+@@ -1,17 +1,26 @@
+-"""One token bucket."""
++"""One token bucket, with exact arithmetic."""
++
++from fractions import Fraction
+ 
+ 
+ class Bucket:
+     def __init__(self, rate, burst, now):
+         self.rate = rate
+         self.burst = burst
+-        self.tokens = float(burst)
+-        self.stamp = now
++        self.tokens = Fraction(burst)
++        self.stamp = Fraction(now)
+ 
+     def refill(self, now):
+-        self.tokens = min(self.burst, self.tokens + (now - self.stamp) * self.rate)
+-        self.stamp = now
++        now = Fraction(now)
++        if now > self.stamp:
++            self.tokens = min(Fraction(self.burst), self.tokens + (now - self.stamp) * self.rate)
++            self.stamp = now
+ 
+     def wait_for(self, cost):
+-        """Seconds until `cost` tokens are here."""
+-        return round((cost - self.tokens) / self.rate, 3)
++        """Seconds until `cost` tokens are here, rounded up to a millisecond."""
++        missing = Fraction(cost) - self.tokens
++        if missing <= 0:
++            return 0.0
++        ms = missing * 1000 / self.rate
++        whole = -(-ms.numerator // ms.denominator)
++        return whole / 1000
+diff --git a/limiter.py b/limiter.py
+index 4cb0a8d..0b1a5d1 100644
+--- a/limiter.py
++++ b/limiter.py
+@@ -1,5 +1,6 @@
+ """Per-key token buckets. The rules are in README.md."""
+ 
++import math
+ from collections import namedtuple
+ 
+ from buckets import Bucket
+@@ -23,5 +24,5 @@ class Limiter:
+         bucket.refill(now)
+         if bucket.tokens >= cost:
+             bucket.tokens -= cost
+-            return Decision(True, int(bucket.tokens), None)
+-        return Decision(False, int(bucket.tokens), bucket.wait_for(cost))
++            return Decision(True, math.floor(bucket.tokens), None)
++        return Decision(False, math.floor(bucket.tokens), bucket.wait_for(cost))

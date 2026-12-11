@@ -1152,7 +1152,7 @@ bench_stop() { # [<id>|<pid>]
 #   handoff benchmark suites [--json]
 #   handoff benchmark stop [<id>|<pid>]
 #   handoff benchmark --suite <category|all> [--workers a,b] [--models x,y]
-#       [--repeat N] [--difficulty easy,medium,hard] [--dry-run]
+#       [--repeat N] [--difficulty easy,medium,hard,harder,deadly] [--dry-run]
 #
 # Nothing here decides whether a sample passed: the core's own verdict is the
 # answer, and its exit code is what the sweep reports. A sweep exits 0 when every
@@ -1222,7 +1222,7 @@ cmd_benchmark() {
       shift 2
       ;;
     --difficulty)
-      BENCH_DIFFICULTY="${2:?--difficulty needs easy, medium or hard}"
+      BENCH_DIFFICULTY="${2:?--difficulty needs easy, medium, hard, harder or deadly}"
       shift 2
       ;;
     --accept-timeout)
@@ -1255,8 +1255,8 @@ cmd_benchmark() {
     return $?
   fi
 
-  # --difficulty is a list of easy, medium or hard: anything else would filter
-  # every fixture out and look like an empty suite.
+  # --difficulty is a list of easy, medium, hard, harder or deadly: anything
+  # else would filter every fixture out and look like an empty suite.
   if [[ -n "${BENCH_DIFFICULTY:-}" ]]; then
     local -a diffs=()
     local d norm=""
@@ -1264,9 +1264,9 @@ cmd_benchmark() {
     for d in "${diffs[@]}"; do
       d="${d//[[:space:]]/}"
       case "$d" in
-      easy | medium | hard) ;;
+      easy | medium | hard | harder | deadly) ;;
       *)
-        printf 'error: --difficulty takes easy, medium or hard (comma separated)\n' >&2
+        printf 'error: --difficulty takes easy, medium, hard, harder or deadly (comma separated)\n' >&2
         return 3
         ;;
       esac

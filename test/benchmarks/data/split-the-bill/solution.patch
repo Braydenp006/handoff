@@ -1,0 +1,137 @@
+diff --git a/allocate.py b/allocate.py
+index 4784358..5a917d7 100644
+--- a/allocate.py
++++ b/allocate.py
+@@ -1,15 +1,28 @@
+-"""Split an integer amount by weights."""
++"""Split an integer amount by weights, with largest remainder."""
++
++from decimal import Decimal
++from fractions import Fraction
+ 
+ 
+ def allocate(total, weights):
++    weights = [Fraction(w) if isinstance(w, (int, Decimal)) and not isinstance(w, bool)
++               else _bad(w) for w in weights]
++    if not weights or any(w < 0 for w in weights) or sum(weights) <= 0:
++        raise ValueError("weights must be non-negative with one above zero")
++    sign = -1 if total < 0 else 1
++    amount = abs(total)
+     whole = sum(weights)
+-    if whole <= 0:
+-        raise ValueError("weights must add up to more than zero")
+-    parts = [int(total * w // whole) for w in weights]
+-    missing = total - sum(parts)
+-    i = 0
+-    while missing > 0:
+-        parts[i % len(parts)] += 1
+-        missing -= 1
+-        i += 1
+-    return parts
++    parts, remainders = [], []
++    for i, w in enumerate(weights):
++        exact = amount * w / whole
++        floor = exact.numerator // exact.denominator
++        parts.append(floor)
++        remainders.append((-(exact - floor), i))
++    missing = amount - sum(parts)
++    for _, i in sorted(remainders)[:missing]:
++        parts[i] += 1
++    return [sign * p for p in parts]
++
++
++def _bad(weight):
++    raise ValueError("a weight is an int or a Decimal, not %r" % (weight,))
+diff --git a/currency.py b/currency.py
+index fc7219b..44259e6 100644
+--- a/currency.py
++++ b/currency.py
+@@ -1,17 +1,37 @@
+ """Currencies and their minor units."""
+ 
+-from decimal import Decimal
++from decimal import Decimal, InvalidOperation
+ 
+ MINOR_UNITS = {"USD": 2, "EUR": 2, "CAD": 2, "JPY": 0, "CLP": 0, "KWD": 3, "BHD": 3}
+ 
+ 
+ def places(code):
+-    return MINOR_UNITS.get(code, 2)
++    try:
++        return MINOR_UNITS[code]
++    except KeyError:
++        raise ValueError("unknown currency %r" % (code,)) from None
++
++
++def to_decimal(amount):
++    if isinstance(amount, float) or isinstance(amount, bool):
++        raise ValueError("amounts are strings or Decimals, not %r" % (amount,))
++    try:
++        value = Decimal(amount)
++    except (InvalidOperation, TypeError):
++        raise ValueError("not an amount: %r" % (amount,)) from None
++    if not value.is_finite():
++        raise ValueError("not an amount: %r" % (amount,))
++    return value
+ 
+ 
+ def to_minor(amount, code):
+-    return int(round(float(amount) * 10 ** places(code)))
++    value = to_decimal(amount)
++    scaled = value.scaleb(places(code))
++    if scaled != scaled.to_integral_value():
++        raise ValueError("%s has more places than %s allows" % (amount, code))
++    return int(scaled)
+ 
+ 
+ def from_minor(n, code):
+-    return Decimal(n) / (10 ** places(code))
++    p = places(code)
++    return Decimal(n).scaleb(-p).quantize(Decimal(1).scaleb(-p))
+diff --git a/invoice.py b/invoice.py
+index d24c1d7..8dfa454 100644
+--- a/invoice.py
++++ b/invoice.py
+@@ -1,20 +1,34 @@
+ """Turn invoice lines into minor-unit totals and payer shares."""
+ 
++from decimal import ROUND_HALF_EVEN, Decimal
++
+ from allocate import allocate
+-from currency import places
++from currency import places, to_decimal
++
++
++def _percent(value):
++    p = to_decimal(value)
++    if p < 0 or p > 100:
++        raise ValueError("a percentage is between 0 and 100, not %s" % (value,))
++    return p
++
++
++def _round_minor(value, code):
++    return int(value.scaleb(places(code)).quantize(Decimal(1), rounding=ROUND_HALF_EVEN))
+ 
+ 
+ def build(lines, currency, discount_percent="0", tax_percent="0", payers=(1,)):
+-    scale = 10 ** places(currency)
+-    discount = float(discount_percent)
+-    tax_rate = float(tax_percent)
++    places(currency)
++    discount = _percent(discount_percent)
++    tax_rate = _percent(tax_percent)
+     nets = []
+-    tax = 0
+     for _description, quantity, unit_price in lines:
+-        net = round(quantity * float(unit_price) * (1 - discount / 100) * scale)
+-        nets.append(net)
+-        tax += round(net * tax_rate / 100)
++        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
++            raise ValueError("quantity must be an int of at least 1")
++        gross = quantity * to_decimal(unit_price)
++        nets.append(_round_minor(gross * (100 - discount) / 100, currency))
+     subtotal = sum(nets)
++    tax = _round_minor(Decimal(subtotal).scaleb(-places(currency)) * tax_rate / 100, currency)
+     total = subtotal + tax
+     return {"lines": nets, "subtotal": subtotal, "tax": tax, "total": total,
+             "shares": allocate(total, list(payers))}

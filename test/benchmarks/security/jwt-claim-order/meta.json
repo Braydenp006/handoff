@@ -1,0 +1,7 @@
+{
+  "category": "security",
+  "name": "jwt-claim-order",
+  "difficulty": "harder",
+  "validated": "2026-12-11",
+  "notes": "HS256 verification with ten ordered checks spread over four files. Traps: the signature is computed over a re-serialised header (passes the visible test, fails any header not written by json.dumps), an unknown kid falls back to the default key, urlsafe_b64decode silently skips stray characters and accepts padding, json.loads keeps the last of two repeated names, a bool is an int in Python, and exp, nbf and iat each have their own leeway boundary. A retired key is valid only for tokens issued before retirement. check.sh runs 60 hand-built tokens and requires the reason from the first failing rule; naive.patch fixes alg none, the re-serialised header and the comparison and still fails."
+}

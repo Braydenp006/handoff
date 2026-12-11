@@ -1,0 +1,34 @@
+diff --git a/verifier.py b/verifier.py
+index 63332c3..3da5270 100644
+--- a/verifier.py
++++ b/verifier.py
+@@ -2,7 +2,6 @@
+ 
+ import hashlib
+ import hmac
+-import json
+ 
+ import b64
+ import claims as claim_checks
+@@ -16,15 +15,13 @@ def verify(token, keyring, now, audience=None, issuer=None, leeway=0):
+     header = claim_checks.parse_object(b64.decode(parts[0]))
+     payload = claim_checks.parse_object(b64.decode(parts[1]))
+ 
+-    alg = str(header.get("alg", "")).upper()
+-    if alg not in ("HS256", "NONE"):
++    if header.get("alg") != "HS256":
+         raise InvalidToken("bad_alg")
+-    if alg == "HS256":
+-        key = keyring.find(header)
+-        signed = b64.encode(json.dumps(header).encode()) + "." + parts[1]
+-        expected = hmac.new(key.secret, signed.encode(), hashlib.sha256).digest()
+-        if expected != b64.decode(parts[2]):
+-            raise InvalidToken("bad_signature")
++    key = keyring.find(header)
++    signed = parts[0] + "." + parts[1]
++    expected = hmac.new(key.secret, signed.encode(), hashlib.sha256).digest()
++    if not hmac.compare_digest(expected, b64.decode(parts[2])):
++        raise InvalidToken("bad_signature")
+ 
+     claim_checks.check_times(payload, now, leeway)
+     claim_checks.check_parties(payload, audience, issuer)

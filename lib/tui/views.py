@@ -857,11 +857,12 @@ def view_planned(doc, state=None, width=100):
                           "never its own worker. Codex is untried: it needs an AGENTS.md and "
                           "API credits.",
          "next-steps.md", "1"),
-        ("harder benches", "partly built: sixteen hard fixtures are in and they separate the "
-                           "small models, but deepseek-v4-1-flash-1017 passes every hard and "
-                           "medium sample (108 of 108), so nothing can rank above it; left: "
-                           "harder fixtures, added until no current worker sits at the ceiling, "
-                           "so a better worker shows as better.",
+        ("harder benches", "partly built: deepseek-v4-1-flash-1017 passes every hard and "
+                           "medium sample (108 of 108), so two tiers now sit above hard: five "
+                           "harder fixtures (several related bugs under an exact contract) and "
+                           "two deadly ones (a new algorithm with a speed limit); left: running "
+                           "every worker on them, and more deadly fixtures if any worker passes "
+                           "them all.",
          "recommendations-and-suites.md", "1"),
         ("registry", "a catalogue for workers: where its index lives (a URL, a bundled list, a "
                      "git repo) and how the adapter scripts it hands you are trusted. Until that "

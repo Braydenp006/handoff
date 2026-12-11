@@ -1,0 +1,162 @@
+diff --git a/buckets.py b/buckets.py
+index 2095d63..5679003 100644
+--- a/buckets.py
++++ b/buckets.py
+@@ -1,17 +1,26 @@
+-"""One token bucket."""
++"""One token bucket, with exact arithmetic."""
++
++from fractions import Fraction
+ 
+ 
+ class Bucket:
+     def __init__(self, rate, burst, now):
+         self.rate = rate
+         self.burst = burst
+-        self.tokens = float(burst)
+-        self.stamp = now
++        self.tokens = Fraction(burst)
++        self.stamp = Fraction(now)
+ 
+     def refill(self, now):
+-        self.tokens = min(self.burst, self.tokens + (now - self.stamp) * self.rate)
+-        self.stamp = now
++        now = Fraction(now)
++        if now > self.stamp:
++            self.tokens = min(Fraction(self.burst), self.tokens + (now - self.stamp) * self.rate)
++            self.stamp = now
+ 
+     def wait_for(self, cost):
+-        """Seconds until `cost` tokens are here."""
+-        return round((cost - self.tokens) / self.rate, 3)
++        """Seconds until `cost` tokens are here, rounded up to a millisecond."""
++        missing = Fraction(cost) - self.tokens
++        if missing <= 0:
++            return 0.0
++        ms = missing * 1000 / self.rate
++        whole = -(-ms.numerator // ms.denominator)
++        return whole / 1000
+diff --git a/limiter.py b/limiter.py
+index 4cb0a8d..061c4ed 100644
+--- a/limiter.py
++++ b/limiter.py
+@@ -1,5 +1,7 @@
+ """Per-key token buckets. The rules are in README.md."""
+ 
++import math
++from fractions import Fraction
+ from collections import namedtuple
+ 
+ from buckets import Bucket
+@@ -14,14 +16,30 @@ class Limiter:
+         self.clock = clock
+         self._buckets = {}
+ 
++    def _bucket(self, key, now):
++        bucket = self._buckets.get(key)
++        if bucket is None:
++            bucket = self._buckets[key] = Bucket(self.rate, self.burst, now)
++        bucket.refill(now)
++        return bucket
++
+     def set_limit(self, key, rate, burst):
+-        self._buckets[key] = Bucket(rate, burst, self.clock.now())
++        now = self.clock.now()
++        if key not in self._buckets:
++            self._buckets[key] = Bucket(rate, burst, now)
++            return
++        bucket = self._bucket(key, now)
++        bucket.rate = rate
++        bucket.burst = burst
++        bucket.tokens = min(bucket.tokens, Fraction(burst))
+ 
+     def acquire(self, key, cost=1):
+-        now = self.clock.now()
+-        bucket = self._buckets.setdefault(key, Bucket(self.rate, self.burst, now))
+-        bucket.refill(now)
++        if isinstance(cost, bool) or not isinstance(cost, int) or cost < 1:
++            raise ValueError("cost must be an int of at least 1")
++        bucket = self._bucket(key, self.clock.now())
++        if cost > bucket.burst:
++            return Decision(False, math.floor(bucket.tokens), None)
+         if bucket.tokens >= cost:
+             bucket.tokens -= cost
+-            return Decision(True, int(bucket.tokens), None)
+-        return Decision(False, int(bucket.tokens), bucket.wait_for(cost))
++            return Decision(True, math.floor(bucket.tokens), None)
++        return Decision(False, math.floor(bucket.tokens), bucket.wait_for(cost))
+diff --git a/middleware.py b/middleware.py
+index ea2e998..74c7f94 100644
+--- a/middleware.py
++++ b/middleware.py
+@@ -1,27 +1,61 @@
+ """Rate limiting for one HTTP request. The rules are in README.md."""
+ 
++import ipaddress
+ import math
++import re
++
++
++def normal_address(text):
++    """The address in normal form, or None when it is not an address."""
++    try:
++        address = ipaddress.ip_address(text.strip())
++    except ValueError:
++        return None
++    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
++        address = address.ipv4_mapped
++    return str(address)
++
++
++def _header(headers, name):
++    for key, value in headers.items():
++        if key.lower() == name.lower():
++            return value
++    return None
+ 
+ 
+ def client_address(request, trusted_proxies):
+-    forwarded = request.headers.get("X-Forwarded-For")
+-    if forwarded:
+-        return forwarded.split(",")[0].strip()
+-    return request.remote_addr
++    trusted = {a for a in (normal_address(p) for p in trusted_proxies) if a}
++    remote = normal_address(request.remote_addr) or request.remote_addr
++    if remote not in trusted:
++        return remote
++    forwarded = _header(request.headers, "X-Forwarded-For") or ""
++    for entry in reversed(forwarded.split(",")):
++        address = normal_address(entry)
++        if address is None or address in trusted:
++            continue
++        return address
++    return remote
+ 
+ 
+ def request_key(request, trusted_proxies):
+-    api_key = request.headers.get("X-Api-Key")
+-    if api_key:
++    api_key = _header(request.headers, "X-Api-Key")
++    if api_key is not None and api_key.strip():
+         return "key:" + api_key
+     return "ip:" + client_address(request, trusted_proxies)
+ 
+ 
++def request_cost(request):
++    raw = _header(request.headers, "X-Cost")
++    if raw is not None and re.fullmatch(r"[0-9]+", raw.strip()) and int(raw) >= 1:
++        return int(raw)
++    return 1
++
++
+ def handle(request, limiter, trusted_proxies=()):
+-    cost = int(request.headers.get("X-Cost", 1))
+-    decision = limiter.acquire(request_key(request, trusted_proxies), cost)
++    decision = limiter.acquire(request_key(request, trusted_proxies), request_cost(request))
+     headers = {"X-RateLimit-Remaining": str(decision.remaining)}
+     if decision.allowed:
+         return 200, headers
+-    headers["Retry-After"] = str(math.ceil(decision.retry_after))
++    if decision.retry_after is not None:
++        headers["Retry-After"] = str(max(1, math.ceil(decision.retry_after)))
+     return 429, headers

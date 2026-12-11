@@ -1,0 +1,36 @@
+diff --git a/graph.py b/graph.py
+index c36cbf0..a6640bf 100644
+--- a/graph.py
++++ b/graph.py
+@@ -4,22 +4,13 @@ from errors import PlanError
+ 
+ 
+ def ordered(nodes, before):
+-    """Depth-first: every b in before[n] comes before n."""
+-    out, visiting, done = [], [], set()
+-
+-    def visit(n):
+-        if n in done:
+-            return
+-        if n in visiting:
+-            raise PlanError("cycle", visiting[visiting.index(n):])
+-        visiting.append(n)
+-        for b in before[n]:
+-            if b in nodes:
+-                visit(b)
+-        visiting.pop()
+-        done.add(n)
+-        out.append(n)
+-
+-    for n in nodes:
+-        visit(n)
++    """Every b in before[n] comes before n; ties to the smallest id."""
++    todo = set(nodes)
++    out = []
++    while todo:
++        ready = sorted(n for n in todo if not any(b in todo for b in before[n]))
++        if not ready:
++            raise PlanError("cycle", sorted(todo))
++        out.append(ready[0])
++        todo.discard(ready[0])
+     return out

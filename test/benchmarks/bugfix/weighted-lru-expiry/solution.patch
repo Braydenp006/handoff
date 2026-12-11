@@ -1,0 +1,149 @@
+diff --git a/cache.py b/cache.py
+index 4a94024..868a0b5 100644
+--- a/cache.py
++++ b/cache.py
+@@ -1,8 +1,12 @@
+ """A weighted LRU cache with per-entry expiry. The rules are in README.md."""
+ 
++import numbers
++
+ from recency import Recency
+ from sizing import weigh
+ 
++_MISSING = object()
++
+ 
+ class _Entry:
+     __slots__ = ("value", "weight", "expires_at")
+@@ -27,54 +31,70 @@ class Cache:
+         if self.on_evict is not None:
+             self.on_evict(key, value, reason)
+ 
+-    def _expired(self, entry):
+-        return entry.expires_at is not None and self.clock.now() > entry.expires_at
++    def _drop(self, key):
++        entry = self._entries.pop(key)
++        self._recency.remove(key)
++        self._weight -= entry.weight
++        return entry
++
++    def _purge(self):
++        now = self.clock.now()
++        for key in self._recency.oldest_first():
++            entry = self._entries[key]
++            if entry.expires_at is not None and now >= entry.expires_at:
++                self._drop(key)
++                self._report(key, entry.value, "expired")
+ 
+     def get(self, key, default=None):
++        self._purge()
+         entry = self._entries.get(key)
+         if entry is None:
+             return default
+-        if self._expired(entry):
+-            del self._entries[key]
+-            self._recency.remove(key)
+-            self._weight -= entry.weight
+-            self._report(key, entry.value, "expired")
+-            return default
++        self._recency.touch(key)
+         return entry.value
+ 
+     def peek(self, key, default=None):
+-        return self.get(key, default)
++        self._purge()
++        entry = self._entries.get(key)
++        return default if entry is None else entry.value
+ 
+     def __contains__(self, key):
++        self._purge()
+         return key in self._entries
+ 
+     def __len__(self):
++        self._purge()
+         return len(self._entries)
+ 
+     def total_weight(self):
++        self._purge()
+         return self._weight
+ 
+     def delete(self, key):
+-        entry = self._entries.pop(key, None)
+-        if entry is None:
++        self._purge()
++        if key not in self._entries:
+             return False
+-        self._recency.remove(key)
+-        self._weight -= entry.weight
++        self._drop(key)
+         return True
+ 
+     def put(self, key, value, ttl=None):
++        if ttl is not None and (isinstance(ttl, bool) or not isinstance(ttl, numbers.Real)
++                                or not ttl > 0):
++            raise ValueError("ttl must be a number greater than 0")
++        self._purge()
+         weight = weigh(value)
+-        old = self._entries.get(key)
++        if key in self._entries:
++            old = self._drop(key)
++            self._report(key, old.value, "replaced")
++        if weight > self.capacity:
++            self._report(key, value, "rejected")
++            return
+         expires_at = None if ttl is None else self.clock.now() + ttl
+         self._entries[key] = _Entry(value, weight, expires_at)
+         self._recency.touch(key)
+         self._weight += weight
+-        if old is not None:
+-            self._report(key, old.value, "replaced")
+-        while self._weight > self.capacity and self._entries:
+-            victim = self._recency.oldest_first()[0]
+-            entry = self._entries.pop(victim)
+-            self._recency.remove(victim)
+-            self._weight -= entry.weight
++        while self._weight > self.capacity:
++            victim = next(k for k in self._recency.oldest_first() if k != key)
++            entry = self._drop(victim)
+             self.evictions += 1
+             self._report(victim, entry.value, "capacity")
+diff --git a/recency.py b/recency.py
+index 8814bae..f517e74 100644
+--- a/recency.py
++++ b/recency.py
+@@ -1,13 +1,16 @@
+ """Keys in least-recently-used order."""
+ 
++from collections import OrderedDict
++
+ 
+ class Recency:
+     def __init__(self):
+-        self._order = {}
++        self._order = OrderedDict()
+ 
+     def touch(self, key):
+         """Make key the most recently used, adding it if new."""
+         self._order[key] = None
++        self._order.move_to_end(key)
+ 
+     def remove(self, key):
+         self._order.pop(key, None)
+diff --git a/sizing.py b/sizing.py
+index bd1cb0c..17ca39d 100644
+--- a/sizing.py
++++ b/sizing.py
+@@ -3,7 +3,9 @@
+ 
+ def weigh(value):
+     if isinstance(value, (str, bytes)):
+-        return len(value)
+-    if isinstance(value, (list, tuple)):
+-        return max(1, len(value))
+-    return 1
++        weight = len(value)
++    elif isinstance(value, (list, tuple)):
++        weight = sum(weigh(item) for item in value)
++    else:
++        weight = 1
++    return max(weight, 1)

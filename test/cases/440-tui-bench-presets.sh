@@ -46,7 +46,7 @@ if command -v script >/dev/null 2>&1; then
   # The count is data, not behaviour: this asserted a literal 8 and broke the
   # moment a ninth benchmark shipped. One category row, any number of rows.
   if grep -qE 'all \([0-9]+ benchmark' <<<"$out" &&
-    grep -qE 'data \(1 benchmark' <<<"$out" &&
+    grep -qE 'data \([0-9]+ benchmark' <<<"$out" &&
     grep -qF "vibe:default" <<<"$out" &&
     grep -qF "handoff benchmark --suite $first_cat" <<<"$out" &&
     grep -qF -- "--jobs 3" <<<"$out" &&
@@ -73,7 +73,7 @@ if command -v script >/dev/null 2>&1; then
     | .workers.codex = {"enabled": false}
     | .workers.copilot = {"enabled": false}
     | .workers.opencode = {"enabled": false}'
-  # `data` is one fixture with three fake samples: the cheapest preset to run
+  # `data` is two fixtures with three fake samples each: a cheap preset to run
   # for real, wherever the shipped categories have moved it to.
   data_row="$(grep -nxF data <<<"$presets" | cut -d: -f1)"
   pages="$(printf '%*s' "$(( ${data_row:-1} + 1 ))" '' | tr ' ' 'j')"

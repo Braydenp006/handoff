@@ -1,0 +1,251 @@
+diff --git a/cronexpr.py b/cronexpr.py
+index 086aaf5..2a787a5 100644
+--- a/cronexpr.py
++++ b/cronexpr.py
+@@ -3,47 +3,95 @@ from collections import namedtuple
+ 
+ from errors import CronError
+ 
+-Cron = namedtuple("Cron", "minutes hours days months weekdays text")
++Cron = namedtuple("Cron", "minutes hours days months weekdays day_star weekday_star hour_star text")
+ 
+-# name, low, high
++MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
++WEEKDAYS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
++
++MACROS = {
++    "@yearly": "0 0 1 1 *",
++    "@annually": "0 0 1 1 *",
++    "@monthly": "0 0 1 * *",
++    "@weekly": "0 0 * * 0",
++    "@daily": "0 0 * * *",
++    "@midnight": "0 0 * * *",
++    "@hourly": "0 * * * *",
++}
++
++# name, low, high, names (index + offset = value)
+ FIELDS = [
+-    ("minute", 0, 59),
+-    ("hour", 0, 23),
+-    ("day of month", 1, 31),
+-    ("month", 1, 12),
+-    ("day of week", 0, 6),
++    ("minute", 0, 59, None, 0),
++    ("hour", 0, 23, None, 0),
++    ("day of month", 1, 31, None, 0),
++    ("month", 1, 12, MONTHS, 1),
++    ("day of week", 0, 7, WEEKDAYS, 0),
+ ]
+ 
+ 
++def _value(token, field):
++    name, low, high, names, offset = field
++    if names and token.upper() in names:
++        return names.index(token.upper()) + offset
++    if not token.isdigit() or not token.isascii():
++        raise CronError("bad %s value %r" % (name, token))
++    value = int(token)
++    if value < low or value > high:
++        raise CronError("%s %d out of range" % (name, value))
++    return value
++
++
+ def _field(text, field):
+-    name, low, high = field
++    name, low, high, _names, _offset = field
+     values = set()
+     for element in text.split(","):
++        if not element:
++            raise CronError("empty element in %s" % name)
+         step = 1
+-        if "/" in element:
++        stepped = "/" in element
++        if stepped:
+             element, step_text = element.split("/", 1)
++            if not step_text.isdigit() or not step_text.isascii():
++                raise CronError("bad step in %s" % name)
+             step = int(step_text)
++            if step == 0:
++                raise CronError("step of 0 in %s" % name)
++            if not element:
++                raise CronError("empty element in %s" % name)
+         if element == "*":
+             start, end = low, high
+         elif "-" in element:
+             first, last = element.split("-", 1)
+-            start, end = int(first), int(last)
++            start, end = _value(first, field), _value(last, field)
++            if start > end:
++                raise CronError("reversed range in %s" % name)
+         else:
+-            start = end = int(element)
+-        if start < low or end > high:
+-            raise CronError("%s out of range" % name)
++            start = _value(element, field)
++            end = high if stepped else start
+         values.update(range(start, end + 1, step))
+     return values
+ 
+ 
+ def parse(expr):
+-    parts = expr.split()
++    if not isinstance(expr, str):
++        raise CronError("expression must be a string")
++    text = expr.strip()
++    if text.startswith("@"):
++        if text.lower() not in MACROS:
++            raise CronError("unknown macro %s" % text)
++        text = MACROS[text.lower()]
++    parts = text.split()
+     if len(parts) != 5:
+         raise CronError("expected 5 fields, got %d" % len(parts))
+-    try:
+-        sets = [_field(part, field) for part, field in zip(parts, FIELDS)]
+-    except ValueError as error:
+-        if isinstance(error, CronError):
+-            raise
+-        raise CronError(str(error))
+-    return Cron(*[frozenset(s) for s in sets], text=expr)
++    sets = [_field(part, field) for part, field in zip(parts, FIELDS)]
++    weekdays = {0 if d == 7 else d for d in sets[4]}
++    return Cron(
++        minutes=frozenset(sets[0]),
++        hours=frozenset(sets[1]),
++        days=frozenset(sets[2]),
++        months=frozenset(sets[3]),
++        weekdays=frozenset(weekdays),
++        day_star=parts[2].startswith("*"),
++        weekday_star=parts[4].startswith("*"),
++        hour_star=parts[1].startswith("*"),
++        text=expr,
++    )
+diff --git a/schedule.py b/schedule.py
+index 7c069a6..9301248 100644
+--- a/schedule.py
++++ b/schedule.py
+@@ -1,35 +1,107 @@
+ """When does a cron job fire next."""
+-from datetime import timedelta
+-from zoneinfo import ZoneInfo
++import calendar
++from datetime import date, datetime, timedelta, timezone
+ 
+ from cronexpr import Cron, parse
++from errors import CronError
+ 
+-LIMIT = timedelta(days=366)
++try:
++    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
++except ImportError:  # pragma: no cover
++    raise
++
++SLACK = timedelta(hours=3)
++MAX_DAYS = {1: 31, 2: 29, 3: 31, 4: 30, 5: 31, 6: 30, 7: 31, 8: 31, 9: 30, 10: 31, 11: 30, 12: 31}
++
++
++def _zone(tz):
++    if not isinstance(tz, str):
++        raise CronError("tz must be an IANA zone name")
++    try:
++        return ZoneInfo(tz)
++    except (ZoneInfoNotFoundError, ValueError, OSError):
++        raise CronError("unknown time zone %r" % tz)
+ 
+ 
+ def _cron(expr):
+     return expr if isinstance(expr, Cron) else parse(expr)
+ 
+ 
+-def _matches(cron, moment):
+-    return (
+-        moment.minute in cron.minutes
+-        and moment.hour in cron.hours
+-        and moment.day in cron.days
+-        and moment.month in cron.months
+-        and (moment.weekday() + 1) % 7 in cron.weekdays
+-    )
++def _can_fire(cron):
++    if not cron.day_star and not cron.weekday_star:
++        return True
++    return any(day <= MAX_DAYS[month] for month in cron.months for day in cron.days)
++
++
++def _day_matches(cron, year, month, day):
++    in_month = day in cron.days
++    in_week = (date(year, month, day).weekday() + 1) % 7 in cron.weekdays
++    if not cron.day_star and not cron.weekday_star:
++        return in_month or in_week
++    return in_month and in_week
++
++
++def _days(cron, start):
++    year, month, first = start.year, start.month, start.day
++    while year <= 9999:
++        if month in cron.months:
++            for day in range(first, calendar.monthrange(year, month)[1] + 1):
++                if _day_matches(cron, year, month, day):
++                    yield year, month, day
++        first = 1
++        month += 1
++        if month == 13:
++            month, year = 1, year + 1
++
++
++def _gap_end(zone, low, high, after_offset):
++    """First instant in (low, high] whose offset is after_offset."""
++    lo, hi = int(low.timestamp()), int(high.timestamp())
++    while hi - lo > 1:
++        mid = (lo + hi) // 2
++        if datetime.fromtimestamp(mid, zone).utcoffset() == after_offset:
++            hi = mid
++        else:
++            lo = mid
++    return datetime.fromtimestamp(hi, timezone.utc)
++
++
++def _instants(cron, zone, wall):
++    first = wall.replace(tzinfo=zone)
++    second = first.replace(fold=1)
++    u0, u1 = first.astimezone(timezone.utc), second.astimezone(timezone.utc)
++    if u0 == u1:
++        return [u0]
++    if u0 < u1:  # happens twice
++        return [u0, u1] if cron.hour_star else [u0]
++    return [_gap_end(zone, u1, u0, second.utcoffset())]
+ 
+ 
+ def next_fire(expr, after, tz):
+     cron = _cron(expr)
+-    zone = ZoneInfo(tz)
+-    moment = after.astimezone(zone).replace(second=0, microsecond=0) + timedelta(minutes=1)
+-    end = moment + LIMIT
+-    while moment < end:
+-        if _matches(cron, moment):
+-            return moment
+-        moment += timedelta(minutes=1)
++    zone = _zone(tz)
++    if not isinstance(after, datetime) or after.utcoffset() is None:
++        raise CronError("after must be a timezone-aware datetime")
++    if not _can_fire(cron):
++        return None
++    after_utc = after.astimezone(timezone.utc)
++    after_wall = after_utc.astimezone(zone).replace(tzinfo=None, fold=0)
++    floor = after_wall - SLACK
++    walls = [(h, m) for h in sorted(cron.hours) for m in sorted(cron.minutes)]
++    for year, month, day in _days(cron, (after_wall - timedelta(days=1)).date()):
++        best = None
++        for hour, minute in walls:
++            wall = datetime(year, month, day, hour, minute)
++            if wall < floor:
++                continue
++            if best is not None and wall > best_wall + SLACK:
++                break
++            for instant in _instants(cron, zone, wall):
++                if instant > after_utc and (best is None or instant < best):
++                    best = instant
++                    best_wall = best.astimezone(zone).replace(tzinfo=None, fold=0)
++        if best is not None:
++            return best.astimezone(zone)
+     return None
+ 
+ 

@@ -55,7 +55,7 @@ test/benchmarks/<category>/<name>/
                   Lives outside repo/, so the worker never sees it; the
                   brief's Acceptance line calls it by absolute path.
   solution.patch  a reference solution, used only to validate the benchmark
-  meta.json       {category, name, difficulty: easy|medium|hard,
+  meta.json       {category, name, difficulty: easy|medium|hard|harder|deadly,
                    validated: "2026-12-03", notes}
 ```
 

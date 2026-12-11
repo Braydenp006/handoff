@@ -1,0 +1,43 @@
+diff --git a/cache.py b/cache.py
+index 4a94024..384bfd4 100644
+--- a/cache.py
++++ b/cache.py
+@@ -40,6 +40,7 @@ class Cache:
+             self._weight -= entry.weight
+             self._report(key, entry.value, "expired")
+             return default
++        self._recency.touch(key)
+         return entry.value
+ 
+     def peek(self, key, default=None):
+@@ -65,6 +66,8 @@ class Cache:
+     def put(self, key, value, ttl=None):
+         weight = weigh(value)
+         old = self._entries.get(key)
++        if old is not None:
++            self._weight -= old.weight
+         expires_at = None if ttl is None else self.clock.now() + ttl
+         self._entries[key] = _Entry(value, weight, expires_at)
+         self._recency.touch(key)
+diff --git a/recency.py b/recency.py
+index 8814bae..f517e74 100644
+--- a/recency.py
++++ b/recency.py
+@@ -1,13 +1,16 @@
+ """Keys in least-recently-used order."""
+ 
++from collections import OrderedDict
++
+ 
+ class Recency:
+     def __init__(self):
+-        self._order = {}
++        self._order = OrderedDict()
+ 
+     def touch(self, key):
+         """Make key the most recently used, adding it if new."""
+         self._order[key] = None
++        self._order.move_to_end(key)
+ 
+     def remove(self, key):
+         self._order.pop(key, None)

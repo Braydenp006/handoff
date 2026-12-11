@@ -3,8 +3,8 @@
 
 # --- the suite confirmation: --difficulty is the user's to pick --------------
 # The core already took --difficulty easy|medium|hard; the confirmation only
-# knew about it by hand. Now `d` walks all four choices (none, easy, medium,
-# hard) and every entry's argv is rebuilt with it, `--missing` included: the
+# knew about it by hand. Now `d` walks all six choices (none, easy, medium,
+# hard, harder, deadly) and every entry's argv is rebuilt with it, `--missing` included: the
 # difficulty narrows which fixtures are missing.
 difficulty_choices() { # -> ok/FAIL lines
   LIB="$ROOT/lib" python3 - <<'PYEOF'
@@ -32,8 +32,8 @@ check("--difficulty lands just before --jobs",
 check("no difficulty passes no --difficulty",
       "--difficulty" in suite_argv("api", ["w"], ["m"], 3, difficulty=""), False)
 
-for value, want in (("", "easy"), ("easy", "medium"), ("hard", ""),
-                    ("bogus", "")):
+for value, want in (("", "easy"), ("easy", "medium"), ("hard", "harder"),
+                    ("harder", "deadly"), ("deadly", ""), ("bogus", "")):
     check("next_difficulty(%r) is %r" % (value, want),
           next_difficulty(value), want)
 

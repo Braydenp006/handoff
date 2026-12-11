@@ -1,0 +1,7 @@
+{
+  "category": "devops",
+  "name": "cron-next-dst",
+  "difficulty": "deadly",
+  "validated": "2026-12-11",
+  "notes": "Cron next-fire with exact wall-clock semantics. The start code walks local wall time a minute at a time with aware datetime arithmetic, so it returns times that do not exist, never returns the second pass of a repeated hour, ANDs day of month with day of week, has no names, macros, A/S or day of week 7, and gives up after a year. The fix needs real instants: a wall time that happens twice fires at its first occurrence, and at the second only when the hour field starts with *; skipped times collapse into one fire at the instant the clock jumps; days follow the classic cron OR rule when both day fields are restricted. check.sh rejects 29 bad expressions, checks 26 hand-picked schedules (Toronto, Lord Howe's 30-minute shift, Santiago's midnight change, Feb 29 over 2100), then about 1,800 random fires in ten zones around their clock changes against a minute-by-minute reference, with 2 seconds per call, and speed on rare and impossible schedules. naive.patch fixes the parser and day rule and still fails every clock change."
+}

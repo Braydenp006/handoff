@@ -1,0 +1,239 @@
+diff --git a/graph.py b/graph.py
+index c36cbf0..de7bebd 100644
+--- a/graph.py
++++ b/graph.py
+@@ -1,25 +1,86 @@
+ """Graph helpers: ordering and cycles."""
+ 
+-from errors import PlanError
+-
+-
+-def ordered(nodes, before):
+-    """Depth-first: every b in before[n] comes before n."""
+-    out, visiting, done = [], [], set()
+-
+-    def visit(n):
+-        if n in done:
+-            return
+-        if n in visiting:
+-            raise PlanError("cycle", visiting[visiting.index(n):])
+-        visiting.append(n)
+-        for b in before[n]:
+-            if b in nodes:
+-                visit(b)
+-        visiting.pop()
+-        done.add(n)
+-        out.append(n)
++import heapq
++
++
++def on_cycles(edges):
++    """Every node that can reach itself. edges: node -> iterable of nodes."""
++    index, low, stack, on_stack, result = {}, {}, [], set(), set()
++    counter = [0]
++
++    for root in sorted(edges):
++        if root in index:
++            continue
++        # iterative Tarjan
++        work = [(root, iter(sorted(edges[root])))]
++        index[root] = low[root] = counter[0]
++        counter[0] += 1
++        stack.append(root)
++        on_stack.add(root)
++        while work:
++            node, children = work[-1]
++            advanced = False
++            for child in children:
++                if child not in index:
++                    index[child] = low[child] = counter[0]
++                    counter[0] += 1
++                    stack.append(child)
++                    on_stack.add(child)
++                    work.append((child, iter(sorted(edges[child]))))
++                    advanced = True
++                    break
++                if child in on_stack:
++                    low[node] = min(low[node], index[child])
++            if advanced:
++                continue
++            work.pop()
++            if work:
++                parent = work[-1][0]
++                low[parent] = min(low[parent], low[node])
++            if low[node] == index[node]:
++                component = []
++                while True:
++                    member = stack.pop()
++                    on_stack.discard(member)
++                    component.append(member)
++                    if member == node:
++                        break
++                if len(component) > 1 or node in edges[node]:
++                    result.update(component)
++    return sorted(result)
++
++
++def ordered(nodes, before, smallest_first=True):
++    """Nodes so that every b in before[n] (restricted to nodes) comes first.
+ 
+-    for n in nodes:
+-        visit(n)
++    Ties go to the smallest node, or the largest when smallest_first is False.
++    """
++    nodes = set(nodes)
++    waiting = {n: {b for b in before[n] if b in nodes} for n in nodes}
++    blocks = {n: [] for n in nodes}
++    for n, deps in waiting.items():
++        for d in deps:
++            blocks[d].append(n)
++    key = (lambda n: n) if smallest_first else _Reversed
++    ready = [key(n) for n, deps in waiting.items() if not deps]
++    heapq.heapify(ready)
++    out = []
++    while ready:
++        item = heapq.heappop(ready)
++        n = item if smallest_first else item.value
++        out.append(n)
++        for m in blocks[n]:
++            waiting[m].discard(n)
++            if not waiting[m]:
++                heapq.heappush(ready, key(m))
+     return out
++
++
++class _Reversed:
++    __slots__ = ("value",)
++
++    def __init__(self, value):
++        self.value = value
++
++    def __lt__(self, other):
++        return self.value > other.value
+diff --git a/migration.py b/migration.py
+index 183218f..d4c0ec7 100644
+--- a/migration.py
++++ b/migration.py
+@@ -1,5 +1,7 @@
+ """Migrations and the manifest that lists them."""
+ 
++from errors import PlanError
++
+ 
+ class Migration:
+     def __init__(self, id, depends_on=(), irreversible=False):
+@@ -11,14 +13,25 @@ class Migration:
+         return "Migration(%r, %r, %r)" % (self.id, self.depends_on, self.irreversible)
+ 
+ 
++MARK = "!irreversible"
++
++
+ def load(text):
+     migrations = []
+-    for line in text.splitlines():
+-        if not line.strip() or line.startswith("#"):
++    for number, line in enumerate(text.splitlines(), start=1):
++        stripped = line.strip()
++        if not stripped or stripped.startswith("#"):
+             continue
+-        mid, rest = line.split(":")
+-        irreversible = "!irreversible" in rest
+-        rest = rest.replace("!irreversible", "")
+-        deps = [d.strip() for d in rest.split(",") if d.strip()]
+-        migrations.append(Migration(mid.strip(), deps, irreversible))
++        irreversible = False
++        if stripped.endswith(MARK):
++            irreversible = True
++            stripped = stripped[: -len(MARK)].rstrip()
++        if ":" not in stripped:
++            raise PlanError("syntax", number)
++        mid, _, rest = stripped.partition(":")
++        mid = mid.strip()
++        deps = [] if not rest.strip() else [d.strip() for d in rest.split(",")]
++        if not mid or any(not d for d in deps):
++            raise PlanError("syntax", number)
++        migrations.append(Migration(mid, deps, irreversible))
+     return migrations
+diff --git a/plan.py b/plan.py
+index 11cc864..67ba3d6 100644
+--- a/plan.py
++++ b/plan.py
+@@ -1,28 +1,59 @@
+ """Upgrade and downgrade plans. The rules are in README.md."""
+ 
+ from errors import PlanError
+-from graph import ordered
++from graph import on_cycles, ordered
+ 
+ 
+-def upgrade(migrations, applied, target=None):
+-    by_id = {m.id: m for m in migrations}
++def _check(migrations, applied, target):
++    seen, dups = set(), set()
+     for m in migrations:
+-        for d in m.depends_on:
+-            if d not in by_id:
+-                raise PlanError("unknown", m.id)
+-    if target is None:
+-        wanted = [m.id for m in migrations]
+-    else:
+-        wanted, todo = [], [target]
+-        while todo:
+-            n = todo.pop()
+-            if n not in wanted:
+-                wanted.append(n)
+-                todo.extend(by_id[n].depends_on)
+-    todo = [n for n in wanted if n not in applied]
++        (dups if m.id in seen else seen).add(m.id)
++    if dups:
++        raise PlanError("duplicate", min(dups))
++    by_id = {m.id: m for m in migrations}
++    bad = sorted(m.id for m in migrations if any(d not in by_id for d in m.depends_on))
++    if bad:
++        raise PlanError("unknown", bad[0])
++    if target is not None and target not in by_id:
++        raise PlanError("unknown", target)
++    cyclic = on_cycles({m.id: set(m.depends_on) for m in migrations})
++    if cyclic:
++        raise PlanError("cycle", cyclic)
++    applied = set(applied)
++    wrong = sorted(a for a in applied
++                   if a not in by_id or any(d not in applied for d in by_id[a].depends_on))
++    if wrong:
++        raise PlanError("inconsistent", wrong[0])
++    return by_id, applied
++
++
++def _closure(start, step):
++    seen, todo = set(), list(start)
++    while todo:
++        n = todo.pop()
++        if n in seen:
++            continue
++        seen.add(n)
++        todo.extend(step(n))
++    return seen
++
++
++def upgrade(migrations, applied, target=None):
++    by_id, applied = _check(migrations, applied, target)
++    wanted = set(by_id) if target is None else _closure([target], lambda n: by_id[n].depends_on)
++    todo = wanted - applied
+     return ordered(todo, {n: by_id[n].depends_on for n in todo})
+ 
+ 
+ def downgrade(migrations, applied, target):
+-    keep = set(upgrade(migrations, [], target))
+-    return [n for n in reversed(applied) if n not in keep]
++    by_id, applied = _check(migrations, applied, target)
++    dependents = {n: [] for n in by_id}
++    for m in migrations:
++        for d in m.depends_on:
++            dependents[d].append(m.id)
++    above = _closure(dependents[target], lambda n: dependents[n])
++    todo = above & applied
++    stuck = sorted(n for n in todo if by_id[n].irreversible)
++    if stuck:
++        raise PlanError("irreversible", stuck[0])
++    return ordered(todo, {n: dependents[n] for n in todo}, smallest_first=False)
