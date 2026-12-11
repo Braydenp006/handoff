@@ -24,12 +24,15 @@ SH
 # One codex rollout carrying the provider's own rate-limit snapshot: the exact
 # fields codex-cli 0.172.0 writes (used_percent, window_minutes, resets_at).
 quota_codex_home() {
-  local home day
+  local home day now
   home="$(mktemp -d)"
   TMPDIRS+=("$home")
+  # The resets are hours and days from now, not fixed dates: a reset in the past
+  # is no reset, and a baked-in date made this case fail once the day passed.
+  now="$(date +%s)"
   mkdir -p "$home/sessions/2026/12/03"
-  cat >"$home/sessions/2026/12/03/rollout-2026-12-03T10-00-00-test.jsonl" <<'JSON'
-{"timestamp":"2026-12-03T10:00:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":37.0,"window_minutes":300,"resets_at":1796310000},"secondary":{"used_percent":88.0,"window_minutes":10080,"resets_at":1796700000}}}}
+  cat >"$home/sessions/2026/12/03/rollout-2026-12-03T10-00-00-test.jsonl" <<JSON
+{"timestamp":"2026-12-03T10:00:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":37.0,"window_minutes":300,"resets_at":$((now + 4 * 3600))},"secondary":{"used_percent":88.0,"window_minutes":10080,"resets_at":$((now + 5 * 86400))}}}}
 JSON
   printf '%s\n' "$home"
 }
