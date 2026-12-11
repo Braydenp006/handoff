@@ -92,7 +92,7 @@ Report: files changed, tests run, uncertainties. Do not commit.
    output, and silenced output leaves it empty (batch 2, 2026-12-03). Never the full suite: it
    is slow, its output is large, and a worker that sees an unrelated failure
    starts debugging it. At merge, run the new files plus the existing files
-   that cover what the diff touched, and the full suite only before a push
+   that cover what the diff touched; the full suite is CI's job after a push
    (`handoff-tests`, rule 11).
 6. **Dry-run the acceptance command before spending a worker.** Run it on the
    base commit, in the worker's environment, and confirm it fails or passes

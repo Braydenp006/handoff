@@ -26,7 +26,7 @@ opens about 100 lines and runs one file in seconds.
    Check this by running every file alone, in parallel:
    `ls test/cases/*.sh | xargs -P6 -I{} sh -c 'test/run.sh {} >/dev/null 2>&1 || echo FAIL {}'`
 3. **One command runs one file.** That command, plus a syntax check, is the
-   brief's `Acceptance:`. The full suite is for the reviewer at merge time.
+   brief's `Acceptance:`. The full suite is for CI (rule 11).
 
 ## Each test
 
@@ -63,6 +63,7 @@ opens about 100 lines and runs one file in seconds.
     files, plus the existing files that cover the modules the diffs touched
     (`grep -l` the changed command or file name in the test directory, or
     `graphify query "<function>"` when `graphify-out/` exists: test files that
-    reference it show up as neighbours). Run the
-    full suite once before a push or a release, not after every merge. With one
+    reference it show up as neighbours). Leave the
+    full suite to CI, which runs it on push, so nobody waits on it. Run it
+    locally only when the repo has no CI or the user asks. With one
     file per feature, parallel runs never conflict in the tests.

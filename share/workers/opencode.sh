@@ -67,7 +67,7 @@ adapter_args() {
                        permission: {webfetch: "deny", websearch: "deny", task: "deny"}}
                       + (if $pf == "" then {} else {prompt: ("{file:" + $pf + "}")} end))}}')"
   ARGS=("OPENCODE_CONFIG_CONTENT=$cfg" "OPENCODE_DISABLE_CLAUDE_CODE=1"
-        "$WORKER_CMD" run "$prompt" --format json --auto --standalone --agent handoff)
+    "$WORKER_CMD" run "$prompt" --format json --auto --standalone --agent handoff)
   [[ -n "$MODEL" ]] && ARGS+=(--model "$MODEL")
   if [[ -n "$conv" ]]; then
     ARGS+=(--session "$conv")

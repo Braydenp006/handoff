@@ -29,8 +29,8 @@ the `handoff-brief` and `handoff-tests` skills exist.
 ## Reviewing and merging
 
 - Trust the diff and the exit code, never the worker's summary.
-- Run only the tests that cover the change; the full suite only before a push or
-  when asked.
+- Run only the tests that cover the change; the full suite is CI's job on push.
+  Run it locally only when the repo has no CI or when asked.
 - After reviewing a run, record it: `handoff mark <branch> clean|fixed|rejected "note"`.
 
 ## Do not hand work to your own quota

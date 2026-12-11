@@ -13,9 +13,9 @@
 # instructions a person needs instead. Same reasoning as quota's "no published
 # source says so rather than showing a number".
 
-MODELS_TTL_DEFAULT=86400   # a catalogue moves in weeks, not minutes
-MODELS_TIMEOUT_DEFAULT=30  # one request, but a cold CLI may have to log in and fetch
-MODELS_FAILURE_TTL=300      # a failure is remembered for five minutes, not a day
+MODELS_TTL_DEFAULT=86400  # a catalogue moves in weeks, not minutes
+MODELS_TIMEOUT_DEFAULT=30 # one request, but a cold CLI may have to log in and fetch
+MODELS_FAILURE_TTL=300    # a failure is remembered for five minutes, not a day
 
 # Run one adapter's hook out of process, under timeout, with the worker's own
 # command name available to it. Exit code 4 means the adapter has no such hook:
@@ -34,7 +34,10 @@ models_entry() { # <name> <adapter file> <command> <configured model> <refresh 0
   local name="$1" file="$2" cmd="$3" model="$4" refresh="$5"
   local provider entry="" rc=0 out="" err="" epoch at known=""
 
-  provider="$(source "$file" >/dev/null 2>&1; printf '%s' "${adapter_provider:-}")"
+  provider="$(
+    source "$file" >/dev/null 2>&1
+    printf '%s' "${adapter_provider:-}"
+  )"
   epoch="$(date -u +%s)"
   at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
