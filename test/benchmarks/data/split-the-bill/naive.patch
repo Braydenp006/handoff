@@ -1,0 +1,32 @@
+diff --git a/invoice.py b/invoice.py
+index d24c1d7..18d9ec9 100644
+--- a/invoice.py
++++ b/invoice.py
+@@ -1,20 +1,21 @@
+ """Turn invoice lines into minor-unit totals and payer shares."""
+ 
++from decimal import ROUND_HALF_EVEN, Decimal
++
+ from allocate import allocate
+ from currency import places
+ 
+ 
+ def build(lines, currency, discount_percent="0", tax_percent="0", payers=(1,)):
+     scale = 10 ** places(currency)
+-    discount = float(discount_percent)
+-    tax_rate = float(tax_percent)
++    discount = Decimal(discount_percent)
++    tax_rate = Decimal(tax_percent)
+     nets = []
+-    tax = 0
+     for _description, quantity, unit_price in lines:
+-        net = round(quantity * float(unit_price) * (1 - discount / 100) * scale)
+-        nets.append(net)
+-        tax += round(net * tax_rate / 100)
++        net = quantity * Decimal(unit_price) * (1 - discount / 100) * scale
++        nets.append(int(net.quantize(Decimal(1), rounding=ROUND_HALF_EVEN)))
+     subtotal = sum(nets)
++    tax = int((subtotal * tax_rate / 100).quantize(Decimal(1), rounding=ROUND_HALF_EVEN))
+     total = subtotal + tax
+     return {"lines": nets, "subtotal": subtotal, "tax": tax, "total": total,
+             "shares": allocate(total, list(payers))}

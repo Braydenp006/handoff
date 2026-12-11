@@ -149,6 +149,15 @@ new test, one acceptance command, under 30 lines), because what a fixture costs 
 is meant to compare with a real run, and the table reports that per fixture. Medium and
 hard fixtures can fail; there are no easy ones.
 
+Two tiers sit above hard, for workers that pass every hard fixture. A **harder**
+fixture holds several related bugs across four or more files, under a written
+contract that decides every edge case, and its check compares hundreds of random
+inputs with an exact reference, so fixing the obvious bug is never enough. A
+**deadly** fixture asks for a correct algorithm, not a fix: an exact answer on
+cases a reference model or Python itself decides, plus a speed requirement the
+start code cannot meet. Both kinds keep the same layout and the same brief size,
+and `--difficulty harder,deadly` runs only them.
+
 `benchmark validate` is the check that keeps the fixtures honest, and it asks no
 worker: it copies the fixture's repo to a temp directory, runs `check.sh` (which
 must **fail** — a fixture whose check already passes proves nothing), applies
@@ -171,7 +180,8 @@ the marketplace. The Planned tab says the same in the app.
 ## How `handoff recommend` scores a model
 
 For each category it picks the model with the best **weighted** pass rate. A pass
-on a fixture counts what the fixture is worth (hard 4, medium 2, easy 1); a pass
+on a fixture counts what the fixture is worth (deadly 8, harder 6, hard 4, medium 2,
+easy 1); a pass
 on your own brief counts 8. A model needs 3 runs in the category before it can be
 picked, and a category with only one such model is listed as `single` instead.
 

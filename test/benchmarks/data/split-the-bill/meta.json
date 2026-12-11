@@ -1,0 +1,7 @@
+{
+  "category": "data",
+  "name": "split-the-bill",
+  "difficulty": "harder",
+  "validated": "2026-12-11",
+  "notes": "Invoice totals and bill splits in minor units across three files. The start code rounds floats (half away from zero, and 0.125 is not exact), defaults every currency to two places, taxes each line instead of the subtotal, and hands leftover cents to the first payers instead of the largest remainders, which breaks for negative totals and zero weights. check.sh runs hand-picked cases, then 600 random invoices in seven currencies against an exact Fraction reference; naive.patch fixes the rounding in invoice.py only and still fails."
+}

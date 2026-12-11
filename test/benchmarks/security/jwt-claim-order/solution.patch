@@ -1,0 +1,176 @@
+diff --git a/b64.py b/b64.py
+index f9c5d78..a3a4985 100644
+--- a/b64.py
++++ b/b64.py
+@@ -1,12 +1,19 @@
+-"""Unpadded base64url."""
++"""Unpadded base64url, strictly."""
+ 
+ import base64
++import re
+ 
+ from errors import InvalidToken
+ 
++_ALPHABET = re.compile(r"[A-Za-z0-9_-]+")
++
+ 
+ def decode(segment):
+-    """Bytes of one base64url segment."""
++    """Bytes of one unpadded base64url segment, or InvalidToken('malformed')."""
++    if not isinstance(segment, str) or not _ALPHABET.fullmatch(segment):
++        raise InvalidToken("malformed")
++    if len(segment) % 4 == 1:
++        raise InvalidToken("malformed")
+     try:
+         return base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+     except ValueError:
+diff --git a/claims.py b/claims.py
+index 7d58bc9..4f60109 100644
+--- a/claims.py
++++ b/claims.py
+@@ -4,27 +4,68 @@ import json
+ 
+ from errors import InvalidToken
+ 
++TIME_CLAIMS = ("exp", "nbf", "iat")
++
++
++def _no_duplicates(pairs):
++    seen = {}
++    for name, value in pairs:
++        if name in seen:
++            raise InvalidToken("malformed")
++        seen[name] = value
++    return seen
++
+ 
+ def parse_object(raw):
+-    """A JSON object from bytes."""
++    """A JSON object from UTF-8 bytes, refusing repeated names."""
+     try:
+-        value = json.loads(raw)
+-    except ValueError:
++        text = raw.decode("utf-8")
++        value = json.loads(text, object_pairs_hook=_no_duplicates)
++    except (UnicodeDecodeError, ValueError):
+         raise InvalidToken("malformed") from None
+     if not isinstance(value, dict):
+         raise InvalidToken("malformed")
+     return value
+ 
+ 
++def _is_number(value):
++    return isinstance(value, (int, float)) and not isinstance(value, bool)
++
++
++def check_types(claims):
++    for name in TIME_CLAIMS:
++        if name in claims and not _is_number(claims[name]):
++            raise InvalidToken("malformed")
++    if "exp" not in claims:
++        raise InvalidToken("malformed")
++
++
++def check_key_age(claims, key):
++    if key.retired_at is None:
++        return
++    if "iat" not in claims or claims["iat"] >= key.retired_at:
++        raise InvalidToken("retired_key")
++
++
+ def check_times(claims, now, leeway):
+-    if "exp" in claims and now > claims["exp"] + leeway:
++    if now >= claims["exp"] + leeway:
+         raise InvalidToken("expired")
+-    if "nbf" in claims and now < claims["nbf"]:
++    if "nbf" in claims and now < claims["nbf"] - leeway:
++        raise InvalidToken("not_yet_valid")
++    if "iat" in claims and claims["iat"] > now + leeway:
+         raise InvalidToken("not_yet_valid")
+ 
+ 
+ def check_parties(claims, audience, issuer):
+     if issuer is not None and claims.get("iss") != issuer:
+         raise InvalidToken("bad_issuer")
+-    if audience is not None and claims.get("aud") != audience:
+-        raise InvalidToken("bad_audience")
++    if audience is not None:
++        aud = claims.get("aud")
++        if isinstance(aud, str):
++            ok = aud == audience
++        elif isinstance(aud, list):
++            ok = audience in aud
++        else:
++            ok = False
++        if not ok:
++            raise InvalidToken("bad_audience")
+diff --git a/keys.py b/keys.py
+index 3d357bf..7d0a9bb 100644
+--- a/keys.py
++++ b/keys.py
+@@ -16,8 +16,12 @@ class Keyring:
+         self.default = default
+ 
+     def find(self, header):
+-        """The key the header asks for, falling back to the default key."""
+-        key = self._keys.get(header.get("kid"), self._keys.get(self.default))
+-        if key is None:
++        """The key the header asks for, or InvalidToken('unknown_key')."""
++        if "kid" in header:
++            kid = header["kid"]
++            if not isinstance(kid, str) or kid not in self._keys:
++                raise InvalidToken("unknown_key")
++            return self._keys[kid]
++        if self.default is None or self.default not in self._keys:
+             raise InvalidToken("unknown_key")
+-        return key
++        return self._keys[self.default]
+diff --git a/verifier.py b/verifier.py
+index 63332c3..a201b56 100644
+--- a/verifier.py
++++ b/verifier.py
+@@ -2,7 +2,6 @@
+ 
+ import hashlib
+ import hmac
+-import json
+ 
+ import b64
+ import claims as claim_checks
+@@ -10,22 +9,26 @@ from errors import InvalidToken
+ 
+ 
+ def verify(token, keyring, now, audience=None, issuer=None, leeway=0):
++    if not isinstance(token, str):
++        raise InvalidToken("malformed")
+     parts = token.split(".")
+     if len(parts) != 3:
+         raise InvalidToken("malformed")
+-    header = claim_checks.parse_object(b64.decode(parts[0]))
+-    payload = claim_checks.parse_object(b64.decode(parts[1]))
++    raw_header, raw_payload, raw_sig = (b64.decode(part) for part in parts)
++    header = claim_checks.parse_object(raw_header)
+ 
+-    alg = str(header.get("alg", "")).upper()
+-    if alg not in ("HS256", "NONE"):
++    if header.get("alg") != "HS256" or not isinstance(header.get("alg"), str):
+         raise InvalidToken("bad_alg")
+-    if alg == "HS256":
+-        key = keyring.find(header)
+-        signed = b64.encode(json.dumps(header).encode()) + "." + parts[1]
+-        expected = hmac.new(key.secret, signed.encode(), hashlib.sha256).digest()
+-        if expected != b64.decode(parts[2]):
+-            raise InvalidToken("bad_signature")
++    key = keyring.find(header)
++
++    signed = (parts[0] + "." + parts[1]).encode("ascii")
++    expected = hmac.new(key.secret, signed, hashlib.sha256).digest()
++    if not hmac.compare_digest(expected, raw_sig):
++        raise InvalidToken("bad_signature")
+ 
++    payload = claim_checks.parse_object(raw_payload)
++    claim_checks.check_types(payload)
++    claim_checks.check_key_age(payload, key)
+     claim_checks.check_times(payload, now, leeway)
+     claim_checks.check_parties(payload, audience, issuer)
+     return payload

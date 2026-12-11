@@ -1,0 +1,479 @@
+diff --git a/matcher.py b/matcher.py
+index 7de2da6..20a341f 100644
+--- a/matcher.py
++++ b/matcher.py
+@@ -1,62 +1,130 @@
+-"""A backtracking matcher over the syntax tree from parser.py."""
+-
+-
+-def _one(node, ch):
+-    kind = node[0]
+-    if kind == "lit":
+-        return ch == node[1]
+-    if kind == "any":
+-        return True
+-    chars, negated = node[1], node[2]
+-    hit = chars(ch) if callable(chars) else ch in chars
+-    return hit != negated
+-
+-
+-def match_here(node, text, pos, rest):
+-    """Try node at pos, then rest(next_pos); return the end or None."""
+-    kind = node[0]
+-    if kind in ("lit", "any", "class"):
+-        if pos < len(text) and _one(node, text[pos]):
+-            return rest(pos + 1)
+-        return None
+-    if kind == "bol":
+-        return rest(pos) if pos == 0 else None
+-    if kind == "eol":
+-        return rest(pos) if pos == len(text) else None
+-    if kind == "cat":
+-        return _cat(node[1], text, pos, rest)
+-    if kind == "alt":
+-        for branch in node[1]:
+-            end = match_here(branch, text, pos, rest)
+-            if end is not None:
+-                return end
+-        return None
+-    if kind == "opt":
+-        end = match_here(node[1], text, pos, rest)
+-        return end if end is not None else rest(pos)
+-    if kind == "plus":
+-        return match_here(node[1], text, pos,
+-                          lambda p: match_here(("star", node[1]), text, p, rest))
+-    if kind == "star":
+-        end = match_here(node[1], text, pos,
+-                         lambda p: match_here(node, text, p, rest) if p != pos else None)
+-        return end if end is not None else rest(pos)
+-    raise AssertionError(kind)
+-
+-
+-def _cat(items, text, pos, rest):
+-    if not items:
+-        return rest(pos)
+-    return match_here(items[0], text, pos, lambda p: _cat(items[1:], text, p, rest))
+-
+-
+-def search(tree, text):
+-    for start in range(len(text) + 1):
+-        end = match_here(tree, text, start, lambda p: p)
+-        if end is not None:
+-            return start, end
+-    return None
+-
+-
+-def fullmatch(tree, text):
+-    return match_here(tree, text, 0, lambda p: p if p == len(text) else None) is not None
++"""Compile a syntax tree to a small program and run it as a Pike VM.
++
++Every thread advances in lock step over the text, one list per position, so a
++search takes O(len(text) * len(program)) whatever the pattern.
++
++Instructions are tuples:
++  ("char", chars, negated)   consume one character
++  ("split", a, b)            try a first, then b
++  ("jmp", a)
++  ("bol",) / ("eol",)        assertions
++  ("match",)
++"""
++
++
++def compile_tree(tree):
++    prog = []
++
++    def emit(ins):
++        prog.append(ins)
++        return len(prog) - 1
++
++    def patch(at, ins):
++        prog[at] = ins
++
++    def gen(node):
++        kind = node[0]
++        if kind == "char":
++            emit(("char", frozenset(node[1]), node[2]))
++        elif kind in ("bol", "eol"):
++            emit((kind,))
++        elif kind == "cat":
++            for item in node[1]:
++                gen(item)
++        elif kind == "alt":
++            jumps = []
++            branches = node[1]
++            for i, branch in enumerate(branches):
++                if i < len(branches) - 1:
++                    split = emit(None)
++                    gen(branch)
++                    jumps.append(emit(None))
++                    patch(split, ("split", split + 1, len(prog)))
++                else:
++                    gen(branch)
++            for j in jumps:
++                patch(j, ("jmp", len(prog)))
++        elif kind == "repeat":
++            _, inner, low, high, greedy = node
++            for _ in range(low):
++                gen(inner)
++            if high is None:
++                loop = emit(None)
++                gen(inner)
++                emit(("jmp", loop))
++                out = len(prog)
++                patch(loop, ("split", loop + 1, out) if greedy else ("split", out, loop + 1))
++            else:
++                holes = []
++                for _ in range(high - low):
++                    split = emit(None)
++                    holes.append(split)
++                    gen(inner)
++                out = len(prog)
++                for split in holes:
++                    patch(split, ("split", split + 1, out) if greedy else ("split", out, split + 1))
++        else:
++            raise AssertionError(kind)
++
++    gen(tree)
++    emit(("match",))
++    return prog
++
++
++def _at_eol(text, pos):
++    n = len(text)
++    return pos == n or (pos == n - 1 and text[n - 1] == "\n")
++
++
++def _add(prog, threads, seen, pc, start, text, pos):
++    stack = [pc]
++    while stack:
++        pc = stack.pop()
++        if pc in seen:
++            continue
++        seen.add(pc)
++        ins = prog[pc]
++        op = ins[0]
++        if op == "jmp":
++            stack.append(ins[1])
++        elif op == "split":
++            stack.append(ins[2])
++            stack.append(ins[1])
++        elif op == "bol":
++            if pos == 0:
++                stack.append(pc + 1)
++        elif op == "eol":
++            if _at_eol(text, pos):
++                stack.append(pc + 1)
++        else:
++            threads.append((pc, start))
++
++
++def run(prog, text, anchored=False, full=False):
++    """(start, end) of the leftmost-first match, or None."""
++    n = len(text)
++    clist, seen = [], set()
++    _add(prog, clist, seen, 0, 0, text, 0)
++    best = None
++    pos = 0
++    while True:
++        nlist, nseen = [], set()
++        for pc, start in clist:
++            ins = prog[pc]
++            op = ins[0]
++            if op == "match":
++                if full and pos != n:
++                    continue
++                best = (start, pos)
++                break  # lower-priority threads lose to this one
++            if pos < n and ((text[pos] in ins[1]) != ins[2]):
++                _add(prog, nlist, nseen, pc + 1, start, text, pos + 1)
++        if pos >= n:
++            break
++        pos += 1
++        if best is None and not anchored:
++            _add(prog, nlist, nseen, 0, pos, text, pos)
++        if not nlist and (best is not None or anchored):
++            break
++        clist = nlist
++    return best
+diff --git a/parser.py b/parser.py
+index f98c95d..b84d940 100644
+--- a/parser.py
++++ b/parser.py
+@@ -1,22 +1,23 @@
+ """Pattern text to a syntax tree. The supported syntax is in README.md.
+ 
+ Nodes are tuples:
+-  ("lit", ch)                one character
+-  ("any",)                   .
+-  ("class", chars, negated)  [...]
+-  ("cat", [nodes])           one after another
+-  ("alt", [nodes])           first alternative that works, in order
+-  ("star", node) / ("plus", node) / ("opt", node)
+-  ("bol",) / ("eol",)        ^ and $
++  ("char", set_or_None, negated)   one character: a set of chars, or None for any
++  ("cat", [nodes])                 one after another
++  ("alt", [nodes])                 first alternative that works, in order
++  ("repeat", node, min, max, greedy)   max None means unbounded
++  ("bol",) / ("eol",)              ^ and $
+ """
+ 
+ from errors import PatternError
+ 
+-SHORTHAND = {
+-    "d": lambda c: c.isdigit(),
+-    "w": lambda c: c.isalnum(),
+-    "s": lambda c: c.isspace(),
+-}
++META = set(".^$*+?{}[]()|\\")
++DIGITS = set("0123456789")
++WORD = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
++SPACE = set(" \t\n\r\f\v")
++ESCAPES = {"n": "\n", "t": "\t"}
++CLASSES = {"d": (DIGITS, False), "D": (DIGITS, True), "w": (WORD, False),
++           "W": (WORD, True), "s": (SPACE, False), "S": (SPACE, True)}
++MAX_COUNT = 1000
+ 
+ 
+ class _Parser:
+@@ -27,10 +28,17 @@ class _Parser:
+     def peek(self):
+         return self.text[self.pos] if self.pos < len(self.text) else None
+ 
++    def take(self):
++        ch = self.peek()
++        if ch is None:
++            raise PatternError("unexpected end of pattern")
++        self.pos += 1
++        return ch
++
+     def parse(self):
+         node = self.alternation()
+         if self.peek() is not None:
+-            raise PatternError("unbalanced )")
++            raise PatternError("unbalanced ) at %d" % self.pos)
+         return node
+ 
+     def alternation(self):
+@@ -43,51 +51,160 @@ class _Parser:
+     def sequence(self):
+         items = []
+         while self.peek() is not None and self.peek() not in "|)":
+-            atom = self.atom()
+-            ch = self.peek()
+-            if ch == "*":
+-                atom, self.pos = ("star", atom), self.pos + 1
+-            elif ch == "+":
+-                atom, self.pos = ("plus", atom), self.pos + 1
+-            elif ch == "?":
+-                atom, self.pos = ("opt", atom), self.pos + 1
+-            items.append(atom)
++            items.append(self.repeat(self.atom()))
+         return ("cat", items)
+ 
+     def atom(self):
+-        ch = self.text[self.pos]
+-        self.pos += 1
++        ch = self.take()
+         if ch == "(":
++            if self.text.startswith("?:", self.pos):
++                self.pos += 2
++            elif self.peek() == "?":
++                raise PatternError("unsupported group at %d" % self.pos)
+             inner = self.alternation()
+             if self.peek() != ")":
+                 raise PatternError("missing )")
+             self.pos += 1
+             return inner
+         if ch == "[":
+-            end = self.text.index("]", self.pos)
+-            body = self.text[self.pos:end]
+-            self.pos = end + 1
+-            if body.startswith("^"):
+-                return ("class", set(body[1:]), True)
+-            return ("class", set(body), False)
++            return self.char_class()
+         if ch == ".":
+-            return ("any",)
++            return ("char", {"\n"}, True)
+         if ch == "^":
+             return ("bol",)
+         if ch == "$":
+             return ("eol",)
+         if ch == "\\":
+-            esc = self.text[self.pos]
++            return self.escape()
++        if ch in "*+?{":
++            raise PatternError("nothing to repeat at %d" % (self.pos - 1))
++        if ch in "])}":
++            raise PatternError("unbalanced %s at %d" % (ch, self.pos - 1))
++        return ("char", {ch}, False)
++
++    def escape(self):
++        ch = self.take()
++        if ch in CLASSES:
++            chars, negated = CLASSES[ch]
++            return ("char", set(chars), negated)
++        if ch in ESCAPES:
++            return ("char", {ESCAPES[ch]}, False)
++        if ch in META or ch == "-":
++            return ("char", {ch}, False)
++        raise PatternError("unsupported escape \\%s" % ch)
++
++    def char_class(self):
++        negated = False
++        if self.peek() == "^":
++            negated = True
+             self.pos += 1
+-            if esc in SHORTHAND:
+-                return ("class", SHORTHAND[esc], False)
+-            if esc.lower() in SHORTHAND:
+-                return ("class", SHORTHAND[esc.lower()], True)
+-            return ("lit", esc)
+-        if ch in "*+?":
+-            raise PatternError("nothing to repeat")
+-        return ("lit", ch)
++        members = set()
++        first = True
++        while True:
++            ch = self.take()
++            if ch == "]" and not first:
++                break
++            if ch == "]":
++                raise PatternError("empty class")
++            first = False
++            if ch == "\\":
++                esc = self.take()
++                if esc in CLASSES:
++                    chars, neg = CLASSES[esc]
++                    if neg:
++                        raise PatternError("\\%s inside [...] is not supported" % esc)
++                    members |= chars
++                    continue
++                if esc in ESCAPES:
++                    low = ESCAPES[esc]
++                elif esc in META or esc == "-":
++                    low = esc
++                else:
++                    raise PatternError("unsupported escape \\%s" % esc)
++            else:
++                low = ch
++            if self.peek() == "-" and self.text[self.pos + 1:self.pos + 2] not in ("]", ""):
++                self.pos += 1
++                high = self.take()
++                if high == "\\":
++                    high = self.take()
++                    if high in ESCAPES:
++                        high = ESCAPES[high]
++                    elif high not in META and high != "-":
++                        raise PatternError("bad range end")
++                if ord(high) < ord(low):
++                    raise PatternError("bad range %s-%s" % (low, high))
++                members |= {chr(c) for c in range(ord(low), ord(high) + 1)}
++            else:
++                members.add(low)
++        return ("char", members, negated)
++
++    def repeat(self, node):
++        while True:
++            ch = self.peek()
++            if ch == "*":
++                low, high = 0, None
++            elif ch == "+":
++                low, high = 1, None
++            elif ch == "?":
++                low, high = 0, 1
++            elif ch == "{" and self._counted_ahead():
++                low, high = self._counted()
++                self.pos -= 1
++            else:
++                return node
++            self.pos += 1
++            greedy = True
++            if self.peek() == "?":
++                greedy = False
++                self.pos += 1
++            if node[0] in ("bol", "eol"):
++                raise PatternError("nothing to repeat")
++            if node[0] == "repeat":
++                raise PatternError("multiple repeat")
++            if (high is None or high > 1) and nullable(node):
++                raise PatternError("a repeated expression must not match the empty string")
++            node = ("repeat", node, low, high, greedy)
++
++    def _counted_ahead(self):
++        end = self.text.find("}", self.pos)
++        if end < 0:
++            raise PatternError("missing }")
++        body = self.text[self.pos + 1:end]
++        low, sep, high = body.partition(",")
++        if not low.isdigit() or (sep and high and not high.isdigit()) or (not sep and high):
++            raise PatternError("bad repeat {%s}" % body)
++        return True
++
++    def _counted(self):
++        end = self.text.find("}", self.pos)
++        body = self.text[self.pos + 1:end]
++        self.pos = end + 1
++        low, sep, high = body.partition(",")
++        low = int(low)
++        high = low if not sep else (int(high) if high else None)
++        if high is not None and high < low:
++            raise PatternError("bad repeat {%s}" % body)
++        if low > MAX_COUNT or (high or 0) > MAX_COUNT:
++            raise PatternError("repeat count too large")
++        return low, high
++
++
++def nullable(node):
++    """Whether node can match the empty string."""
++    kind = node[0]
++    if kind == "char":
++        return False
++    if kind in ("bol", "eol"):
++        return True
++    if kind == "cat":
++        return all(nullable(n) for n in node[1])
++    if kind == "alt":
++        return any(nullable(n) for n in node[1])
++    return node[2] == 0 or nullable(node[1])
+ 
+ 
+ def parse(text):
++    if not isinstance(text, str):
++        raise PatternError("a pattern is a str")
+     return _Parser(text).parse()
+diff --git a/regex.py b/regex.py
+index b97163d..190dc96 100644
+--- a/regex.py
++++ b/regex.py
+@@ -1,20 +1,25 @@
+ """search and fullmatch for the syntax in README.md."""
+ 
+-import matcher
+ from errors import PatternError  # noqa: F401  (part of the API)
++from matcher import compile_tree, run
+ from parser import parse
+ 
++_cache = {}
++
+ 
+ def compile(pattern):
+-    """Check the pattern, raising PatternError, and return its parsed form."""
+-    return parse(pattern)
++    """Check the pattern, raising PatternError, and return its compiled form."""
++    prog = _cache.get(pattern)
++    if prog is None:
++        prog = _cache[pattern] = compile_tree(parse(pattern))
++    return prog
+ 
+ 
+ def search(pattern, text):
+     """(start, end) of the first match, as re.search(...).span(), or None."""
+-    return matcher.search(compile(pattern), text)
++    return run(compile(pattern), text)
+ 
+ 
+ def fullmatch(pattern, text):
+     """True when the whole text matches, as re.fullmatch."""
+-    return matcher.fullmatch(compile(pattern), text)
++    return run(compile(pattern), text, anchored=True, full=True) is not None

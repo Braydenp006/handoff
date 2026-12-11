@@ -1,0 +1,7 @@
+{
+  "category": "bugfix",
+  "name": "weighted-lru-expiry",
+  "difficulty": "harder",
+  "validated": "2026-12-11",
+  "notes": "A weighted LRU cache with expiry, with bugs in three files: a plain dict that never reorders on get or on replace, replace adding the new weight without removing the old, expiry checked with > instead of >= and only on get, expired entries still counted by len and total_weight, weigh giving 0 for empty values and counting list items instead of weighing them, and an oversized value evicting everything. check.sh compares the cache with a plain list model of README.md on 30,000 random operations (12 seeds), including every on_evict callback in order; naive.patch fixes recency and the replace weight and still fails."
+}

@@ -1,0 +1,7 @@
+{
+  "category": "database",
+  "name": "migration-planner",
+  "difficulty": "harder",
+  "validated": "2026-12-11",
+  "notes": "A migration planner over three files. The start code orders by file position with a recursive DFS (wrong ties, RecursionError on a 3,000-long chain, a cycle reported as one path), crashes on comments and indented lines, never reports duplicates, inconsistent applied sets or irreversible migrations, and downgrade reverses the applied list. check.sh runs the manifest cases, hand-picked plans, a 3,000-node chain and cycle, then 3,000 random graphs against a brute-force reference of README.md; naive.patch makes the ordering a sorted Kahn sort and still fails."
+}

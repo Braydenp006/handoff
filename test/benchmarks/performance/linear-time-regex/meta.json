@@ -1,0 +1,7 @@
+{
+  "category": "performance",
+  "name": "linear-time-regex",
+  "difficulty": "deadly",
+  "validated": "2026-12-11",
+  "notes": "Rewrite a small backtracking regex engine as an exact, linear-time one. The start code is exponential and recursive, has no lazy or counted quantifiers, ranges or (?:, matches . across newlines, ignores $ before a final newline and uses Unicode isdigit and isalnum for \\d and \\w. Matching re's leftmost-first answer in linear time needs a Pike VM (threads in priority order, lower ones cut at a match) or a backtracker with shared failure memo, and the parser must reject repeats of nullable expressions. check.sh runs 36 hand-picked cases and 29 invalid patterns, compares about 16,000 random pattern and text pairs with re itself, then nine 20,000-character searches with a 4 second alarm each, and fails if any engine file imports re. naive.patch fixes the classes, . and $ and still fails."
+}

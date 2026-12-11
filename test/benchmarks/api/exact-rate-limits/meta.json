@@ -1,0 +1,7 @@
+{
+  "category": "api",
+  "name": "exact-rate-limits",
+  "difficulty": "harder",
+  "validated": "2026-12-11",
+  "notes": "Token buckets plus the middleware that keys requests, across three files. The start code refills in floats, lets a clock that goes backwards drain tokens, rounds retry_after to the nearest millisecond instead of up, accepts costs of 0, -1 and True, gives an impossible cost a retry_after, resets the bucket on set_limit, reads headers case-sensitively, trusts the leftmost X-Forwarded-For from anyone and never normalises IPv4-mapped or IPv6 addresses. check.sh compares 20,000 random decisions with an exact Fraction reference and runs 14 hand-built requests; naive.patch makes the bucket exact and still fails."
+}

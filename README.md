@@ -48,24 +48,44 @@ merge it yourself.
 
 ## Benchmark results
 
-The suite has 36 fixtures in 16 categories, 20 medium and 16 hard. Each is a small
-repo with a check that decides pass or fail from the code alone, and each model
-runs every fixture 3 times. Results as of 2026-12-07 (suite samples only, not real
-briefs):
+The suite has 43 fixtures in 16 categories: 20 medium, 16 hard, 5 harder and 2
+deadly. Each is a small repo with a check that decides pass or fail from the code
+alone, and each model runs every fixture 3 times. A **harder** fixture hides
+several related bugs across a few files under an exact written contract, and its
+check compares hundreds of random inputs with a reference. A **deadly** fixture
+needs a new algorithm, not a fix: a linear-time regex engine that must agree with
+Python's `re`, and cron's next run time across daylight saving changes in ten
+time zones. Results as of 2026-12-07 for the first two tiers (suite samples only,
+not real briefs):
 
-| Worker:model | Passed | Hard | Medium |
-| --- | --- | --- | --- |
-| vibe:deepseek-v4-1-flash-1017 | 108 / 108 | 48 / 48 | 60 / 60 |
-| vibe:zai-glm-5-3-flash | 101 / 108 | 42 / 48 | 59 / 60 |
-| vibe:mistral-small-4 | 86 / 108 | 30 / 48 | 56 / 60 |
-| vibe:ministral-3-14b | 69 / 108 | 30 / 48 | 39 / 60 |
-| opencode:nemotron-3.5-super-vl-free | 31 / 33 | not run | 31 / 33 |
-| claude:haiku | 108 / 108 | 48 / 48 | 60 / 60 |
-| agy:gemini-4-hydrogen-medium | 108 / 108 | 48 / 48 | 60 / 60 |
+| Worker:model | Passed | Hard | Medium | Harder | Deadly |
+| --- | --- | --- | --- | --- | --- |
+| vibe:deepseek-v4-1-flash-1017 | 108 / 108 | 48 / 48 | 60 / 60 | not run | not run |
+| vibe:zai-glm-5-3-flash | 101 / 108 | 42 / 48 | 59 / 60 | not run | not run |
+| vibe:mistral-small-4 | 86 / 108 | 30 / 48 | 56 / 60 | not run | not run |
+| vibe:ministral-3-14b | 69 / 108 | 30 / 48 | 39 / 60 | not run | not run |
+| opencode:nemotron-3.5-super-vl-free | 31 / 33 | not run | 31 / 33 | not run | not run |
+| claude:haiku | 108 / 108 | 48 / 48 | 60 / 60 | not run | not run |
+| agy:gemini-4-hydrogen-medium | 108 / 108 | 48 / 48 | 60 / 60 | not run | not run |
 
-Read it with two caveats. deepseek, haiku and Hydrogen all pass everything, so they
-are the ceiling of this suite: the fixtures cannot tell them apart from a better
-model, and harder ones are planned. A model that has not run the hard fixtures (opencode) is not comparable
+First samples on the new tiers, 2026-12-11. These ran outside `handoff benchmark`:
+each fixture was given once to a Claude Code subagent with the same brief and the
+same hidden check, and no worker timeout applied.
+
+| Model | Harder | Deadly |
+| --- | --- | --- |
+| claude-opus-5-5 | 5 / 5 | 2 / 2 |
+| claude-sonnet-5-5 | not run | not run |
+| claude-haiku-5-5 | not run | not run |
+
+Opus took about 19 minutes on the regex engine, well past the worker's 420 second
+limit, so through `handoff` that sample would most likely have timed out. Its first
+cron sample failed only on upper-case macros, which the fixture's README did not
+yet say were allowed; the README now says so, and the rerun passed.
+
+Read it with two caveats. deepseek, haiku and Hydrogen all pass every medium and
+hard fixture, so those two tiers cannot tell them apart from a better model; the
+harder and deadly tiers are there to do that, and none of those three has run them yet. A model that has not run the hard fixtures (opencode) is not comparable
 on its percentage, so `handoff recommend` counts the fixtures a model never ran
 against it ([how](docs/benchmark.md#how-handoff-recommend-scores-a-model)).
 
