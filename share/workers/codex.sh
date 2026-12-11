@@ -12,6 +12,8 @@ adapter_resume_flag="resume"
 adapter_help="exec" # `codex --help` lists subcommands; `codex exec --help` lists the token
 adapter_effort_flag="-c model_reasoning_effort"
 adapter_raw="last-run.events.json"
+# The sandbox lets the CLI write these (its sessions, logins, settings).
+adapter_state_paths=("${CODEX_HOME:-$HOME/.codex}")
 
 adapter_validate() {
   if [[ "$MAX_TURNS_SET" -eq 1 || "$MAX_PRICE_SET" -eq 1 ]]; then

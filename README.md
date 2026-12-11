@@ -95,14 +95,27 @@ and `m` on a model in the Models tab runs it. The numbers above come from
 
 ## Safety model
 
-This is a workflow gate, not a sandbox. Workers run with their non-interactive
-permission flags on a branch, with a clean tree and protected paths refused.
-The harness hashes `share/` before and after each run, so a worker that edits
-the worker card, hooks or schema is caught. A worktree isolates the checkout,
-not the disk: a worker can still write outside it through an absolute path. The
-git hooks are a speed bump, not a security boundary: a determined worker could
-unset them. Use a container or VM if the code is untrusted, and never put real
-user data in a repo that is handed to an outside model.
+Workers run with their non-interactive permission flags on a branch, with
+protected paths refused. When bubblewrap (`bwrap`) works, the worker and the
+acceptance command run in a sandbox: the disk is read-only except the worktree,
+its run dir, the worktree's own git admin dir, a throwaway `/tmp` and
+`~/.cache`, and (for the worker only) the CLI's own state dirs such as
+`~/.claude` or `~/.codex`. `.git` objects, refs, hooks and config stay
+read-only, so a worker cannot commit or plant a hook. `HANDOFF_SANDBOX=auto`
+(the default) sandboxes whenever `bwrap` works and warns on every run when it
+cannot; `on` or `--sandbox` refuses to run without it; `off` or `--no-sandbox`
+turns it off. `HANDOFF_SANDBOX_WRITABLE` (colon-separated paths) lets more
+through, such as `~/.cargo` for an acceptance command that downloads crates.
+These are read from the environment only, so a repo's `.handoff.json` cannot
+loosen them. The network is not blocked.
+
+Whether or not the sandbox ran, the harness hashes `share/`, the repo's git
+hooks and config and the worktree's `.git` file before and after each run, and a
+change to any of them fails the run with exit 4. It also warns when files in
+your main checkout changed during the run. The worker's own state dirs are
+writable, so a worker could still change that CLI's settings; use a container or
+VM if the code is untrusted, and never put real user data in a repo that is
+handed to an outside model.
 
 ## License
 

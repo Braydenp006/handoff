@@ -5,6 +5,8 @@ adapter_provider="mistral"
 adapter_resume_flag="--resume"
 adapter_effort_flag="--thinking"
 adapter_raw="last-run.raw.json"
+# The sandbox lets the CLI write these (its sessions, logins, settings).
+adapter_state_paths=("${VIBE_HOME:-$HOME/.vibe}")
 
 adapter_validate() {
   [[ "$MAX_TURNS" =~ ^[0-9]+$ ]] || {

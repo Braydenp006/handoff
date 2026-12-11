@@ -19,6 +19,7 @@ adapter_resume_flag="--resume"    # the token that resumes; "" if it cannot
 adapter_effort_flag="--effort"    # the flag for reasoning effort; "" if none
 adapter_raw="last-run.json"       # file under the run dir that receives stdout
 adapter_sandbox_flag=""           # "--sandbox" only if the CLI has one
+adapter_state_paths=()            # dirs the CLI writes (sessions, logins); the sandbox lets them through
 adapter_ready=0                   # 0 refuses to run; set 1 once it works
 
 # ---- what the harness hands you ---------------------------------------------

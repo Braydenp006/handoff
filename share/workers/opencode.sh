@@ -20,6 +20,8 @@ adapter_provider="" # carried by the model string, provider/model
 adapter_resume_flag="--session"
 adapter_effort_flag="" # effort lives in the model variant, not a flag
 adapter_raw="last-run.events.json"
+# The sandbox lets the CLI write these (its sessions, logins, settings).
+adapter_state_paths=("${XDG_DATA_HOME:-$HOME/.local/share}/opencode" "${XDG_CONFIG_HOME:-$HOME/.config}/opencode" "${XDG_STATE_HOME:-$HOME/.local/state}/opencode")
 
 adapter_validate() {
   if [[ -n "$EFFORT" ]]; then

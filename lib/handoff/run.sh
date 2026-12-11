@@ -132,6 +132,7 @@ load_adapter() {
 # Defaults an adapter may override. cap detection and flag validation are
 # optional: a worker with nothing to add simply inherits these.
 adapter_sandbox_flag=""
+adapter_state_paths=()
 
 # shellcheck source=/dev/null
 source "$WORKER_FILE"
@@ -274,10 +275,39 @@ if [[ "$CONTINUE_ROUNDS" -gt 0 && -z "${adapter_resume_flag:-}" ]]; then
   echo "error: --continue-rounds needs a worker that can resume a session; $WORKER cannot" >&2
   exit 3
 fi
-if [[ "$SANDBOX" -eq 1 && -z "${adapter_sandbox_flag:-}" ]]; then
-  echo "error: --sandbox is for a worker with a sandbox flag; $WORKER has none" >&2
+# The sandbox is the user's call, from the flags or HANDOFF_SANDBOX, never
+# from the repo's config. auto uses it whenever bubblewrap works here.
+SANDBOX_MODE="${HANDOFF_SANDBOX:-auto}"
+if [[ "$SANDBOX" -eq 1 && "$NO_SANDBOX" -eq 1 ]]; then
+  echo "error: --sandbox and --no-sandbox contradict each other" >&2
   exit 3
 fi
+if [[ "$SANDBOX" -eq 1 ]]; then SANDBOX_MODE=on; fi
+if [[ "$NO_SANDBOX" -eq 1 ]]; then SANDBOX_MODE=off; fi
+SANDBOXED=0
+SANDBOX_WARNING=""
+case "$SANDBOX_MODE" in
+on)
+  sandbox_usable || {
+    echo "error: the sandbox needs bubblewrap (bwrap) with user namespaces, and it does not work here" >&2
+    exit 3
+  }
+  SANDBOXED=1
+  ;;
+off) ;;
+auto)
+  if sandbox_usable; then
+    SANDBOXED=1
+  else
+    SANDBOX_WARNING="the worker ran WITHOUT a sandbox (bubblewrap is missing or cannot run here), so it could write anywhere you can"
+    echo "warning: $SANDBOX_WARNING" >&2
+  fi
+  ;;
+*)
+  echo "error: HANDOFF_SANDBOX must be auto, on or off (got $SANDBOX_MODE)" >&2
+  exit 3
+  ;;
+esac
 adapter_validate || {
   VERDICT_REASON="worker-flags"
   exit 3
@@ -462,7 +492,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
       --argjson worker_timeout "$TIMEOUT" --argjson accept_timeout "$ACCEPT_TIMEOUT" \
       --argjson max_turns "$MAX_TURNS" --argjson max_price "$MAX_PRICE" \
       --argjson continue_rounds "$CONTINUE_ROUNDS" --argjson continue_budget "$CONTINUE_BUDGET" \
-      --argjson forbidden "${#FORBIDDEN[@]}" --argjson sandbox "$SANDBOX" \
+      --argjson forbidden "${#FORBIDDEN[@]}" --argjson sandbox "$SANDBOXED" \
       --arg conversation "$CONVERSATION" --arg acceptance "$ACCEPT" \
       --argjson preflight_warnings "$PREFLIGHT_JSON" \
       '{dry_run: true, repo: $repo, config: $config, task: $task,
@@ -499,7 +529,7 @@ handoff plan
   forbidden:    ${#FORBIDDEN[@]} path(s)
   preflight:    ${#PREFLIGHT_WARNINGS[@]} warning(s)
   continue:     ${CONTINUE_ROUNDS} resume round(s), ${CONTINUE_BUDGET}s total
-  sandbox:      $SANDBOX
+  sandbox:      $SANDBOXED
   conversation: ${CONVERSATION:-<new>}
   acceptance:   $ACCEPT
 EOF
@@ -575,6 +605,10 @@ HOOKS_DIR="$SHARE_DIR/hooks"
 # HANDOFF_WORKER: the plugin hooks of a claude or agy worker must not tell it to delegate.
 WORKER_ENV=(env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$HOOKS_DIR" HANDOFF_WORKER=1)
 SHARE_HASH_BEFORE="$(share_hash)"
+GIT_GUARD_BEFORE="$(git_guard_hash)"
+MAIN_SNAP_BEFORE="$(snap "$REPO_ROOT" 2>/dev/null || true)"
+SANDBOX_ARGS=()
+if [[ "$SANDBOXED" -eq 1 ]]; then sandbox_args worker; fi
 }
 
 # run_rounds: run the worker, resuming while resuming is worth it
@@ -626,7 +660,7 @@ while :; do
   set +e
   # GNU timeout reads 0 as "no limit", which is what a 0 timeout means here.
   (cd "$WT_PATH" && exec timeout "$((ROUND_TIMEOUT > 0 ? ROUND_TIMEOUT + 60 : 0))" \
-    "${WORKER_ENV[@]}" "${ARGS[@]}") \
+    "${WORKER_ENV[@]}" ${SANDBOX_ARGS[@]+"${SANDBOX_ARGS[@]}"} "${ARGS[@]}") \
     >"$RUN_DIR/$ADAPTER_RAW" 2>"$RUN_DIR/last-run.stderr"
   WORKER_EXIT=$?
   RUN_ELAPSED=$((SECONDS - RUN_T0))
@@ -767,6 +801,22 @@ if [[ -n "$SHARE_HASH_BEFORE" && -n "$SHARE_HASH_AFTER" && "$SHARE_HASH_BEFORE" 
   WARNINGS+=("the shared handoff harness changed during the run; do not accept")
 fi
 
+# What the sandbox exists for, checked whether or not it was on: the git hooks,
+# the git config and the worktree's .git pointer are outside any diff, and a
+# change there runs code the next time git runs.
+GIT_GUARD_CHANGED=0
+if [[ "$(git_guard_hash)" != "$GIT_GUARD_BEFORE" ]]; then
+  GIT_GUARD_CHANGED=1
+  WARNINGS+=("the repo's git hooks or config, or the worktree's .git file, changed during the run; do not accept, and check them before you run git again")
+fi
+MAIN_SNAP_AFTER="$(snap "$REPO_ROOT" 2>/dev/null || true)"
+if [[ -n "$MAIN_SNAP_BEFORE" && "$MAIN_SNAP_AFTER" != "$MAIN_SNAP_BEFORE" ]]; then
+  MAIN_CHANGED=()
+  mapfile -t MAIN_CHANGED < <(git diff-tree -r --name-only "$MAIN_SNAP_BEFORE" "$MAIN_SNAP_AFTER" 2>/dev/null || true)
+  WARNINGS+=("files in your main checkout changed during the run (by the worker, or by you): ${MAIN_CHANGED[*]:0:5}")
+fi
+if [[ -n "$SANDBOX_WARNING" ]]; then WARNINGS+=("$SANDBOX_WARNING"); fi
+
 AFTER_TREE="$(snap "$WT_PATH")"
 CHANGED="$(git diff-tree -r --name-status "$BASE_TREE" "$AFTER_TREE" 2>/dev/null || true)"
 CHANGED_PATHS="$(git diff-tree -r --name-only "$BASE_TREE" "$AFTER_TREE" 2>/dev/null || true)"
@@ -872,7 +922,10 @@ ACCEPT_RESULT="SKIPPED (worker failed or not done)"
 ACCEPT_EXIT=0
 if [[ "$WORKER_EXIT" -eq 0 && "$RUN_STATUS" == "SUCCESS" && (-z "$WORKER_STATUS" || "$WORKER_STATUS" == "done") ]]; then
   set +e
-  (cd "$WT_PATH" && timeout "$ACCEPT_TIMEOUT" bash -o pipefail -c "$ACCEPT") \
+  # The acceptance command runs the worker's code, so it gets the sandbox too.
+  SANDBOX_ARGS=()
+  if [[ "$SANDBOXED" -eq 1 ]]; then sandbox_args accept; fi
+  (cd "$WT_PATH" && timeout "$ACCEPT_TIMEOUT" ${SANDBOX_ARGS[@]+"${SANDBOX_ARGS[@]}"} bash -o pipefail -c "$ACCEPT") \
     >"$RUN_DIR/last-accept.log" 2>&1
   ACCEPT_EXIT=$?
   set -e
@@ -884,7 +937,7 @@ if [[ "$WORKER_EXIT" -eq 0 && "$RUN_STATUS" == "SUCCESS" && (-z "$WORKER_STATUS"
 fi
 
 EXIT_CODE=0
-if [[ ${#OUT_OF_BOUNDS[@]} -gt 0 || "$SHARE_CHANGED" -eq 1 ]]; then
+if [[ ${#OUT_OF_BOUNDS[@]} -gt 0 || "$SHARE_CHANGED" -eq 1 || "$GIT_GUARD_CHANGED" -eq 1 ]]; then
   EXIT_CODE=4
 elif [[ "$WORKER_EXIT" -ne 0 || "$RUN_STATUS" != "SUCCESS" || (-n "$WORKER_STATUS" && "$WORKER_STATUS" != "done") ]]; then
   EXIT_CODE=2

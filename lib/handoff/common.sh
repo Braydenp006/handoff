@@ -42,6 +42,45 @@ share_hash() {
   command -v sha256sum >/dev/null 2>&1 || return 0
   find "$SHARE_DIR" -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum 2>/dev/null | sha256sum | awk '{print $1}' || true
 }
+# The sandbox: bubblewrap with the whole filesystem read-only except the
+# worktree, its run dir, the worktree's own git admin dir, a throwaway /tmp and
+# ~/.cache, and (for the worker, not the acceptance command) the CLI's own
+# state dirs that its adapter lists in adapter_state_paths. Objects, refs,
+# hooks and config under .git stay read-only, so git cannot commit or plant a
+# hook. HANDOFF_SANDBOX_WRITABLE (colon-separated) adds paths. Both settings are
+# read from the environment only: a repo's .handoff.json cannot loosen them.
+sandbox_usable() {
+  command -v bwrap >/dev/null 2>&1 &&
+    bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1
+}
+# sandbox_args worker|accept: sets SANDBOX_ARGS to the bwrap prefix.
+sandbox_args() {
+  local kind="$1" git_dir cache p extra=()
+  git_dir="$(git -C "$WT_PATH" rev-parse --absolute-git-dir)"
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+  SANDBOX_ARGS=(bwrap --die-with-parent --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp)
+  [[ -d "$cache" ]] && SANDBOX_ARGS+=(--tmpfs "$cache")
+  SANDBOX_ARGS+=(--bind "$WT_PATH" "$WT_PATH" --bind "$RUN_DIR" "$RUN_DIR" --bind "$git_dir" "$git_dir")
+  if [[ -n "${HANDOFF_SANDBOX_WRITABLE:-}" ]]; then IFS=: read -ra extra <<<"$HANDOFF_SANDBOX_WRITABLE"; fi
+  if [[ "$kind" == worker ]]; then
+    extra+=("${adapter_state_paths[@]+"${adapter_state_paths[@]}"}")
+  fi
+  for p in "${extra[@]+"${extra[@]}"}"; do
+    if [[ -n "$p" && -e "$p" ]]; then SANDBOX_ARGS+=(--bind "$p" "$p"); fi
+  done
+  SANDBOX_ARGS+=(--setenv TMPDIR /tmp --)
+}
+# git_guard_hash: the repo's git hooks and config, and the worktree's .git
+# pointer. None of them is in a diff, and a change to any of them runs code the
+# next time the user (or handoff) runs git.
+git_guard_hash() {
+  local common
+  common="$(cd "$REPO_ROOT" && cd "$(git rev-parse --git-common-dir)" && pwd)" || return 0
+  {
+    cat "$common/config" "$WT_PATH/.git" 2>/dev/null
+    find "$common/hooks" -type f -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum 2>/dev/null
+  } | sha256sum | awk '{print $1}'
+}
 json_get() {
   jq -r "$1 // empty" "$RUN_DIR/last-run.json" 2>/dev/null || true
 }

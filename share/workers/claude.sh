@@ -9,6 +9,8 @@ adapter_provider="anthropic"
 adapter_resume_flag="--resume"
 adapter_effort_flag="--effort"
 adapter_raw="last-run.json"
+# The sandbox lets the CLI write these (its sessions, logins, settings).
+adapter_state_paths=("${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude.json")
 
 adapter_validate() {
   if [[ "$MAX_TURNS_SET" -eq 1 || "$MAX_PRICE_SET" -eq 1 ]]; then

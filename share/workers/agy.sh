@@ -6,6 +6,9 @@ adapter_resume_flag="--conversation"
 adapter_effort_flag="--effort"
 adapter_sandbox_flag="--sandbox"
 adapter_raw="last-run.json"
+# The sandbox lets the CLI write these. shortcut: guessed, not seen on a real
+# agy install; add the right dir with HANDOFF_SANDBOX_WRITABLE if agy fails.
+adapter_state_paths=("$HOME/.gemini" "$HOME/.antigravity")
 
 adapter_validate() {
   if [[ "$MAX_TURNS_SET" -eq 1 || "$MAX_PRICE_SET" -eq 1 ]]; then

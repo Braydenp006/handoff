@@ -21,6 +21,10 @@ export XDG_CONFIG_HOME="$TEST_HOME/config"
 export XDG_CACHE_HOME="$TEST_HOME/cache"
 export XDG_STATE_HOME="$TEST_HOME/state"
 export HANDOFF_QUOTA_MODE=local
+# The fake workers keep their counters under $TEST_HOME, which the sandbox would
+# hide; 485-sandbox.sh turns it on where it is tested.
+export HANDOFF_SANDBOX=off
+unset HANDOFF_SANDBOX_WRITABLE
 unset HANDOFF_QUOTA_TTL
 
 cleanup() {

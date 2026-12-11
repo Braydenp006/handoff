@@ -8,6 +8,8 @@ adapter_provider="github"
 adapter_resume_flag="--resume"
 adapter_effort_flag="" # no such flag
 adapter_raw="last-run.txt"
+# The sandbox lets the CLI write these (its sessions, logins, settings).
+adapter_state_paths=("${COPILOT_HOME:-$HOME/.copilot}")
 
 adapter_validate() {
   if [[ -n "$EFFORT" ]]; then

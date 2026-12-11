@@ -26,6 +26,7 @@ CONTINUE_ROUNDS_SET=0
 CONTINUE_BUDGET=""
 CONTINUE_BUDGET_SET=0
 SANDBOX=0
+NO_SANDBOX=0
 DRY_RUN=0
 DIRTY_OK=0
 COMMIT=0
@@ -247,7 +248,11 @@ Options:
   --commit              commit the work on the handoff branch after a passing
                         acceptance, so `git merge <branch>` works (default:
                         leave it uncommitted for review)
-  --sandbox             run agy with terminal restrictions
+  --sandbox             require the bubblewrap sandbox: fail if it cannot run
+                        (agy also gets its own --sandbox). Without either flag,
+                        HANDOFF_SANDBOX=auto|on|off decides (default: auto,
+                        sandboxed whenever bwrap works)
+  --no-sandbox          run the worker and acceptance without the sandbox
   --dry-run             print the resolved plan and exit
   --json                print one JSON object instead of the prose report
   --dirty-ok            accepted and ignored: a run no longer needs a clean tree
@@ -499,6 +504,10 @@ while [[ $# -gt 0 ]]; do
     ;;
   --sandbox)
     SANDBOX=1
+    shift
+    ;;
+  --no-sandbox)
+    NO_SANDBOX=1
     shift
     ;;
   --dry-run)

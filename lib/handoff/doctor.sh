@@ -168,6 +168,19 @@ cmd_doctor() {
       fi
     fi
 
+    case "${HANDOFF_SANDBOX:-auto}" in
+    off) record warn "sandbox" "off (HANDOFF_SANDBOX=off): workers can write anywhere you can" ;;
+    *)
+      if sandbox_usable; then
+        record ok "sandbox" "bubblewrap works; workers can only write their worktree"
+      elif [[ "${HANDOFF_SANDBOX:-auto}" == on ]]; then
+        record fail "sandbox" "HANDOFF_SANDBOX=on but bubblewrap (bwrap) cannot run here"
+      else
+        record warn "sandbox" "bubblewrap (bwrap) is missing or cannot run, so workers run unsandboxed; install bubblewrap"
+      fi
+      ;;
+    esac
+
     # --continue-rounds only works if the worker can resume a session, so check
     # for the flag rather than trusting the promise. Copilot has no resume path.
     # An adapter that is still a template must not look installed. Resolve the

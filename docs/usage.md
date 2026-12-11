@@ -33,7 +33,8 @@ Options:
   worker (agy and vibe only)
 - `--commit` (commit on the handoff branch after a passing acceptance),
   `--dry-run`
-- `--sandbox` (agy), `--dirty-ok` (accepted and ignored; a run no longer needs a
+- `--sandbox` (require the bubblewrap sandbox; agy also gets its own
+  `--sandbox`), `--no-sandbox` (run without it), `--dirty-ok` (accepted and ignored; a run no longer needs a
   clean tree)
 - `--json` — one JSON object instead of the prose report
 

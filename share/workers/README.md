@@ -18,6 +18,7 @@ the file must define:
 | `adapter_effort_flag` | string | the flag that sets reasoning effort, `""` if the CLI cannot |
 | `adapter_raw` | string | file under the run directory that receives the CLI's stdout |
 | `adapter_sandbox_flag` | string | the sandbox flag, `""` if the CLI has none |
+| `adapter_state_paths` | array | paths the CLI must write (its sessions, logins); the harness sandbox makes them writable |
 | `adapter_help` | string | a subcommand whose `--help` lists the resume token (codex: `exec`) |
 | `adapter_ready` | `0`/`1` | `0` refuses to run: use it while the file is still a template |
 | `adapter_validate` | function | refuse incompatible flags; print to stderr and `return 1` |
