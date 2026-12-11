@@ -83,6 +83,31 @@ cmd_merge() {
     fi
   fi
 
+  # The run's verdict is only a record, so the forbidden paths are checked again
+  # here, against this repo's own list and what the worktree holds now: a PASS
+  # from an older handoff, or an edit made after the run, must not slip through.
+  local FORBIDDEN=() touched=() fpath
+  if [[ -f "$root/.handoff.json" ]]; then
+    mapfile -t FORBIDDEN < <(jq -r '.forbidden[]? // empty' "$root/.handoff.json" 2>/dev/null || true)
+  fi
+  if [[ ${#FORBIDDEN[@]} -gt 0 ]]; then
+    local mbase
+    mbase="$(cat "$rundir/base" 2>/dev/null)"
+    [[ -n "$mbase" ]] || mbase=HEAD
+    while IFS= read -r fpath; do
+      if [[ -n "$fpath" ]] && is_forbidden "$fpath"; then touched+=("$fpath"); fi
+    done < <(git -C "$wt" diff --name-only "$mbase" 2>/dev/null
+      git -C "$wt" ls-files --others --exclude-standard)
+  fi
+  if [[ ${#touched[@]} -gt 0 ]]; then
+    if [[ "$force" -eq 0 ]]; then
+      printf 'error: %s changed forbidden paths (%s); read the diff, and --force merges it anyway\n' \
+        "$branch" "${touched[*]:0:5}" >&2
+      return 3
+    fi
+    printf 'warning: merging forbidden paths on --force: %s\n' "${touched[*]:0:5}" >&2
+  fi
+
   # The files git does not track are the ones a patch cannot carry. A path that
   # is already here with other content would be overwritten, so every one of
   # them is checked before anything is applied.

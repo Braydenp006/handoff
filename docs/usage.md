@@ -168,7 +168,10 @@ instead of silently reusing it.
 `handoff merge <branch> [--mark clean|fixed [note...]] [--force]` lands a run's
 work in the tree you are standing in: it applies the diff, copies the files git
 does not track yet, and re-runs the acceptance the run recorded. Nothing is
-committed. A run that failed its acceptance is refused unless you pass `--force`.
+committed. A run that failed its acceptance is refused unless you pass `--force`,
+and so is one whose worktree changed a forbidden path: merge checks the worktree
+against `.handoff.json` itself rather than trusting the recorded verdict, and a
+run that broke a guard never records a PASS.
 
 After the one `merged ...` line it prints which test files mention the files the
 merge touched, so you can run those instead of the whole suite:

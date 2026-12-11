@@ -920,7 +920,11 @@ fi
 : >"$RUN_DIR/last-accept.log"
 ACCEPT_RESULT="SKIPPED (worker failed or not done)"
 ACCEPT_EXIT=0
-if [[ "$WORKER_EXIT" -eq 0 && "$RUN_STATUS" == "SUCCESS" && (-z "$WORKER_STATUS" || "$WORKER_STATUS" == "done") ]]; then
+# A run that broke a guard is not checked at all: a PASS beside a forbidden edit
+# would read as a run that is safe to merge.
+if [[ ${#OUT_OF_BOUNDS[@]} -gt 0 || "$SHARE_CHANGED" -eq 1 || "$GIT_GUARD_CHANGED" -eq 1 ]]; then
+  ACCEPT_RESULT="SKIPPED (forbidden change)"
+elif [[ "$WORKER_EXIT" -eq 0 && "$RUN_STATUS" == "SUCCESS" && (-z "$WORKER_STATUS" || "$WORKER_STATUS" == "done") ]]; then
   set +e
   # The acceptance command runs the worker's code, so it gets the sandbox too.
   SANDBOX_ARGS=()
