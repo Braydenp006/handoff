@@ -16,15 +16,15 @@ if command -v script >/dev/null 2>&1; then
   # asserts "nothing was spent" must not find these suites.
   multi_state="$(mktemp -d)"
   TMPDIRS+=("$multi_state")
-  # `data` is one fixture with three fake samples: the cheapest preset to run
-  # twice. Its row depends on what the shipped set holds today, so read the
+  # `docs` is one fixture with three fake samples: the cheapest preset to run
+  # twice (`data` now holds the SQL engines, whose checks outlast the wait). Its row depends on what the shipped set holds today, so read the
   # order off the dump instead of pressing `j` a fixed number of times — api,
   # architecture, database and research have all landed under `all` in a day.
   multi_dump="$( (cd "$multi_repo" && PATH="$FAKE_BIN:$PATH" "$HANDOFF" \
     tui --dump run) 2>&1)"
   multi_presets="$(grep -oE '^ +[^()]+ \([0-9]+ benchmark' <<<"$multi_dump" \
     | sed -E 's/^ +([+-] )?//; s/ \([0-9]+ benchmark$//' || true)"
-  multi_row="$(grep -nxF data <<<"$multi_presets" | cut -d: -f1 || true)"
+  multi_row="$(grep -nxF docs <<<"$multi_presets" | cut -d: -f1 || true)"
   # Row 0 is `your briefs`, row 1 `benchmarks`: the preset list starts at 2.
   multi_keys="$(printf '%*s' "$(( ${multi_row:-1} + 1 ))" '' | tr ' ' 'j')"
   out="$( (printf '4'; sleep 4; printf '%s' "$multi_keys"; sleep 1; printf '\r'; sleep 2
@@ -40,7 +40,7 @@ if command -v script >/dev/null 2>&1; then
   # `set -o pipefail` makes a grep that matches nothing fail the substitution and
   # end the whole suite silently, so both of these end in `|| true`.
   argv_lines="$(tr '\r' '\n' <<<"$out" \
-    | grep -E '[0-9]+/[0-9]+ handoff benchmark --suite data' || true)"
+    | grep -E '[0-9]+/[0-9]+ handoff benchmark --suite docs' || true)"
   workers="$(grep -oE -- '--workers [a-z]+' <<<"$argv_lines" \
     | sort -u | wc -l | tr -d ' ' || true)"
   if [[ "$workers" == "2" ]] &&
