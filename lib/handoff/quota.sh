@@ -442,7 +442,7 @@ cmd_quota() {
   # must not pay for a second probe.
   QuotaCache="${XDG_CACHE_HOME:-$HOME/.cache}/handoff/quota.json"
 
-  if [[ -n "$only" && ! -f "$SHARE_DIR/workers/$only.sh" ]]; then
+  if [[ -n "$only" && ! -f "$SHARE_DIR/workers/$only.sh" && ! -f "$SHARE_DIR/meters/$only.sh" ]]; then
     echo "error: no adapter for $only" >&2
     echo "       available: $(cd "$SHARE_DIR/workers" 2>/dev/null && ls *.sh 2>/dev/null | sed 's/[.]sh$//' | paste -sd' ')" >&2
     exit 3
@@ -460,11 +460,32 @@ cmd_quota() {
     names+=("$name")
     quota_worker "$name" "$f" "$tmp/$name.json" "$(quota_probe_skip "$name")" &
   done
+  # A meter is an allowance that belongs to no worker, such as Colab's compute
+  # units. It has the same hooks, and no row on a machine without its command.
+  for f in "$SHARE_DIR"/meters/*.sh; do
+    [[ -f "$f" ]] || continue
+    name="$(basename "$f" .sh)"
+    [[ -n "$only" && "$name" != "$only" ]] && continue
+    if ! quota_hook "$f" meter_command 5 >/dev/null 2>&1; then
+      [[ -z "$only" ]] || echo "$name is not installed on this machine" >&2
+      continue
+    fi
+    names+=("$name")
+    quota_worker "$name" "$f" "$tmp/$name.json" &
+  done
   wait
 
   local entries='[]' entry provider model command installed enabled configured
   for name in "${names[@]}"; do
     [[ -s "$tmp/$name.json" ]] || continue
+    if [[ -f "$SHARE_DIR/meters/$name.sh" ]]; then
+      entry="$(jq -c --arg n "$name" \
+        --arg p "$(source "$SHARE_DIR/meters/$name.sh" >/dev/null 2>&1; printf '%s' "${adapter_provider:-}")" \
+        '. + {name: $n, provider: $p, meter: true, model: null, installed: true, enabled: true,
+              configured: true, available: ((.windows | length) > 0)}' "$tmp/$name.json")"
+      entries="$(jq -c --argjson e "$entry" '. + [$e]' <<<"$entries")"
+      continue
+    fi
     provider="$(source "$SHARE_DIR/workers/$name.sh" >/dev/null 2>&1; printf '%s' "${adapter_provider:-}")"
     model=""
     command=""
@@ -579,7 +600,7 @@ quota_text() {
               # A bar with no percentage must say why it has none - and so must
               # one standing in for an "n/a" the provider printed.
               (if $win.note != null
-                  and ($win.used_percentage == null
+                  and ($win.used_percentage == null or $win.unit == "units"
                        or (($win.note | ascii_downcase) | test("n/a")))
                  then $win.note else empty end)]
              | join(" \u00b7 "))] | join("\u001f"))

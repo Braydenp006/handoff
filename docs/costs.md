@@ -147,6 +147,15 @@ handoff config --user set quota.mode local    # never read a credential
 handoff config --user set quota.ttl 120       # reuse a reading for two minutes
 ```
 
+**Google Colab** gets a row too, when Google's `colab` CLI (`google-colab-cli`) is
+installed and signed in: compute units left, and how many runtimes are on right
+now. It is a meter, not a worker, so no brief can be sent to it. Google publishes
+the balance but not your plan's allowance, so the bar needs that figure from you:
+
+```bash
+handoff config --user set quota.colab_units 200   # units your plan gives you a month
+```
+
 The same file holds every fact that is about the machine rather than the project,
 and a repo's `.handoff.json` overrides any of them key by key:
 

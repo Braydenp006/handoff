@@ -623,6 +623,10 @@ cmd_config() {
     quota.ttl)
       write_cfg --argjson v "$(number "$value" quota.ttl)" '.quota.ttl = $v'
       ;;
+    quota.colab_units)
+      # The plan's monthly compute units, which Google does not publish: the bar's 100%.
+      write_cfg --argjson v "$(number "$value" quota.colab_units)" '.quota.colab_units = $v'
+      ;;
     models.free_only)
       # Whether the picker offers only the free models. A machine setting: it
       # travels in the user file, and reads the same with or without --user.
@@ -823,7 +827,7 @@ cmd_config() {
       echo "             timeouts.worker, timeouts.accept, timeouts.models.<model>," >&2
       echo "             continue.rounds, continue.budget, warnings.files," >&2
       echo "             warnings.cache_read_tokens, preflight.max_lines," >&2
-      echo "             preflight.max_read_only, quota.mode, quota.ttl," >&2
+      echo "             preflight.max_read_only, quota.mode, quota.ttl, quota.colab_units," >&2
       echo "             models.free_only (true or false), models.presets" >&2
       echo "               (worker or worker:model, comma separated)," >&2
       echo "             setup.completed_at (--user), session.hint (--user, true or false)," >&2

@@ -229,7 +229,8 @@ Subcommands:
                           handoff config enable|disable <name>
                         Keys: default_worker, branch_prefix, timeouts.*,
                         continue.*, warnings.*, preflight.*,
-                        quota.mode, quota.ttl (preferably per machine, --user),
+                        quota.mode, quota.ttl, quota.colab_units
+                        (preferably per machine, --user),
                         workers.<name>.models (the ids it may run),
                         workers.<name>.default (the model a run picks; .model is
                         the old spelling of this key and still accepted),

@@ -327,8 +327,8 @@ cmd_doctor() {
   local quota_doc="" quota_have=0 quota_all=0 quota_mode="local"
   quota_doc="$("$BIN_DIR/handoff" quota --json --cached 2>/dev/null || true)"
   if [[ -n "$quota_doc" ]]; then
-    quota_have="$(printf '%s' "$quota_doc" | jq -r '[.workers[] | select(.available)] | length' 2>/dev/null || echo 0)"
-    quota_all="$(printf '%s' "$quota_doc" | jq -r '.workers | length' 2>/dev/null || echo 0)"
+    quota_have="$(printf '%s' "$quota_doc" | jq -r '[.workers[] | select(.available and (.meter | not))] | length' 2>/dev/null || echo 0)"
+    quota_all="$(printf '%s' "$quota_doc" | jq -r '[.workers[] | select(.meter | not)] | length' 2>/dev/null || echo 0)"
     quota_mode="$(printf '%s' "$quota_doc" | jq -r '.mode // "local"' 2>/dev/null || echo local)"
     record ok "quota" "$quota_have of $quota_all worker(s) report an allowance ($quota_mode)"
   else

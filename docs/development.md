@@ -20,6 +20,7 @@ skills/handoff-brief/            skill: how to write a brief and run a worker ch
 skills/handoff-tests/            skill: how to lay out tests so workers stay cheap
 share/worker-card.md             instructions prepended to every brief
 share/workers/<name>.sh          one adapter per worker CLI
+share/meters/<name>.sh           an allowance no worker owns (Colab compute units)
 share/workers/templates/         skeleton + provider presets for new workers
 share/report.schema.json         worker report shape
 share/hooks/                     git hooks that refuse commit and push
