@@ -87,7 +87,7 @@ adapter_parse() {
         cost_usd: (.total_cost_usd // 0),
         model_used: (.model // ""),
         provider: "",
-        outcome: (.subtype // "")
+        outcome: (if .subtype == "success" then "finished" else (.subtype // "") end)
       }' "$f" >"$f.out" 2>/dev/null && mv "$f.out" "$RUN_DIR/last-run.json"
   else
     jq -n --arg st "$ok" --rawfile err "$RUN_DIR/last-run.stderr" \

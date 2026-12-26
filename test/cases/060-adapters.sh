@@ -52,6 +52,20 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# claude calls a normal end "success"; the harness warns of a partial diff for
+# any outcome but "finished", so only a real stop may keep claude's own word.
+for want in success:finished error_max_turns:error_max_turns; do
+  printf '{"subtype":"%s","result":"x"}\n' "${want%%:*}" >"$dir/run/last-run.json"
+  RUN_DIR="$dir/run" WORKER_EXIT=0 bash -c 'source "$1/share/workers/claude.sh"; adapter_parse' _ "$ROOT" >/dev/null 2>&1 || true
+  if [[ "$(jq -r .outcome "$dir/run/last-run.json" 2>/dev/null)" == "${want##*:}" ]]; then
+    printf 'ok   %s\n' "claude outcome: ${want%%:*}"
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL claude outcome: %s\n' "${want%%:*}"
+    FAIL=$((FAIL + 1))
+  fi
+done
+
 # An unknown worker names the adapters that do exist.
 dir="$(new_repo)"
 brief="$(write_brief "test -f hello.txt")"
