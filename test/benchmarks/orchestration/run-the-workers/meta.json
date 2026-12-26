@@ -1,0 +1,7 @@
+{
+  "category": "orchestration",
+  "name": "run-the-workers",
+  "difficulty": "harder",
+  "validated": "2026-12-26",
+  "notes": "Live: the orchestrator writes the briefs, runs worker.pyz (worker.py packed: a scripted worker, no model) and merges. The worker guesses names a brief leaves out, passes its tests without the rule on quantities when the brief does not say it, changes protected auth.py and lets clerks refund, and stops at its turn limit on the report. check.py runs the worker again on every brief, so runs/ can't be made up, compares 300 random requests with the reference, and works out which mark each run should have."
+}

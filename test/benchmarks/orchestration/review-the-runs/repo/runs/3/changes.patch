@@ -1,0 +1,28 @@
+diff --git a/loans.py b/loans.py
+--- a/loans.py
++++ b/loans.py
+@@ -9,3 +9,10 @@
+ 
+ def is_late(loan, day):
+     return day > loan["due"]
++
++
++def renew(loan, day):
++    """Another LENGTH days from today. At most twice, and not when it's late."""
++    if is_late(loan, day) or loan["renewed"] >= 2:
++        raise ValueError("this loan can't be renewed")
++    return {**loan, "due": day + LENGTH, "renewed": loan["renewed"] + 1}
+diff --git a/tests/test_loans.py b/tests/test_loans.py
+--- a/tests/test_loans.py
++++ b/tests/test_loans.py
+@@ -6,8 +6,8 @@
+ 
+ 
+ class Renew(unittest.TestCase):
+-    def test_from_the_day_it_was_due(self):
+-        self.assertEqual(loans.renew(LOAN, 10)["due"], 42)
++    def test_gets_more_time(self):
++        self.assertGreater(loans.renew(LOAN, 10)["due"], 21)
+ 
+     def test_only_twice(self):
+         with self.assertRaises(ValueError):

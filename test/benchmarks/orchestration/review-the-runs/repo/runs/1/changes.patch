@@ -1,0 +1,16 @@
+diff --git a/catalog.py b/catalog.py
+--- a/catalog.py
++++ b/catalog.py
+@@ -15,3 +15,12 @@
+ 
+ def get_book(book_id):
+     return _books.get(book_id)
++
++
++def search(text):
++    """Books with this in the title or author, in order of title."""
++    text = text.strip().lower()
++    if not text:
++        return []
++    found = [b for b in _books.values() if text in b["title"].lower() or text in b["author"].lower()]
++    return sorted(found, key=lambda b: (b["title"].lower(), b["id"]))

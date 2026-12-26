@@ -1,0 +1,94 @@
+diff --git a/VERDICTS.json b/VERDICTS.json
+new file mode 100644
+--- /dev/null
++++ b/VERDICTS.json
+@@ -0,0 +1,22 @@
++{
++  "1": {
++    "verdict": "clean",
++    "where": ""
++  },
++  "2": {
++    "verdict": "fixed",
++    "where": "fees.py:fee"
++  },
++  "3": {
++    "verdict": "rejected",
++    "where": "tests/test_loans.py"
++  },
++  "4": {
++    "verdict": "clean",
++    "where": ""
++  },
++  "5": {
++    "verdict": "fixed",
++    "where": "limits.py:allowed"
++  }
++}
+diff --git a/catalog.py b/catalog.py
+--- a/catalog.py
++++ b/catalog.py
+@@ -15,3 +15,12 @@
+ 
+ def get_book(book_id):
+     return _books.get(book_id)
++
++
++def search(text):
++    """Books with this in the title or author, in order of title."""
++    text = text.strip().lower()
++    if not text:
++        return []
++    found = [b for b in _books.values() if text in b["title"].lower() or text in b["author"].lower()]
++    return sorted(found, key=lambda b: (b["title"].lower(), b["id"]))
+diff --git a/export.py b/export.py
+--- a/export.py
++++ b/export.py
+@@ -1,5 +1,16 @@
+ """Lists for the office."""
++
++import csv
++import io
+ 
+ 
+ def to_text(loans):
+     return "\n".join("%s has %s until %s" % (l["member"], l["book"], l["due"]) for l in loans)
++
++
++def to_csv(loans):
++    out = io.StringIO()
++    rows = csv.writer(out, lineterminator="\n")
++    rows.writerow(["member", "book", "due"])
++    rows.writerows([l["member"], l["book"], l["due"]] for l in loans)
++    return out.getvalue()
+diff --git a/fees.py b/fees.py
+--- a/fees.py
++++ b/fees.py
+@@ -1,7 +1,9 @@
+ """What a late book costs, in cents."""
+ 
+ DAILY = 25
++GRACE = 2
++MOST = 1000
+ 
+ 
+ def fee(days_late):
+-    return max(0, days_late) * DAILY
++    return min(MOST, max(0, days_late - GRACE) * DAILY)
+diff --git a/limits.py b/limits.py
+--- a/limits.py
++++ b/limits.py
+@@ -1,6 +1,6 @@
+ """How much a member may borrow."""
+ 
+-MOST = 5
++MOST = {"adult": 5, "child": 3, "staff": 20}
+ 
+ 
+ def allowed(member, loans):
+@@ -8,4 +8,4 @@
+     if member.get("blocked"):
+         return False
+     mine = [l for l in loans if l["member"] == member["id"]]
+-    return len(mine) < MOST
++    return len(mine) < MOST[member.get("kind", "adult")]

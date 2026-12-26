@@ -149,6 +149,13 @@ new test, one acceptance command, under 30 lines), because what a fixture costs 
 is meant to compare with a real run, and the table reports that per fixture. Medium and
 hard fixtures can fail; there are no easy ones.
 
+The **orchestration** fixtures compare orchestrators, not coders, and no second
+model runs in any of them, so a sample costs what the orchestrator itself uses.
+`split-the-feature` checks a plan, `review-the-runs` the verdicts on five finished
+runs, and `run-the-workers` the whole job: its packed `worker.py` stands in for a cheap
+worker, gives the same work for the same brief, and makes the mistakes real ones
+make. The check runs that worker again on every brief, so the runs can't be made up.
+
 Two tiers sit above hard, for workers that pass every hard fixture. A **harder**
 fixture holds several related bugs across four or more files, under a written
 contract that decides every edge case, and its check compares hundreds of random

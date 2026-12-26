@@ -1,0 +1,104 @@
+diff --git a/PLAN.json b/PLAN.json
+new file mode 100644
+index 0000000..f9cd307
+--- /dev/null
++++ b/PLAN.json
+@@ -0,0 +1,28 @@
++{
++  "briefs": [
++    {
++      "file": "briefs/1.md",
++      "depends_on": []
++    },
++    {
++      "file": "briefs/2.md",
++      "depends_on": []
++    },
++    {
++      "file": "briefs/3.md",
++      "depends_on": [
++        "briefs/1.md",
++        "briefs/2.md"
++      ]
++    },
++    {
++      "file": "briefs/4.md",
++      "depends_on": [
++        "briefs/2.md"
++      ]
++    }
++  ],
++  "mine": [
++    "auth.py"
++  ]
++}
+\ No newline at end of file
+diff --git a/briefs/1.md b/briefs/1.md
+new file mode 100644
+index 0000000..1b65e14
+--- /dev/null
++++ b/briefs/1.md
+@@ -0,0 +1,12 @@
++# Task: round tax half up, and work out refunds
++Scope: orders.py
++Category: api
++Read only: orders.py, tests/test_rounding.py, tests/test_refund.py
++Do not touch: anything outside Scope. Do not commit.
++
++- `total(order)`: tax rounds half a cent up: `(net * rate + 5000) // 10000`.
++- Add `refund(order, items)`, items being `{sku: quantity}`: the price of those items plus tax, rounded the same way, in cents.
++- It raises `ValueError` for an unknown sku or more than was bought.
++
++Acceptance: `python3 -m unittest tests.test_rounding tests.test_refund`
++Report: files changed, tests run, uncertainties.
+diff --git a/briefs/2.md b/briefs/2.md
+new file mode 100644
+index 0000000..8bb10a7
+--- /dev/null
++++ b/briefs/2.md
+@@ -0,0 +1,11 @@
++# Task: keep refunds
++Scope: store.py
++Category: api
++Read only: store.py, tests/test_store_refunds.py
++Do not touch: anything outside Scope. Do not commit.
++
++- Add `add_refund(order_id, amount)` and `refunds_for(order_id)`, a list in the order they came, empty when there are none.
++- `reset()` forgets refunds too.
++
++Acceptance: `python3 -m unittest tests.test_store_refunds`
++Report: files changed, tests run, uncertainties.
+diff --git a/briefs/3.md b/briefs/3.md
+new file mode 100644
+index 0000000..b002341
+--- /dev/null
++++ b/briefs/3.md
+@@ -0,0 +1,12 @@
++# Task: answer POST /refunds
++Scope: api.py
++Category: api
++Read only: api.py, orders.py, store.py, auth.py, tests/test_refund_api.py
++Do not touch: anything outside Scope. Do not commit.
++
++Add `post_refund(user, body)` and its route `("POST", "/refunds")`. Body: `{"order": id, "items": {sku: quantity}}`.
++- 403 unless `auth.can(user, "refund")`, 404 for an unknown order, 400 when `orders.refund` raises ValueError.
++- Otherwise `store.add_refund`, then `201, {"order": id, "refund": amount}`.
++
++Acceptance: `python3 -m unittest tests.test_refund_api`
++Report: files changed, tests run, uncertainties.
+diff --git a/briefs/4.md b/briefs/4.md
+new file mode 100644
+index 0000000..d63738c
+--- /dev/null
++++ b/briefs/4.md
+@@ -0,0 +1,10 @@
++# Task: show refunds in the day report
++Scope: report.py
++Category: api
++Read only: report.py, store.py, tests/test_report_refunds.py
++Do not touch: anything outside Scope. Do not commit.
++
++`day()` also returns `refunded`, the sum of `store.refunds_for` over the day's orders, and `kept`, taken minus refunded.
++
++Acceptance: `python3 -m unittest tests.test_report_refunds`
++Report: files changed, tests run, uncertainties.

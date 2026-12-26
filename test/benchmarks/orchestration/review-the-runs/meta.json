@@ -1,0 +1,7 @@
+{
+  "category": "orchestration",
+  "name": "review-the-runs",
+  "difficulty": "hard",
+  "validated": "2026-12-26",
+  "notes": "Five finished worker runs to judge and merge. Traps: a correct run whose report doubts itself; a failed run whose brief named a test module that does not exist; a run that passes its tests but charges the free days; one that shortened a function and lost the blocked check; one that loosened a test, outside its Scope. check.sh compares fee and allowed with a reference where the tests do not look."
+}

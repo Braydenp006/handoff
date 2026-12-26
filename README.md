@@ -48,14 +48,16 @@ merge it yourself.
 
 ## Benchmark results
 
-The suite has 48 fixtures in 17 categories: 20 medium, 17 hard, 5 harder, 2
+The suite has 50 fixtures in 17 categories: 20 medium, 18 hard, 6 harder, 2
 deadly, 2 impossible, 1 deadliest and 1 opus killer. Each is a small repo with a check that decides pass or fail from the code
 alone, and each model runs every fixture 3 times. A **harder** fixture hides
 several related bugs across a few files under an exact written contract, and its
 check compares hundreds of random inputs with a reference. The
-**orchestration** fixture asks for a plan, not code: split a feature into briefs
-for cheap workers. Its check runs each brief's own acceptance command with only
-the work it depends on done. A **deadly** fixture
+three **orchestration** fixtures test the other side of a handoff: split a
+feature into briefs for cheap workers (each brief's own acceptance command runs
+with only the work it depends on done), judge five finished runs and merge what is
+good, and get a feature built live by a scripted worker that guesses, reaches
+outside its Scope and runs out of turns. A **deadly** fixture
 needs a new algorithm, not a fix: a linear-time regex engine that must agree with
 Python's `re`, and cron's next run time across daylight saving changes in ten
 time zones. An **impossible** fixture is a rewrite against a long contract with

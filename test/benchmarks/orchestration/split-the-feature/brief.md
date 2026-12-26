@@ -6,11 +6,11 @@ Scope: PLAN.json, briefs/
 
 Read only: README.md, REQUEST.md, orders.py, store.py, auth.py, api.py, report.py, tests/
 
+Where to look: `REQUEST.md` and what `tests/` expect.
 Do not touch: anything else, not even the files you put in `mine`. You only write the plan now.
 
-You are the orchestrator. Cheap workers will do `REQUEST.md`, each from one brief, each in its own
-copy of the repo that has only the work its brief depends on. Write one file per brief in `briefs/`,
-and `PLAN.json`:
+You are the orchestrator. Workers will do `REQUEST.md`, each from one brief, in a copy of the repo
+with only the work that brief depends on. Write one file per brief in `briefs/`, and `PLAN.json`:
 
 ```json
 {"briefs": [{"file": "briefs/1.md", "depends_on": []}, {"file": "briefs/2.md", "depends_on": ["briefs/1.md"]}],
@@ -27,5 +27,4 @@ and `PLAN.json`:
   It must fail before the brief's work and pass after it.
 
 Acceptance: `bash {{BENCH}}/check.sh`
-
 Report: files created, the order of the briefs, uncertainties.
