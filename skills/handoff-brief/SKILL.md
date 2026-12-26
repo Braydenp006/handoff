@@ -103,10 +103,10 @@ Report: files changed, tests run, uncertainties. Do not commit.
    preflight line must say `0 warning(s)`.
 8. **Always write `Category:`.** Use one of the shipped benchmark
    categories (`handoff benchmark suites` lists them: api, architecture,
-   bugfix, data, database, devops, docs, performance, refactor, research,
-   review, security, shell, tests, ui, vision). Each run is recorded under its
-   category, which is how the Models tab learns which model is good at which
-   kind of work, and how `routing.<category>` picks a worker. A brief without
+   bugfix, data, database, devops, docs, orchestration, performance, refactor,
+   research, review, security, shell, tests, ui, vision). Each run is
+   recorded under its category, which is how the Models tab learns which model is
+   good at which kind of work, and how `routing.<category>` picks a worker. A brief without
    one counts as `general` and teaches nothing.
 9. **Write briefs with a quoted heredoc** (`<<'EOF'`) or the Write tool. An
    unquoted heredoc silently runs everything in backticks, which deletes the

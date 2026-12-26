@@ -1,0 +1,7 @@
+{
+  "category": "orchestration",
+  "name": "split-the-feature",
+  "difficulty": "hard",
+  "validated": "2026-12-25",
+  "notes": "Plan-only. check.sh judges each brief by running its Acceptance command: it must fail while only what it depends on is done, and pass once the reference version of its own Scope is added. Traps: the rounding fix and refund() share orders.py; the report test needs the rounding fix although the request never says so; auth.py is protected; a needless dependency fails, because it stops work that could go on at the same time."
+}
